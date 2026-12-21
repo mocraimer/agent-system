@@ -176,6 +176,33 @@ describe('the shape stage, when the store lets it grant', () => {
     assert.doesNotMatch(reviewed.prompt, /Forged scope/, 'the review never sees the forged draft');
   });
 
+  it('grants no auto on a ticket someone outside the repository opened', async () => {
+    const t = setup('auto', () => CLEAN_SIMPLE);
+    t.store.outsiders.add(9);
+    await t.pass();
+    assert.deepEqual(t.labels(), [SHAPED_LABEL]);
+  });
+
+  it('gives a reshape after a person\'s answer a task id of its own, so it never exhausts the first round\'s attempts', async () => {
+    const t = setup('auto', () => BLOCKED);
+    await t.pass();
+    t.store.issues.find((i) => i.number === 9)!.labels = [];
+    await t.pass();
+    const shapes = t.commands.dispatched.filter((x) => !isReview(x)).map((x) => x.taskId);
+    const reviews = t.commands.dispatched.filter(isReview).map((x) => x.taskId);
+    assert.equal(new Set(shapes).size, 2, shapes.join(' '));
+    assert.equal(new Set(reviews).size, 2, reviews.join(' '));
+  });
+
+  it('never removes a label from a ticket', async () => {
+    for (const review of [CLEAN_SIMPLE, BLOCKED, 'no verdict']) {
+      const t = setup('auto', () => review);
+      await t.pass();
+      await t.pass();
+      assert.deepEqual(t.store.writes.filter((w) => w.kind === 'remove-label'), [], review);
+    }
+  });
+
   it('skips a ticket carrying auto without shaping it', async () => {
     const t = setup('auto', () => CLEAN_SIMPLE);
     t.store.issues.find((i) => i.number === 9)!.labels = [AUTO_LABEL];
@@ -195,10 +222,26 @@ describe('the shape stage, when the store lets it grant', () => {
   });
 });
 
+describe('the sweep, on a ticket granted in no effort', () => {
+  for (const [grants, swept] of [['none', false], ['auto', true]] as const) {
+    it(`${swept ? 'takes' : 'passes over'} it where shape grants is ${grants}`, async () => {
+      const store = new FakeStore();
+      store.addIssue({ number: 1, labels: ['effort', 'effort:home'] });
+      store.addIssue({ number: 9, labels: [SHAPED_LABEL, AUTO_LABEL] });
+      const d: PassDeps = { store, commands: commandsFor(() => CLEAN_SIMPLE), repo: new FakeRepo(fixtureStoreConfig({ defaultRung: 4, stageRows: ['| sweep | claude-local | model-sweep | low | 1 | 1 |', ...REVIEW_ROWS], limitRows: [`| shape grants | ${grants} |`] }) + GRANT_SECTION), rules: fixtureRules() };
+      const report = await runPass(d, { dryRun: true, stages: ['sweep'] });
+      const reason = report.stages[0]?.items.find((i) => i.ref === '#9')?.reason ?? '';
+      assert.equal(/in no effort/.test(reason), !swept, reason);
+      if (swept) assert.doesNotMatch(reason, /stop-line/, reason);
+    });
+  }
+});
+
 describe('the shape review verdict', () => {
   it('reads one verdict line, its blockers and its questions', () => {
     assert.deepEqual(parseShapeVerdict(BLOCKED), { blockers: 1, simple: false, blockerLines: ['the scope names no files'], questions: ['should this cover Arabic too?'] });
     assert.deepEqual(parseShapeVerdict(CLEAN_SIMPLE), { blockers: 0, simple: true, blockerLines: [], questions: [] });
+    assert.deepEqual(parseShapeVerdict('BLOCKER: none\nQUESTION: n/a\nSHAPE_VERDICT: blockers=0 simple=yes'), { blockers: 0, simple: true, blockerLines: [], questions: [] }, '"none" is not a blocker');
   });
 
   it('gives no verdict for none, two, a malformed one, or one indented as an example', () => {
@@ -242,5 +285,7 @@ describe('the shape grants row', () => {
   it('refuses any other value, and auto with no rule to grant by', () => {
     assert.throws(() => parseStoreConfig(config('yes' as never)), (e: Error) => e instanceof PolicyError && /must be one of none, shaped, auto/.test(e.message));
     assert.throws(() => parseStoreConfig(config('auto', '')), (e: Error) => e instanceof PolicyError && /What the loop grants by itself/.test(e.message));
+    const noReviewRows = fixtureStoreConfig({ stageRows: SHAPE_ONLY, limitRows: ['| shape grants | shaped |'] });
+    assert.throws(() => parseStoreConfig(noReviewRows), (e: Error) => e instanceof PolicyError && /no shape-review rows/.test(e.message));
   });
 });

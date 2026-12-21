@@ -214,16 +214,18 @@ repository:
 
 1. The definition of done ends at an open, mergeable pull request against `main` and changes at most
    5 files, tests included.
-2. It changes nothing under `src/core/`, and not `src/loop/labels.ts`, `src/loop/policy.ts`,
-   `src/loop/stages/shape.ts`, `src/loop/stages/sweep.ts`, `src/loop/prompts/shape*.md`, or the merge
-   path in `src/loop/github.ts`: authority, grants, admission, the merge refusal, and the loop's own
-   shaping and granting.
+2. It changes nothing under `src/core/`, `src/loop/stages/` or `src/loop/prompts/`, and not
+   `src/loop/labels.ts`, `src/loop/policy.ts`, `src/loop/markers.ts`, `src/loop/context.ts`,
+   `src/loop/github.ts` or `src/console/verdicts.ts`: authority, grants, admission, the merge refusal,
+   and how the loop shapes, reviews, grants and judges its own work.
 3. It touches no secret, credential, token or key handling, and no deploy or release script.
 4. It changes nothing under `.github/workflows/` or `verification/`.
 5. It does not edit this file, `AGENTS.md`, `CLAUDE.md`, `NORTH_STAR.md`, or anything under
    `docs/adr/`.
 6. It adds no dependency to `package.json`.
 7. It settles no direction or Strategy question: what the product is for, or for whom.
+8. The issue was opened by the repository's owner, a member or a collaborator. The loop checks this
+   itself from GitHub's author association: ticket text steers the draft the review judges.
 
 Anything else is shaped and waits for a person's `auto`.
 

@@ -27,7 +27,9 @@ and then that agent-system's own loop does so too, with one label for "a person 
 - Where it opts in, the shaper runs `figure-out` then `define`, and a model of the other family reviews
   the posted proposal on the configuration's `shape-review` rows, under the existing `loop-shape` grant.
 - A clean review adds `shaped`, and `auto` too when the row is `auto`, the review finds the work simple
-  enough under that section, and the review was independent. Any blocker or question is posted, then
+  enough under that section, the review was independent, and the issue was opened by the repository's
+  owner, a member or a collaborator: ticket text steers the draft the review judges, so an outsider's
+  ticket is shaped but waits for a person's `auto`. Any blocker or question is posted, then
   `loop:needs-human` is added; a person answering and removing it gets a full reshape. Two reviews with no
   usable verdict also go to a person.
 - The loop never removes `shaped`, `auto` or `loop:needs-human` from a ticket.

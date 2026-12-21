@@ -974,8 +974,9 @@ not independent, and never grants `auto`. It ends with one `SHAPE_VERDICT: block
 line, plus a `BLOCKER:` or `QUESTION:` line for each blocker or question. Both runs go under the
 existing `loop-shape` grant. Then:
 
-- **No blocker or question** → `shaped`, and `auto` too when the row is `auto`, the work is simple and the
-  review was independent. The sweep takes an `auto` ticket whether or not it carries an effort label.
+- **No blocker or question** → `shaped`, and `auto` too when the row is `auto`, the work is simple, the
+  review was independent, and the issue was opened by the repository's owner, a member or a
+  collaborator (GitHub's author association, which ticket text cannot change). The sweep takes an `auto` ticket whether or not it carries an effort label.
 - **Any blocker or question** → the loop posts them in a comment, then adds `loop:needs-human`. Answer in a
   comment and remove the label: the next pass shapes the ticket again with your answer.
 - **No usable verdict** → the next pass reviews again; after two, the loop asks you the same way.

@@ -18,6 +18,17 @@ export const SHAPE_REVIEW_ATTEMPTS = 2;
 const REVIEW_HEADING = '\n\n---\n\n## Shape review';
 
 /**
+ * GitHub refuses a comment over 65,536 characters. A draft, a review or the review folded into a
+ * questions comment is cut to fit, with a note, rather than lose the write and re-run the shape.
+ */
+const DRAFT_CHARS = 50_000;
+const REVIEW_CHARS = 10_000;
+
+function fit(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n\n_(cut at ${max} characters of ${text.length}; the run's output file holds the rest)_`;
+}
+
+/**
  * Rung 0, and rung 1 where the target opts in: shape every unshaped ticket.
  *
  * Which tickets are unshaped, and whether a posted proposal still matches its ticket,
@@ -62,7 +73,11 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     if (planned >= perPass) { skip(`per-pass limit of ${perPass} reached; next pass`); continue; }
     planned++;
 
-    const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}`;
+    // Each time a person answers the review's questions the body may stay the same, so the round
+    // (questions asked so far) keeps a reshape's task id from repeating and exhausting its attempts.
+    const round = comments.filter((c) => c.body.startsWith(SHAPE_QUESTIONS_MARKER)).length;
+    const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}${round ? `-r${round}` : ''}`;
+    const header = `${rules.SHAPE_MARKER}\n${rules.renderShapeFingerprint(fingerprint)}`;
     const request: ChoiceRequest = {
       stage: 'shape', subject: ref, taskId, actions: ['author-changes'],
       ...(next.kind === 'review' ? { options: stageOptions(policy, SHAPE_REVIEW_ROWS) } : {}),
@@ -74,21 +89,20 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
       decision: { kind: 'dispatch', detail: `${next.reason}; ${next.kind === 'review' ? 'review' : 'shape'} on ${on}` },
       act: async () => {
         let draft: string;
-        let current: ShapeState;
+        let shapeState: ShapeState;
         let commentId: number;
         if (next.kind === 'review') {
           draft = draftOf(proposal!.body);
-          current = state!;
+          shapeState = state!;
           commentId = proposal!.id;
         } else {
           const picked = await chooseOption(ctx, request);
           if (!picked.tier) return noOption(picked);
           const shaped = await draftProposal(ctx, issue, picked.tier, taskId, stopLine.workType, stopLine.rung);
           if ('produced' in shaped) return shaped;
-          draft = shaped.draft;
-          current = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
-          const header = `${rules.SHAPE_MARKER}\n${rules.renderShapeFingerprint(fingerprint)}`;
-          const body = grants === 'none' ? `${header}\n\n${draft}\n` : `${header}\n${renderShapeState(current)}\n\n${draft}\n`;
+          draft = fit(shaped.draft, DRAFT_CHARS);
+          shapeState = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
+          const body = grants === 'none' ? `${header}\n\n${draft}\n` : `${header}\n${renderShapeState(shapeState)}\n\n${draft}\n`;
           if (proposal) {
             await ctx.store.updateComment(proposal.id, body);
             commentId = proposal.id;
@@ -99,8 +113,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
           const posted = `proposal ${proposal ? 'updated' : 'posted'} as comment ${commentId}, fingerprint ${short(fingerprint)}`;
           if (grants === 'none') return { produced: true, summary: posted };
         }
-        const header = `${rules.SHAPE_MARKER}\n${rules.renderShapeFingerprint(fingerprint)}`;
-        return reviewAndLabel(ctx, { issue, draft, state: current, commentId, header, grants, fingerprint, workType: stopLine.workType, stopLine: stopLine.rung });
+        return reviewAndLabel(ctx, { issue, draft, state: shapeState, commentId, header, grants, fingerprint, round, workType: stopLine.workType, stopLine: stopLine.rung });
       },
     };
     await previewDispatch(ctx, item, request);
@@ -150,6 +163,7 @@ interface Review {
   header: string;
   grants: ShapeGrants;
   fingerprint: string;
+  round: number;
   workType: string;
   stopLine: number;
 }
@@ -162,7 +176,7 @@ interface Review {
 async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   const ref = `#${r.issue.number}`;
   const options = stageOptions(ctx.policy, SHAPE_REVIEW_ROWS);
-  const taskId = `loop-shape-review-${r.issue.number}-${r.fingerprint.slice(0, 8)}-a${r.state.attempts + 1}`;
+  const taskId = `loop-shape-review-${r.issue.number}-${r.fingerprint.slice(0, 8)}-r${r.round}-a${r.state.attempts + 1}`;
   const base: ChoiceRequest = { stage: 'shape', subject: `${ref} review`, taskId, actions: ['author-changes'] };
   const other = options.filter((t) => familyOf(t.runtime) !== r.state.shaper);
   let picked = await chooseOption(ctx, { ...base, options: other });
@@ -183,7 +197,8 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   try {
     const out = outputPath(ctx, taskId);
     const result = await runModel(ctx, {
-      outputPath: out, loop: { stage: 'shape', item: ref, workType: r.workType, stopLine: r.stopLine },
+      // Scored as its own knob, so a review run is never read as evidence about the proposal.
+      outputPath: out, loop: { stage: 'shape-review', item: ref, workType: r.workType, stopLine: r.stopLine },
       stage: 'shape', template: 'shape-review', tier, taskId, cwd: dir, actions: ['author-changes'], timeoutMs: 1_800_000,
       prompt: shapeReviewPrompt({ repo: ctx.slug, issue: r.issue, proposal: r.draft, grantRuleHeading: GRANT_RULE_HEADING, outputPath: out }),
     });
@@ -196,7 +211,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
 
   const verdict = text === undefined ? undefined : parseShapeVerdict(text);
   const write = async (state: ShapeState, review?: string): Promise<void> => {
-    const tail = review === undefined ? '' : `${REVIEW_HEADING} — ${reviewer}, ${independent ? 'independent' : 'same family as the draft'}\n\n${review}`;
+    const tail = review === undefined ? '' : `${REVIEW_HEADING} — ${reviewer}, ${independent ? 'independent' : 'same family as the draft'}\n\n${fit(review, REVIEW_CHARS)}`;
     await ctx.store.updateComment(r.commentId, `${r.header}\n${renderShapeState(state)}\n\n${r.draft}${tail}\n`);
   };
 
@@ -217,11 +232,15 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     return { produced: true, summary: `review found ${verdict.blockers} blocker(s), ${verdict.questions.length} question(s); ${NEEDS_HUMAN_LABEL} applied, questions in comment ${asked}` };
   }
 
-  const grantAuto = verdict.simple && independent && r.grants === 'auto';
+  // Ticket text steers the draft the review judges, so `auto` goes only to a ticket a collaborator opened.
+  const grantAuto = verdict.simple && independent && r.grants === 'auto' && await ctx.store.openedByCollaborator(r.issue.number);
   const labels = grantAuto ? [SHAPED_LABEL, AUTO_LABEL] : [SHAPED_LABEL];
   for (const label of labels) await ctx.store.addLabel(r.issue.number, label);
   await write({ ...r.state, state: 'shaped', labels, reviewer, independent }, text);
-  const why = grantAuto ? '' : verdict.simple ? (independent ? ` (row is ${r.grants})` : ' (same-family review grants no auto)') : ' (not simple enough to grant)';
+  const why = grantAuto ? ''
+    : !verdict.simple ? ' (not simple enough to grant)'
+      : !independent ? ' (same-family review grants no auto)'
+        : r.grants !== 'auto' ? ` (row is ${r.grants})` : ' (opened by someone outside the repository: a person grants auto)';
   return { produced: true, summary: `review clean on ${tierLabel(tier)}; applied ${labels.join(', ')}${why}` };
 }
 
@@ -233,7 +252,7 @@ async function askPerson(ctx: PassContext, number: number, blockers: string[], q
     '',
     ...(blockers.length ? ['### Blockers', ...blockers.map((b) => `- ${b}`), ''] : []),
     ...(questions.length ? ['### Questions', ...questions.map((q) => `- ${q}`), ''] : []),
-    ...(review ? ['<details><summary>The full shape review</summary>', '', review, '', '</details>'] : []),
+    ...(review ? ['<details><summary>The full shape review</summary>', '', fit(review, REVIEW_CHARS), '', '</details>'] : []),
   ].join('\n');
   const id = await ctx.store.createComment(number, body);
   await ctx.store.addLabel(number, NEEDS_HUMAN_LABEL);
@@ -262,7 +281,9 @@ export function parseShapeVerdict(text: string): ShapeVerdict | undefined {
   if (verdicts.length !== 1) return undefined;
   const m = /^SHAPE_VERDICT:\s*blockers=(\d+)\s+simple=(yes|no)\s*$/.exec(verdicts[0]!);
   if (!m) return undefined;
-  const field = (prefix: string): string[] => lines.filter((l) => l.startsWith(prefix)).map((l) => l.slice(prefix.length).trim()).filter(Boolean);
+  // "none" and its kin say there is nothing; they are not a blocker or a question.
+  const empty = /^(none|n\/a|-|—)\.?$/i;
+  const field = (prefix: string): string[] => lines.filter((l) => l.startsWith(prefix)).map((l) => l.slice(prefix.length).trim()).filter((l) => l && !empty.test(l));
   return { blockers: Number(m[1]), simple: m[2] === 'yes', blockerLines: field('BLOCKER:'), questions: field('QUESTION:') };
 }
 

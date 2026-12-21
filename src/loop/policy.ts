@@ -255,6 +255,9 @@ function parse(text: string, source: string): LoopPolicy {
   if (grants?.value === 'auto' && !lines.some((l) => /^#{2,6}\s+What the loop grants by itself\s*$/.test(l.trim()))) {
     throw new PolicyError(`"${SHAPE_GRANTS_ROW}" is auto, but ${path} has no "${GRANT_RULE_HEADING}" section to grant by, in ${grants.line}`);
   }
+  if (grants && grants.value !== 'none' && !stageTiers.has('shape-review')) {
+    throw new PolicyError(`"${SHAPE_GRANTS_ROW}" is ${grants.value}, but the Stage tiers table has no shape-review rows to review a proposal on, in ${grants.line}`);
+  }
 
   return { source, rungs, typeStopLines, defaultStopLine, effortStopLines, stageTiers, reviewLadder, limits, protocol: protocol(lines, path) };
 }

@@ -106,7 +106,7 @@ const TRACKING_LABEL = 'effort';
 
 /** Which stage's task ids belong to an item, so a run in flight can be matched to it. */
 function tasksFor(kind: 'issue' | 'pull', n: number): RegExp {
-  return kind === 'issue' ? new RegExp(`^loop-(sweep|shape)-${n}(-|$)`) : new RegExp(`^loop-(review|fix|merge)-pr${n}-`);
+  return kind === 'issue' ? new RegExp(`^loop-(sweep|shape(?:-review)?)-${n}(-|$)`) : new RegExp(`^loop-(review|fix|merge)-pr${n}-`);
 }
 
 function cardsFor(cards: Scorecard[], ref: string): string[] {
@@ -164,6 +164,7 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
   if (proposal && rules.readShapeFingerprint(proposal.body) === rules.issueBodyHash(issue.body)) {
     const state = parseShapeState(proposal.body);
     if (state?.state === 'pending') return { column: 'not in play', because: `proposal comment ${proposal.id} awaits its shape review (${state.attempts} without a verdict); queued for the shape stage` };
+    if (state?.state === 'needs-human') return { column: 'not in play', because: `answered: \`${NEEDS_HUMAN_LABEL}\` removed; queued for the shape stage to reshape` };
     return needs('`shaped`, or closing as not planned', 'apply-shaped', `proposal comment ${proposal.id} matches the current body`);
   }
   return { column: 'not in play', because: proposal ? 'proposal stale: the body changed since; queued for the shape stage' : 'no proposal yet; queued for the shape stage' };

@@ -6,8 +6,8 @@ Blockers and questions go to a person instead. You apply nothing and post nothin
 {{workContextRule}}
 
 Judge the draft against `tickets/store-config.md` in this checkout:
-- Its section "What makes a ticket grantable, and what makes one closable", conditions 4 and 5. A
-  condition the draft fails is a blocker.
+- Its section on what makes a ticket grantable: what it asks of a definition of done and its scope.
+  A requirement the draft fails is a blocker.
 - Its section "{{grantRuleHeading}}", for whether the work is simple enough to grant. Check each clause
   against the draft's scope and the repository, and name the clause and the file that decides it.
   If that section is missing, the work is not simple.

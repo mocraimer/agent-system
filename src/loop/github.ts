@@ -82,6 +82,11 @@ export interface StoreReader {
   issueState(number: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'>;
   comments(number: number): Promise<Comment[]>;
   /**
+   * Whether the issue was opened by the repository's owner, a member of its organisation, or a
+   * collaborator (GitHub's `author_association`). The shape stage grants `auto` on nobody else's ticket.
+   */
+  openedByCollaborator(number: number): Promise<boolean>;
+  /**
    * Who last applied `label` to an issue or pull request, from its event history; undefined where no
    * event names one. Throws when the history cannot be read, so a caller can tell that from none.
    */
@@ -222,6 +227,11 @@ export class GhStore implements Store {
     const found = await this.issue(number);
     if (!found) return 'UNKNOWN';
     return found.state.toUpperCase() === 'CLOSED' ? 'CLOSED' : found.state.toUpperCase() === 'OPEN' ? 'OPEN' : 'UNKNOWN';
+  }
+
+  async openedByCollaborator(number: number): Promise<boolean> {
+    const out = await runGh(['api', `repos/${this.repo}/issues/${number}`, '--jq', '.author_association']);
+    return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(out.trim());
   }
 
   async comments(number: number): Promise<Comment[]> {
@@ -505,6 +515,7 @@ export class ReadOnlyStore implements Store {
   issue(n: number): Promise<Issue | undefined> { return this.inner.issue(n); }
   issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> { return this.inner.issueState(n); }
   comments(n: number): Promise<Comment[]> { return this.inner.comments(n); }
+  openedByCollaborator(n: number): Promise<boolean> { return this.inner.openedByCollaborator(n); }
   labelActor(n: number, label: string): Promise<string | undefined> { return this.inner.labelActor(n, label); }
   reviewThreads(n: number): Promise<ReviewThread[]> { return this.inner.reviewThreads(n); }
   listOpenPulls(): Promise<PullRequest[]> { return this.inner.listOpenPulls(); }

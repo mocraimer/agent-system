@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
-import { resolveStopLine, rung, stageOptions } from '../policy.js';
+import { resolveStopLine, rung, shapeGrants, stageOptions } from '../policy.js';
 import { sweepPrompt } from '../prompts.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 import type { Issue } from '../github.js';
@@ -46,6 +46,8 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     if (issue.assignees.length > 0) { skip(`human assignee (${issue.assignees.join(', ')})`); continue; }
     if (issue.labels.includes(HUMAN_LABEL)) { skip('HUMAN label — not store-defined, left for the operator'); continue; }
     if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`); continue; }
+    // Where the shape stage grants, it grants tickets in no effort too, and a grant the sweep cannot see is no grant.
+    if (shapeGrants(policy) === 'none' && !issue.labels.some((l) => l.startsWith('effort:'))) { skip('in no effort — the effort filter passes it over'); continue; }
     const deps = rules.dependsOn(issue.body);
     const open: number[] = [];
     for (const n of deps) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);

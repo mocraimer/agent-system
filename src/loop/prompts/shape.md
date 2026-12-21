@@ -12,8 +12,8 @@ What to do:
 2. Invoke the manifest-dev:figure-out skill with `--autonomous` on this issue, to reach a read of what
    the work is and why, from the repository as it stands rather than from the issue's claims.
 3. Invoke the manifest-dev:define skill with `--autonomous` on that read. The definition of done must
-   meet conditions 4 and 5 of "What makes a ticket grantable, and what makes one closable" in this
-   checkout's `tickets/store-config.md`: it ends at an open, mergeable pull request against the base
+   meet what the section on making a ticket grantable in this checkout's `tickets/store-config.md`
+   asks of a definition of done and its scope: it ends at an open, mergeable pull request against the base
    branch, names the files or directories the work may change, and every clause can be checked by a
    stranger from the repository alone. Gates a model reviews are how the work is run, not part of the
    definition of done.

@@ -77,6 +77,9 @@ export class FileStore implements Store, SnapshotSource {
     return Promise.resolve(found ? FileStore.toIssue(found) : undefined);
   }
   async issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> { return (await this.issue(n))?.state as 'OPEN' | 'CLOSED' | undefined ?? 'UNKNOWN'; }
+  /** Fixture issues are the operator's own. */
+  openedByCollaborator(): Promise<boolean> { return Promise.resolve(true); }
+
   comments(n: number): Promise<Comment[]> {
     const f = this.load();
     return Promise.resolve([...(this.allIssues(f).find((i) => i.number === n)?.comments ?? this.allPulls(f).find((p) => p.number === n)?.comments ?? [])]);
