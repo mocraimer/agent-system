@@ -252,7 +252,7 @@ function parse(text: string, source: string): LoopPolicy {
     throw new PolicyError(`"${SHAPE_GRANTS_ROW}" must be one of ${SHAPE_GRANTS.join(', ')}, in ${grants.line}`);
   }
   // `auto` lets the loop grant work by the rule in this section; with no section there is no rule to grant by.
-  if (grants?.value === 'auto' && !lines.some((l) => l.trim() === GRANT_RULE_HEADING)) {
+  if (grants?.value === 'auto' && !lines.some((l) => /^#{2,6}\s+What the loop grants by itself\s*$/.test(l.trim()))) {
     throw new PolicyError(`"${SHAPE_GRANTS_ROW}" is auto, but ${path} has no "${GRANT_RULE_HEADING}" section to grant by, in ${grants.line}`);
   }
 

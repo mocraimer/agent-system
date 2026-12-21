@@ -50,7 +50,10 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     if (grants !== 'none' && issue.labels.includes(AUTO_LABEL)) { skip('carries auto — granted already'); continue; }
 
     const comments = await ctx.comments(issue.number);
-    const proposal = comments.filter((c) => c.body.includes(rules.SHAPE_MARKER)).pop();
+    // Where the loop acts on a proposal by itself, only one it wrote counts: anyone can post a
+    // comment with the marker and a state line, and a forged draft must never reach a grant.
+    const marked = comments.filter((c) => c.body.includes(rules.SHAPE_MARKER));
+    const proposal = grants === 'none' ? marked.pop() : marked.filter((c) => ctx.commands.wroteComment(c.id)).pop();
     const fingerprint = rules.issueBodyHash(issue.body);
     const current = proposal !== undefined && rules.readShapeFingerprint(proposal.body) === fingerprint;
     const state = proposal ? parseShapeState(proposal.body) : undefined;
@@ -110,7 +113,7 @@ type Step = { kind: 'skip'; reason: string } | { kind: 'shape' | 'review'; reaso
 
 /** What the stage does for one ticket, from its proposal and the state line the loop left there. */
 export function nextStep(grants: ShapeGrants, proposal: Comment | undefined, current: boolean, state: ShapeState | undefined): Step {
-  if (!proposal) return { kind: 'shape', reason: 'no proposal' };
+  if (!proposal) return { kind: 'shape', reason: 'no proposal the loop wrote' };
   if (!current) return { kind: 'shape', reason: 'proposal stale' };
   if (grants === 'none') return { kind: 'skip', reason: 'proposal current' };
   if (!state) return { kind: 'shape', reason: 'proposal predates the shape review' };

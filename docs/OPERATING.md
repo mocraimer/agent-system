@@ -966,7 +966,7 @@ ticket by itself:
 |---|---|
 | missing or `none` | Nothing. You read the proposal and apply `shaped`, then `auto`. |
 | `shaped` | A review runs; a clean one adds `shaped`. |
-| `auto` | As `shaped`, and the loop also adds `auto` when the review finds the work simple enough under the configuration's `## What the loop grants by itself` section. `auto` without that section is a policy error. |
+| `auto` | As `shaped`, and the loop also adds `auto` when the review finds the work simple enough under the configuration's "What the loop grants by itself" section (at any heading level). `auto` without that section is a policy error. |
 
 The review runs on the configuration's `shape-review` Stage tiers rows, on a family other than the one
 that drafted the proposal; a same-family review runs only when no other family can start, is recorded as
