@@ -247,7 +247,35 @@ function parse(text: string, source: string): LoopPolicy {
     limits.set(row.cells[0] ?? '', { value: row.cells[1] ?? '', line: row.line });
   }
 
+  const grants = limits.get(SHAPE_GRANTS_ROW);
+  if (grants && !(SHAPE_GRANTS as readonly string[]).includes(grants.value)) {
+    throw new PolicyError(`"${SHAPE_GRANTS_ROW}" must be one of ${SHAPE_GRANTS.join(', ')}, in ${grants.line}`);
+  }
+  // `auto` lets the loop grant work by the rule in this section; with no section there is no rule to grant by.
+  if (grants?.value === 'auto' && !lines.some((l) => l.trim() === GRANT_RULE_HEADING)) {
+    throw new PolicyError(`"${SHAPE_GRANTS_ROW}" is auto, but ${path} has no "${GRANT_RULE_HEADING}" section to grant by, in ${grants.line}`);
+  }
+
   return { source, rungs, typeStopLines, defaultStopLine, effortStopLines, stageTiers, reviewLadder, limits, protocol: protocol(lines, path) };
+}
+
+/**
+ * How far the shape stage may label a ticket by itself, from the Loop limits row
+ * "shape grants". `none`, the default: it only posts a proposal, and a person applies
+ * `shaped` and `auto`. `shaped`: after a clean review it applies `shaped`, or
+ * `loop:needs-human` when a person must answer. `auto`: it may also apply `auto` to work
+ * the store configuration's grant rule calls simple enough.
+ */
+export const SHAPE_GRANTS = ['none', 'shaped', 'auto'] as const;
+export type ShapeGrants = typeof SHAPE_GRANTS[number];
+export const SHAPE_GRANTS_ROW = 'shape grants';
+/** The store configuration section the shape review judges "simple enough" by; the reviewer is pointed at it by name. */
+export const GRANT_RULE_HEADING = '## What the loop grants by itself';
+/** The Stage tiers rows the shape review chooses from. */
+export const SHAPE_REVIEW_ROWS = 'shape-review';
+
+export function shapeGrants(policy: LoopPolicy): ShapeGrants {
+  return (policy.limits.get(SHAPE_GRANTS_ROW)?.value as ShapeGrants | undefined) ?? 'none';
 }
 
 function protocol(lines: string[], path: string): Protocol {

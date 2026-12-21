@@ -306,6 +306,59 @@ export function verificationHeads(body: string): string[] {
   return [...body.matchAll(new RegExp(`<!--\\s*${prefix}-release-verification\\s+head=([0-9a-f]{7,64})\\s*-->`, 'gi'))].map((m) => m[1]!);
 }
 
+/* -------------------------------------------------------------------- shaping */
+
+/** Opening of the shape stage's state line, which sits in the header of a ticket's proposal comment. */
+export let SHAPE_STATE_MARKER_PREFIX = '';
+let SHAPE_STATE_MARKER_RE = /$^/;
+
+/** Marks the comment carrying the questions a shape review left for a person. */
+export let SHAPE_QUESTIONS_MARKER = '';
+
+/**
+ * Where a ticket's shaping stands, as the loop recorded it after its last write:
+ * - `pending`: a proposal is posted and its review has not yet produced a verdict;
+ *   `attempts` counts the reviews that ran and gave none.
+ * - `shaped`: the review was clean; `labels` are the ones the loop applied.
+ * - `needs-human`: the review needs a person's answer, and the loop applied `loop:needs-human`.
+ * `shaper` is the family that drafted the proposal, which the review must differ from.
+ */
+export interface ShapeState {
+  state: 'pending' | 'shaped' | 'needs-human';
+  shaper: 'claude' | 'pi';
+  attempts: number;
+  labels: string[];
+  /** `model·effort` of the review the state rests on; absent while pending. */
+  reviewer?: string;
+  independent?: boolean;
+}
+
+export function renderShapeState(s: ShapeState): string {
+  const fields = [`state=${s.state}`, `shaper=${s.shaper}`, `attempts=${s.attempts}`, `labels=${s.labels.join(',') || '-'}`];
+  if (s.reviewer) fields.push(`reviewer=${s.reviewer}`, `independent=${s.independent ? 'yes' : 'no'}`);
+  return `${SHAPE_STATE_MARKER_PREFIX} ${fields.join(' ')} -->`;
+}
+
+/**
+ * The state line of a proposal comment, read from its header only — the lines before
+ * the first blank line, which the loop writes. The drafted proposal below it is model
+ * output from the issue's text, so a state line inside it is never read.
+ */
+export function parseShapeState(commentBody: string): ShapeState | undefined {
+  const header = commentBody.replace(/\r\n/g, '\n').split('\n\n')[0] ?? '';
+  const m = SHAPE_STATE_MARKER_RE.exec(header);
+  if (!m) return undefined;
+  const fields = new Map((m[1] ?? '').split(/\s+/).map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)] as const));
+  const state = fields.get('state');
+  const shaper = fields.get('shaper');
+  const attempts = Number(fields.get('attempts'));
+  if ((state !== 'pending' && state !== 'shaped' && state !== 'needs-human') || (shaper !== 'claude' && shaper !== 'pi')) return undefined;
+  if (!Number.isInteger(attempts) || attempts < 0) return undefined;
+  const labels = (fields.get('labels') ?? '-') === '-' ? [] : fields.get('labels')!.split(',');
+  const reviewer = fields.get('reviewer');
+  return { state, shaper, attempts, labels, ...(reviewer ? { reviewer, independent: fields.get('independent') === 'yes' } : {}) };
+}
+
 /* ----------------------------------------------------------------- merged work */
 
 /** Marks the comment the loop posts when it closes a ticket on an assessment verdict. */
@@ -359,6 +412,9 @@ export function useMarkerPrefix(next: string): void {
   FAULT_MARKER_RE = new RegExp(`<!--\\s*${p}-loop-fault\\s+fingerprint=([0-9a-f]{16,64})\\s*-->`, 'i');
   VERIFICATION_MARKER_PREFIX = `<!-- ${next}-release-verification`;
   DONE_MARKER = `<!-- ${next}-loop-done -->`;
+  SHAPE_STATE_MARKER_PREFIX = `<!-- ${next}-loop-shape-state`;
+  SHAPE_STATE_MARKER_RE = new RegExp(`<!--\\s*${p}-loop-shape-state\\s+([^>]*?)\\s*-->`);
+  SHAPE_QUESTIONS_MARKER = `<!-- ${next}-loop-shape-questions -->`;
 }
 
 function escapeRe(text: string): string {

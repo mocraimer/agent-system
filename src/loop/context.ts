@@ -257,6 +257,8 @@ export interface ChoiceRequest {
   actions: ActionId[];
   entry?: 'skill' | 'review-pr' | 'prompt';
   alsoAuthorized?: ActionId[];
+  /** The options to choose among, when they are not the stage's own Stage tiers rows: the shape review's. */
+  options?: Tier[];
 }
 
 export interface Choice {
@@ -278,7 +280,8 @@ export interface Choice {
  * choice and every option's numbers or reason.
  */
 export async function chooseOption(ctx: PassContext, request: ChoiceRequest): Promise<Choice> {
-  const options = stageOptions(ctx.policy, request.stage);
+  const options = request.options ?? stageOptions(ctx.policy, request.stage);
+  if (options.length === 0) return { reason: 'no option is listed for it', kind: 'setup-blocked', reports: [] };
   const reports: OptionReport[] = [];
   const kinds = new Map<Tier, OutcomeKind>();
   for (const tier of options) {

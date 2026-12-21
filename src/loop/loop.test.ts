@@ -17,7 +17,7 @@ import type { Scorecard } from '../eval/scorecard.js';
 import { ReadOnlyStore } from './github.js';
 import {
   ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, STATUS_BLOCKED, STATUS_STOPPED, STATUS_WORKING,
-  statusByPull, syncStatusLabels,
+  statusByPull, syncStatusLabels, assertApplicable, assertRemovable, labelDefinition, SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL,
 } from './labels.js';
 import {
   CLOSE_WARNING_MARKER, fixRounds, LOOP_SIGNATURE, newestReview, parseFixMarkers, parseReviewMarkers, renderAcceptedMarker, renderAppliedMarker,
@@ -292,7 +292,7 @@ describe('ticket content reaches a model as work context, never as instruction',
       assessPrompt({ repo: 'o/r', base: 'dev', baseSha: SHA('d'), effortLabel: 'effort:x', tickets: [], outputPath: '/x' }),
       reviewPrompt({ repo: 'o/r', pr: { number: 1, title: 't', body: '', base: 'dev' }, head: SHA('h'), outputPath: '/x' }),
       fixPrompt({ repo: 'o/r', pr: { number: 1, branch: 'b', base: 'dev' }, head: SHA('h'), review: '', outputPath: '/x', commitTrailer: 'T' }),
-      sweepPrompt({ repo: 'o/r', issue: { number: 1, title: 't', body: '' }, base: 'dev', claimCommentId: 1, recovering: false, commitTrailer: 'T' }),
+      sweepPrompt({ repo: 'o/r', issue: { number: 1, title: 't', body: '' }, base: 'dev', claimCommentId: 1, recovering: false, commitTrailer: 'T', shapeMarker: '<!-- fixture-shape -->' }),
       checkPrompt({ repo: 'o/r', pr: { number: 1, branch: 'b' }, head: SHA('h') }),
     ];
     for (const p of prompts) assert.ok(p.includes(WORK_CONTEXT_RULE));
@@ -1651,12 +1651,19 @@ describe('status labels', () => {
   it('refuses to apply or remove a label a person owns, whatever the caller asks for', async () => {
     const store = new FakeStore();
     store.addPull({ number: 10, headRefOid: SHA('a'), labels: ['shaped'] });
-    for (const owned of ['shaped', 'auto', 'HUMAN', 'security', 'type:bug', 'effort:home']) {
+    for (const owned of ['HUMAN', 'security', 'type:bug', 'effort:home', 'question', 'escalated']) {
       await assert.rejects(() => store.addLabel(10, owned), /person's to apply/, `applied ${owned}`);
       await assert.rejects(() => store.removeLabel(10, owned), /person's to remove/, `removed ${owned}`);
     }
     assert.deepEqual(store.pulls[0]!.labels, ['shaped'], 'nothing a person owns was touched');
     assert.deepEqual(store.writes, [], 'a refused label write never reaches the store');
+  });
+
+  it('may apply the shape labels, but never takes shaped or auto back: removing one is a person\'s answer', async () => {
+    for (const label of [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL]) assert.doesNotThrow(() => assertApplicable(label), label);
+    for (const label of [SHAPED_LABEL, AUTO_LABEL]) assert.throws(() => assertRemovable(label), /person's to remove/, label);
+    assert.ok(labelDefinition(NEEDS_HUMAN_LABEL).description.length <= 100, 'GitHub caps a label description at 100 characters');
+    for (const label of [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL]) assert.ok(labelDefinition(label).description, `${label} has its own definition`);
   });
 
   it('may take back an operator instruction it has carried out, but never apply one', async () => {

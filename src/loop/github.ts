@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { assertApplicable, assertRemovable, statusLabelDefinition } from './labels.js';
+import { assertApplicable, assertRemovable, labelDefinition } from './labels.js';
 
 /**
  * The ticket store and pull requests, as the loop sees them.
@@ -440,7 +440,7 @@ export class GhStore implements Store {
   }
 
   private async createLabel(label: string): Promise<void> {
-    const { color, description } = statusLabelDefinition(label);
+    const { color, description } = labelDefinition(label);
     try {
       await runGh(['api', '-X', 'POST', `repos/${this.repo}/labels`, '--input', '-'],
         JSON.stringify({ name: label, color, description }));
