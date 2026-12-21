@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Outcome } from '../core/outcome.js';
 import type { SettingsSnapshot, SkillEvidence } from '../core/run.js';
-import type { AccountIdentity, UsageResult, UsageWindow } from '../core/usage.js';
+import type { AccountIdentity, UsageReading, UsageResult, UsageWindow } from '../core/usage.js';
 import { maxLockedOperationMs } from '../core/store.js';
-import { classifyWindow } from '../core/usage.js';
+import { classifyWindow, quoteUnread, resetInstant } from '../core/usage.js';
 import type {
   DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities,
 } from './types.js';
@@ -33,8 +33,13 @@ export const CLAUDE_WEB_CAPABILITIES: RuntimeCapabilities = {
   skillInvocationForm: `${SKILL_COMMAND} <task> or ${REVIEW_PR_COMMAND} <task>`,
 };
 
-/** Percentages as `/usage` prints them, e.g. "Current session: 19% used · resets Sep 9, 1:09am". */
-const USAGE_LINE = /^(Current session|Current week \(all models\)|Current week \(([^)]+)\)):\s*(\d+)%\s*used(?:\s*·\s*resets\s*(.+))?$/;
+/**
+ * A window line as `/usage` prints it: a label, a percentage, then any number of
+ * `·`-separated segments, e.g. "Current session: 20% used · 43m of 5h · resets Dec 21, 11:30pm".
+ * Only a `resets …` segment is read; the others (elapsed time, day of the week) are
+ * informational, and new ones must not make the window unreadable.
+ */
+const USAGE_LINE = /^(Current session|Current week \(all models\)|Current week \(([^)]+)\)):\s*(\d+)%\s*used((?:\s*·[^·]*)*)$/;
 
 export class ClaudeWebAdapter implements RuntimeAdapter {
   readonly capabilities = CLAUDE_WEB_CAPABILITIES;
@@ -66,7 +71,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
       ]);
       const { stdout } = usage;
       const parsed = JSON.parse(stdout) as { result?: string };
-      const windows = parseUsageWindows(parsed.result ?? '');
+      const { windows, unrecognized } = parseUsageReport(parsed.result ?? '', attemptedAt);
       if (windows.length === 0) {
         return {
           ok: false,
@@ -74,8 +79,11 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
             subscriptionId: this.capabilities.subscriptionId,
             attemptedAt,
             source: 'claude -p /usage',
-            reason: 'The usage report carried no recognizable window lines.',
-            operatorAction: 'Run `claude -p "/usage"` by hand and check the account is a subscription account.',
+            reason: 'The usage report carried no recognizable window lines.'
+              + (unrecognized.length > 0 ? ` Unrecognized: ${quoteUnread(unrecognized)}.` : ''),
+            operatorAction: unrecognized.length > 0
+              ? 'Update the usage parser for the quoted wording, then retry.'
+              : 'Run `claude -p "/usage"` by hand and check the account is a subscription account.',
           },
         };
       }
@@ -87,6 +95,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
           source: 'claude -p /usage --output-format json',
           windows,
           ...(account ? { account } : {}),
+          ...(unrecognized.length > 0 ? { unrecognizedLines: unrecognized } : {}),
         },
       };
     } catch (err) {
@@ -341,21 +350,43 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
   }
 }
 
+/** What a `/usage` report said: the windows read, and the lines opening `Current ` that could not be fully read. */
+export interface UsageReport {
+  windows: UsageWindow[];
+  unrecognized: NonNullable<UsageReading['unrecognizedLines']>;
+}
+
+const MAX_UNREAD_CHARS = 200;
+const MAX_UNREAD_LINES = 5;
+
+/** Cut by code point, so a cut never leaves half a character. */
+function cut(text: string): string {
+  const chars = [...text];
+  return chars.length > MAX_UNREAD_CHARS ? `${chars.slice(0, MAX_UNREAD_CHARS).join('')}… (cut)` : text;
+}
+
 /**
  * Parse the account-wide window lines from a `/usage` report.
  *
  * Only the leading window lines are account-wide. The "What's contributing"
  * breakdown below them is explicitly local-machine attribution, so it is not
  * read here — treating it as account usage is the mistake the contract calls out.
+ *
+ * Vendor text is kept on a stored reading and quoted to the terminal and GitHub, so control and
+ * invisible formatting characters are dropped, and unread lines are bounded in length and number.
  */
-export function parseUsageWindows(report: string): UsageWindow[] {
+export function parseUsageReport(report: string, observedAt: string): UsageReport {
   const windows: UsageWindow[] = [];
+  const unread: string[] = [];
   for (const rawLine of report.split('\n')) {
-    const line = rawLine.trim();
+    const line = rawLine.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
     if (line.startsWith("What's contributing")) break;
     const m = USAGE_LINE.exec(line);
-    if (!m) continue;
-    const [, label, modelQualifier, percent, resets] = m;
+    if (!m) {
+      if (line.startsWith('Current ')) unread.push(line);
+      continue;
+    }
+    const [, label, modelQualifier, percent, segments] = m;
     // A model-specific weekly bucket is its own limit, not the account weekly one.
     const isModelSpecific = modelQualifier !== undefined && modelQualifier !== 'all models';
     const vendorLabel = label!;
@@ -364,10 +395,22 @@ export function parseUsageWindows(report: string): UsageWindow[] {
       usedPercent: Number(percent),
       vendorLabel,
     };
-    if (resets) window.resetsAt = resets.trim();
+    const afterResets = /·\s*resets\b(.*)$/.exec(segments!)?.[1]?.trim();
+    if (afterResets !== undefined) {
+      const segment = afterResets.split('·')[0]!.trim();
+      if (resetInstant(segment, observedAt)) {
+        window.resetsAt = segment;
+      } else {
+        // The percentage still gates admission. Keep the whole reset text, which may hold a `·`.
+        if (afterResets !== '') window.resetsAt = cut(afterResets);
+        unread.push(line);
+      }
+    }
     windows.push(window);
   }
-  return windows;
+  const kept = unread.slice(0, MAX_UNREAD_LINES).map(cut);
+  if (unread.length > kept.length) kept.push(`… and ${unread.length - kept.length} more unread line(s)`);
+  return { windows, unrecognized: kept };
 }
 
 function findManifestPath(text: string): string | undefined {
