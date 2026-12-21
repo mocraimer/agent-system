@@ -83,6 +83,18 @@ why the label is what it is and who must act. Not the **status comment** on the 
 reports the whole pass.
 _Avoid_: Status update, label note.
 
+**Shape grants**:
+The store configuration's Loop limits row saying how far the shape stage labels a ticket by itself:
+`none` (it only posts a proposal), `shaped` (a reviewed proposal gets `shaped`), or `auto` (simple work
+also gets `auto`, under the configuration's "What the loop grants by itself" rule).
+_Avoid_: auto-shape, self-grant mode.
+
+**loop:needs-human**:
+The one label meaning a person must act before the loop goes on. On a ticket the shape stage applies it
+with the questions its review left; the person answers and removes it, and the loop shapes again. The
+loop never removes it from a ticket.
+_Avoid_: human-input, blocked.
+
 **Knob**:
 A stage on a tier with a prompt digest: the unit the improve stage ranks and proposes one change to
 at a time.

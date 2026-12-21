@@ -1,5 +1,5 @@
 import type { FeedbackVerdict, Scorecard } from '../eval/scorecard.js';
-import { parseFixMarkers, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
+import { parseFixMarkers, parseShapeState, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
 import type { IssueFact, PullFact, StoreSnapshot } from './snapshot.js';
 
 /**
@@ -110,9 +110,20 @@ function pullOf(card: Scorecard, ctx: DerivationContext): PullFact | undefined {
   return ticket === undefined ? undefined : ctx.pullsFrom(`ticket/${ticket}`).find((p) => p.state === 'MERGED');
 }
 
-/** The first `shaped` or `auto` label applied after the proposal run, which is the grant. */
+/**
+ * The first `shaped` or `auto` label a person applied after the proposal run, which is
+ * the grant. Where the shape stage applied a label itself, its proposal's state line
+ * records it; the first application of each such label is the loop's, not a person's
+ * judgement, so it is passed over. A person applying it again later still counts.
+ */
 function grantAfter(issue: IssueFact, since: string): IssueFact['events'][number] | undefined {
-  return issue.events.find((e) => e.type === 'labeled' && (e.label === 'shaped' || e.label === 'auto') && e.at >= since);
+  const byLoop = new Set(issue.comments.flatMap((c) => parseShapeState(c.body)?.labels ?? []));
+  return issue.events.find((e) => {
+    if (e.type !== 'labeled' || (e.label !== 'shaped' && e.label !== 'auto') || e.at < since) return false;
+    if (!byLoop.has(e.label)) return true;
+    byLoop.delete(e.label);
+    return false;
+  });
 }
 
 /**

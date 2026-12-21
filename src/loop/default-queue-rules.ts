@@ -7,7 +7,8 @@ import type { QueueRules } from './queues.js';
  *
  * They follow the manifest-dev ticket convention: a ticket is an issue, an effort
  * is an `effort:<slug>` label with one tracking issue carrying the bare `effort`
- * label, a person grants work with `shaped` and then `auto`, and `escalated`,
+ * label, work is granted with `shaped` and then `auto` (by a person, or by the shape
+ * stage where the store configuration's `shape grants` row opts in), and `escalated`,
  * `question` or a human assignee keep the loop off a ticket. A repository that
  * works differently ships `scripts/agent-system/{shape-candidates,auto-candidates}.mjs`
  * on its base branch, and those replace every rule here (see `loadQueueRules`).

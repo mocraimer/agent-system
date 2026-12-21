@@ -13,4 +13,5 @@
 | 2026-10-15 | [Merge, auto-merge, force-push, release and production deploy are refused before authority is consulted](20261015-unsafe-actions-refused-before-authority.md) | Accepted | Authority |
 | 2026-11-06 | [Why a pull request is blocked or stopped is told in one comment the loop edits in place](20261106-pull-request-status-is-one-editable-comment.md) | Accepted | Ticket loop |
 | 2026-11-17 | [agent-system is judged as a tool for an operator, and adoption is not pursued](20261117-agent-system-is-judged-as-a-tool-for-an-operator.md) | Accepted | Project direction |
-| 2026-11-17 | [agent-system runs its full ticket flow on its own repository, through the same three gates](20261117-agent-system-runs-its-own-ticket-flow.md) | Accepted | Ticket loop |
+| 2026-11-17 | [agent-system runs its full ticket flow on its own repository, through the same three gates](20261117-agent-system-runs-its-own-ticket-flow.md) | Accepted; amended by [20261221-the-loop-shapes-and-grants-tickets-itself](20261221-the-loop-shapes-and-grants-tickets-itself.md) for its `shaped` and `auto` gates, which the loop now applies itself; the merge stays the owner's | Ticket loop |
+| 2026-12-21 | [The shape stage reviews its proposal and labels the ticket itself, where the store opts in](20261221-the-loop-shapes-and-grants-tickets-itself.md) | Accepted | Ticket loop |

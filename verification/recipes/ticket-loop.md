@@ -31,7 +31,10 @@ armed again, a refused step says what is in place); `scripts/deploy.sh --restart
 backed-up `dist`); a stage's commands starting with a state directory of their own; and this repository's
 own `tickets/store-config.md`: main as both base and release branch, every stop-line 4, the merge,
 release and verify stages doing nothing, and nothing merged into `main` with every stop-line at 5 and a
-merge grant in place.
+merge grant in place; and the shape stage's review and labels where the `shape grants` row opts in
+(`shape.test.ts`: each verdict to its labels, questions comment and state line, the review retry, the
+reshape after a person removes `loop:needs-human`, no `auto` on a same-family review, and nothing new
+with the row missing or `none`).
 
 ### dry-run-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js loop --repo "$VERIFY_TARGET_REPO" --once --dry-run`

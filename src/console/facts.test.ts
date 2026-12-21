@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { renderAcceptedMarker, renderFaultMarker, renderFixMarker, renderReviewMarker } from '../loop/markers.js';
+import { renderAcceptedMarker, renderFaultMarker, renderFixMarker, renderReviewMarker, renderShapeState, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
+import { NEEDS_HUMAN_LABEL } from '../loop/labels.js';
 import { parseStoreConfig } from '../loop/policy.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import type { Board, BoardInput } from './facts.js';
@@ -107,6 +108,32 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.equal(item.column, 'Needs you');
     assert.equal(item.action, 'apply-auto');
     assert.match(item.because, /labeled shaped by octocat 2026-09-13T17:49:00Z/);
+  });
+
+  it('a ticket waiting on a person\'s answer to the shape review is in Needs you', () => {
+    const asked = { id: 7, author: 'automation', createdAt: '2026-12-21T10:00:00Z', body: `${SHAPE_QUESTIONS_MARKER}\nQuestions` };
+    const item = placed(board(snapshot({ issues: [issue(1, { labels: [NEEDS_HUMAN_LABEL], comments: [proposal('b'), asked] })] })), '#1');
+    assert.equal(item.column, 'Needs you');
+    assert.match(item.waitsFor ?? '', /answers to the shape review's questions/);
+    assert.match(item.because, /questions in comment 7/);
+  });
+
+  it('a current proposal still awaiting its shape review is queued, not waiting on a person', () => {
+    const current = proposal('b');
+    const header = current.body.split('\n\n')[0];
+    const pending = { ...current, body: current.body.replace(header!, `${header}\n${renderShapeState({ state: 'pending', shaper: 'pi', attempts: 1, labels: [] })}`) };
+    const item = placed(board(snapshot({ issues: [issue(1, { body: 'b', comments: [pending] })] })), '#1');
+    assert.equal(item.column, 'not in play');
+    assert.match(item.because, /awaits its shape review/);
+  });
+
+  it('a shaped ticket in no effort waits on a decision on `auto`, and a granted one is queued for the sweep', () => {
+    const shaped = placed(board(snapshot({ issues: [issue(1, { labels: ['shaped'] })] })), '#1');
+    assert.equal(shaped.column, 'Needs you');
+    assert.match(shaped.waitsFor ?? '', /a decision on `auto`/);
+    const granted = placed(board(snapshot({ issues: [issue(2, { labels: ['shaped', 'auto'] })] })), '#2');
+    assert.equal(granted.column, 'not in play');
+    assert.match(granted.because, /queued for the sweep/);
   });
 
   it('a granted ticket is queued for the sweep; tracking issues and questions are not in play', () => {
@@ -363,6 +390,18 @@ describe('derived verdicts name their event, one test per row of the table', () 
     assert.equal(v.length, 1);
     assert.equal(v[0]!.verdict, 'accepted');
     assert.equal(v[0]!.detail, 'labeled auto by octocat 2026-09-13T17:49Z');
+  });
+
+  it('granted-unchanged: a label the shape stage applied itself is not a person accepting the proposal', () => {
+    const proposal = { id: 5, author: 'automation', createdAt: '2026-09-13T17:00:00Z', body: `<!-- shape -->\n${renderShapeState({ state: 'shaped', shaper: 'claude', attempts: 0, labels: ['shaped', 'auto'], reviewer: 'm·high', independent: true })}\n\nDraft` };
+    const byLoop = [
+      { type: 'labeled' as const, label: 'shaped', actor: 'automation', at: '2026-09-13T17:49:10Z' },
+      { type: 'labeled' as const, label: 'auto', actor: 'automation', at: '2026-09-13T17:49:11Z' },
+    ];
+    assert.deepEqual(verdictsOf([shapeCard], snapshot({ issues: [issue(1, { comments: [proposal], events: byLoop })] })), []);
+    const again = [...byLoop, { type: 'unlabeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-14T00:00:00Z' }, { type: 'labeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-15T00:00:00Z' }];
+    const v = verdictsOf([shapeCard], snapshot({ issues: [issue(1, { comments: [proposal], events: again })] }));
+    assert.deepEqual(v.map((r) => [r.verdict, r.detail]), [['accepted', 'labeled auto by octocat 2026-09-15T00:00Z']], 'a person applying it again still counts');
   });
 
   it('edited-before-grant: an edit between the proposal and the grant is rework-needed', () => {

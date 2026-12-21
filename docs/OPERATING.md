@@ -931,8 +931,11 @@ one installation. Its policy is `tickets/store-config.md` here. `main` is both t
 branch and every stop-line is 4, so the loop takes a ticket to a reviewed, clean pull request and a
 person merges it; the merge, release and verify stages have nothing to do, and the loop never merges
 into `main` whatever a grant or stop-line says. The same three acts are the operator's as anywhere:
-`shaped` accepts a proposal, `auto` grants it, and the merge. The loop reviews every open pull request
-against `main` after a quiet period, yours included.
+`shaped` accepts a proposal, `auto` grants it, and the merge — except that its store configuration sets
+`shape grants | auto`, so the loop applies `shaped` and `auto` itself after a clean review, under the rule
+in its section "What the loop grants by itself" (see
+[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The merge stays
+yours. The loop reviews every open pull request against `main` after a quiet period, yours included.
 
 Set it up in this order, after the change that adds it has merged and been deployed:
 
@@ -950,8 +953,37 @@ node dist/cli/main.js loop arm --repo ~/loop/agent-system --interval 900
 ```
 
 `agentsys config --show` prints the operator id the installation already has. The dry pass lists every
-ticket with a decision and its reason. Then apply `shaped` and `auto` to a ticket on GitHub to let the
-loop work it.
+ticket with a decision and its reason. The loop shapes and grants tickets itself from there; a ticket
+it cannot settle waits for you under `loop:needs-human`, and you can still apply `shaped` and `auto` by
+hand.
+
+### When the loop shapes and grants by itself
+
+A target's store configuration decides, in its Loop limits table, how far the shape stage labels a
+ticket by itself:
+
+| `shape grants` | After the proposal is posted |
+|---|---|
+| missing or `none` | Nothing. You read the proposal and apply `shaped`, then `auto`. |
+| `shaped` | A review runs; a clean one adds `shaped`. |
+| `auto` | As `shaped`, and the loop also adds `auto` when the review finds the work simple enough under the configuration's `## What the loop grants by itself` section. `auto` without that section is a policy error. |
+
+The review runs on the configuration's `shape-review` Stage tiers rows, on a family other than the one
+that drafted the proposal; a same-family review runs only when no other family can start, is recorded as
+not independent, and never grants `auto`. It ends with one `SHAPE_VERDICT: blockers=<n> simple=<yes|no>`
+line, plus a `BLOCKER:` or `QUESTION:` line for each blocker or question. Both runs go under the
+existing `loop-shape` grant. Then:
+
+- **No blocker or question** → `shaped`, and `auto` too when the row is `auto`, the work is simple and the
+  review was independent. The sweep takes an `auto` ticket whether or not it carries an effort label.
+- **Any blocker or question** → the loop posts them in a comment, then adds `loop:needs-human`. Answer in a
+  comment and remove the label: the next pass shapes the ticket again with your answer.
+- **No usable verdict** → the next pass reviews again; after two, the loop asks you the same way.
+
+The proposal comment's header carries a state line (`state=pending|shaped|needs-human`) that the next
+pass reads to wait, retry the review, or reshape. The loop never removes `shaped`, `auto` or
+`loop:needs-human` from a ticket: if you take `shaped` off a ticket it shaped, it leaves the ticket alone.
+To keep self-shaping but stop self-granting, change the row to `shaped`.
 
 ### Guarded local software and policy upgrade
 
@@ -1143,7 +1175,7 @@ pass acts on what it decided.
 
 | Stage | Moves work to | What it does |
 |---|---|---|
-| shape | proposal | Drafts a shaped body for an unshaped ticket whose proposal is missing or stale, and posts it as the proposal comment with the body's fingerprint. Applies no label. |
+| shape | proposal, or granted where the store opts in | Drafts a shape and its Manifest (`figure-out`, then `define`) for an unshaped ticket whose proposal is missing or stale, and posts it as the proposal comment with the body's fingerprint. With the Loop limits row `shape grants` missing or `none`, that is all: it applies no label. Where the row is `shaped` or `auto`, a model of the other family reviews the proposal and the loop labels the ticket; see [When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself). |
 | assess | granted | For each effort whose assessment fingerprint moved, proposes a verdict per ungranted ticket and posts it as that effort's one assessment comment. Changes no ticket. |
 | sweep | pr-open | Picks one granted ticket — an interrupted claim first, otherwise the oldest ready one — writes the claim comment, and runs `run-ticket` in a worktree of `dev`, which opens the pull request and stops. The run is told to end every commit with a one-time attempt trailer; a pull request whose commits all carry it is credited as delivered, and any other stays unverified for you to attest. |
 | review | reviewed | Tries independent review tiers against `dev` at the current head. If none can start, it may use a same-family fallback marked `independent=no`; a tier that began reviewing but failed does not trigger that fallback. Posts the review with its marker, as a comment that opens with a one-line verdict, folds `/review-pr`'s summary away, and ends with a `Next:` line saying who acts. The marker's `findings=<N>` counts only findings at medium or above; low findings stay in the review text and never trigger a fix. A re-review — whenever the newest loop review sits at an older head, whoever pushed since — is given the previous review and its head, and counts as blocking: previous medium-or-above findings still unresolved, new medium-or-above findings in the change since that head, and new high or critical findings anywhere in the pull request. A pull request the loop did not open is reviewed only after its newest commit has aged past a quiet period, and only up to a limit; see [Pull requests the loop did not open](#pull-requests-the-loop-did-not-open). |
@@ -1377,7 +1409,7 @@ coordinator's records say now; nothing about the placement is stored.
 
 | Column | What puts an item there |
 |---|---|
-| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label; a shaped ticket in an effort with no `auto`; an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request the loop did not open that carries `loop:stopped` and has no review at its head, which is how the console shows a review limit. |
+| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request the loop did not open that carries `loop:stopped` and has no review at its head, which is how the console shows a review limit. |
 | **Working** | A loop run in flight for the item, or a loop claim with no pull request yet. |
 | **In review** | A pull request with no review at its head, a review waiting for an independent tier, findings with fix rounds left, or checks still pending. |
 | **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |
@@ -1397,7 +1429,7 @@ scorecards, each naming the store event it came from:
 | Store event | Scorecards | Verdict |
 |---|---|---|
 | The pull request the work produced was merged | sweep, fix | accepted |
-| `shaped` or `auto` applied after the proposal, with no edit to the body in between | shape | accepted |
+| `shaped` or `auto` applied by a person after the proposal, with no edit to the body in between (a label the shape stage applied itself, as its proposal's state line records, is not counted) | shape | accepted |
 | The body edited between the proposal and the grant | shape | rework-needed |
 | Closed as not planned, or labeled `wontfix`, after the proposal | shape | rejected |
 | The fix stage's reply marks each finding `[accepted]`, `[rejected]` or `[out-of-scope]` | review | accepted when all are accepted, rejected when all are rejected, rework-needed for a mix; the tally is kept |

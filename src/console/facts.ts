@@ -1,6 +1,6 @@
 import type { Scorecard } from '../eval/scorecard.js';
-import { findingsAcceptedAt, fixRounds, markerAt, newestReview, parseFaultMarker, reviewMatchesBody } from '../loop/markers.js';
-import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_STOPPED } from '../loop/labels.js';
+import { findingsAcceptedAt, fixRounds, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
+import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_STOPPED } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { resolveStopLine } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
@@ -147,15 +147,23 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
     return { column: 'Working', because: `claimed by the loop (comment ${claim.id}, ${claim.createdAt}); no run in flight — the next pass recovers it` };
   }
 
+  if (labels.includes(NEEDS_HUMAN_LABEL)) {
+    const asked = issue.comments.filter((c) => c.body.startsWith(SHAPE_QUESTIONS_MARKER)).pop();
+    return needs(`answers to the shape review's questions, then \`${NEEDS_HUMAN_LABEL}\` removed`, 'open', asked ? `questions in comment ${asked.id}, ${asked.createdAt}` : `carries ${NEEDS_HUMAN_LABEL}`);
+  }
   const inEffort = labels.some((l) => l.startsWith('effort:'));
   if (labels.includes('shaped')) {
-    if (labels.includes('auto')) return { column: 'not in play', because: inEffort ? 'granted `auto`; queued for the sweep' : 'granted `auto` but in no effort; the sweep passes it over' };
-    if (!inEffort) return { column: 'not in play', because: 'shaped, in no effort; no assessment covers it' };
+    if (labels.includes('auto')) return { column: 'not in play', because: 'granted `auto`; queued for the sweep' };
     const shaped = [...issue.events].reverse().find((e) => e.type === 'labeled' && e.label === 'shaped');
-    return needs('a decision on `auto`', 'apply-auto', `labeled shaped${shaped ? ` by ${shaped.actor} ${shaped.at}` : ''}; assessment awaits a grant`);
+    const by = `labeled shaped${shaped ? ` by ${shaped.actor} ${shaped.at}` : ''}`;
+    if (inEffort) return needs('a decision on `auto`', 'apply-auto', `${by}; assessment awaits a grant`);
+    // No assessment covers a ticket in no effort, so the console has none to grant on; the shape review is the evidence.
+    return needs('a decision on `auto`, on GitHub', 'open', `${by}; in no effort — the shape review in its proposal is the evidence`);
   }
   const proposal = issue.comments.filter((c) => c.body.includes(rules.SHAPE_MARKER)).pop();
   if (proposal && rules.readShapeFingerprint(proposal.body) === rules.issueBodyHash(issue.body)) {
+    const state = parseShapeState(proposal.body);
+    if (state?.state === 'pending') return { column: 'not in play', because: `proposal comment ${proposal.id} awaits its shape review (${state.attempts} without a verdict); queued for the shape stage` };
     return needs('`shaped`, or closing as not planned', 'apply-shaped', `proposal comment ${proposal.id} matches the current body`);
   }
   return { column: 'not in play', because: proposal ? 'proposal stale: the body changed since; queued for the shape stage' : 'no proposal yet; queued for the shape stage' };
