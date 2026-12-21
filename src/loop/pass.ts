@@ -6,6 +6,7 @@ import { admit } from '../core/admission.js';
 import { authorizeDispatch } from '../core/authorize.js';
 import { integrationBase } from '../core/floor.js';
 import type { Outcome } from '../core/outcome.js';
+import type { RuntimeId } from '../core/authority.js';
 import { listRuns } from '../core/run.js';
 import { alive, killGroup } from '../core/proc.js';
 import { newId, readJson, stateRoot, writeJson } from '../core/store.js';
@@ -100,6 +101,39 @@ export function acquireLoopLock(slug: string): () => void {
     const current = readJson<{ pid: number }>(path);
     if (current?.pid === process.pid) rmSync(path, { force: true });
   };
+}
+
+/**
+ * The pass's commands, with every runtime readiness refusal kept, so the pass can
+ * report a runtime that cannot start once instead of through every item it held up.
+ */
+function recordingReadiness(commands: LoopCommands, unready: Map<RuntimeId, Outcome>): LoopCommands {
+  return new Proxy(commands, {
+    get(target, prop) {
+      if (prop === 'readiness') {
+        return async (runtime: RuntimeId, entry?: 'skill' | 'review-pr' | 'prompt') => {
+          const outcome = await target.readiness(runtime, entry);
+          if (outcome && !unready.has(runtime)) unready.set(runtime, outcome);
+          return outcome;
+        };
+      }
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
+
+/**
+ * One fault per runtime that could not start. Its subject is the runtime alone, so
+ * later passes update the same issue and it closes under the usual rule once the
+ * runtime starts again.
+ */
+function runtimeFaults(unready: Map<RuntimeId, Outcome>): Fault[] {
+  return [...unready].map(([runtime, outcome]) => ({
+    stage: 'runtime' as const, kind: 'error' as const, subject: runtime,
+    detail: `${runtime} is not ready: ${outcome.summary}`,
+    evidence: [outcome.summary, `Next: ${outcome.nextAction}`].join('\n'),
+  }));
 }
 
 /* ------------------------------------------------------------ production wiring */
@@ -241,6 +275,8 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   let statusHome: string | undefined;
   let stallAfter = Number.POSITIVE_INFINITY;
   let ctx: PassContext | undefined;
+  const unready = new Map<RuntimeId, Outcome>();
+  deps = { ...deps, commands: recordingReadiness(deps.commands, unready) };
 
   try {
     ctx = await buildContext(deps, options, { slug, passId, startedAt, state, log });
@@ -362,6 +398,8 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       }
     }
   }
+
+  faults.push(...runtimeFaults(unready));
 
   // A pass cut short by a stop request is not evidence about the stages: the items
   // it did not start would read as a stall, and a process killed by the stop as an

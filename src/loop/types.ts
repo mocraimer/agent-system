@@ -41,8 +41,11 @@ export type Decision =
 export type FaultKind = 'breach' | 'stalled' | 'error';
 
 export interface Fault {
-  /** `setup` when the pass failed before any stage could run. */
-  stage: PassStage | 'setup';
+  /**
+   * `setup` when the pass failed before any stage could run; `runtime` when a
+   * runtime the pass needed could not start, whichever stages it held up.
+   */
+  stage: PassStage | 'setup' | 'runtime';
   kind: FaultKind;
   /** What the fault is about: `PR #679`, `#655`, or the stage itself. */
   subject: string;

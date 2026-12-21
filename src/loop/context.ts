@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { ActionId } from '../core/authority.js';
+import type { ActionId, RuntimeId } from '../core/authority.js';
 import type { DispatchCommandResult } from '../commands.js';
 import type { OutcomeKind } from '../core/outcome.js';
 import type { LoopRecord } from '../eval/scorecard.js';
@@ -238,7 +238,7 @@ export async function tierAvailability(
     if (!after.allowed) return { ok: false, kind: after.outcome.kind, reason: `no authority for ${alsoAuthorized.join(', ')} on ${tier.runtime}: ${after.outcome.summary}` };
   }
   const notReady = await ctx.commands.readiness(tier.runtime, entry);
-  if (notReady) return { ok: false, kind: notReady.kind, reason: `${tier.runtime} not ready: ${notReady.summary}` };
+  if (notReady) return { ok: false, kind: notReady.kind, reason: notReadyReason(tier.runtime, notReady.summary) };
   const admission = await ctx.commands.admissionPreview(tier.runtime, taskId, {
     fiveHourPercent: tier.fiveHourPercent, weeklyPercent: tier.weeklyPercent, basis: 'operator-bound',
     uncertaintyPercent: 1, detail: `operator-set bound, ${tier.line}`,
@@ -247,6 +247,17 @@ export async function tierAvailability(
   if (!admission.admitted) return { ok: false, kind: 'quota-waiting', reason: `admission refused on ${tier.runtime}: ${admission.reason ?? 'no reason given'}`, ...(room ? { room } : {}) };
   return { ok: true, ...(room ? { room } : {}) };
 }
+
+/** The reason an option gives when its runtime cannot start, which the runtime's fault then covers. */
+export const notReadyReason = (runtime: RuntimeId, summary: string): string => `${runtime} not ready: ${summary}`;
+
+/**
+ * Whether an item's block names this runtime as unable to start (see `notReadyReason`).
+ * One such option is enough: once the runtime starts again the item either runs or
+ * waits for a reason of its own.
+ */
+export const blockedOnRuntime = (blocked: string | undefined, runtime: string): boolean =>
+  blocked !== undefined && blocked.includes(notReadyReason(runtime as RuntimeId, ''));
 
 /** What a stage asks of its options: the same task the dispatch would be, so the answer is the dispatch's. */
 export interface ChoiceRequest {

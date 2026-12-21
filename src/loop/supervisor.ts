@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { Store } from './github.js';
 import type { Fault, PassStage, StageName, StagePlan } from './types.js';
+import { blockedOnRuntime } from './context.js';
 
 export type Classification = 'idle-empty' | 'waiting' | 'blocked' | 'progress' | 'stalled' | 'breach';
 
@@ -106,6 +107,16 @@ export function stageReport(plan: StagePlan): StageReport {
 }
 
 /**
+ * A stage's items without those a runtime fault already explains. A runtime that cannot
+ * start is reported once, in its own issue; counting the items it holds up toward a
+ * stall would repeat its cause in every stage. This is the only place that rule lives.
+ */
+function withoutRuntimeFaults(items: ItemReport[], faults: Fault[]): ItemReport[] {
+  const broken = faults.filter((f) => f.stage === 'runtime').map((f) => f.subject);
+  return items.filter((i) => !broken.some((runtime) => blockedOnRuntime(i.blocked, runtime)));
+}
+
+/**
  * Advance each stage's streak and classify the pass.
  *
  * A breach outranks everything: something ran that the policy forbids. A stall
@@ -120,13 +131,14 @@ export function classify(
   const streaks: LoopState['streaks'] = { ...previous };
   const stalls: Fault[] = [];
   for (const s of stages) {
-    const stuck = s.counts.queue > 0 && s.counts.produced === 0;
+    const waited = withoutRuntimeFaults(s.items, faults).filter((i) => i.decision !== 'skip');
+    const stuck = waited.length > 0 && s.counts.produced === 0;
     streaks[s.stage] = stuck ? (previous[s.stage] ?? 0) + 1 : 0;
     if (stuck && streaks[s.stage]! >= stallAfter) {
-      const why = s.items.filter((i) => i.decision !== 'skip').map((i) => `${i.ref}: ${i.result ?? i.reason}`).join('; ');
+      const why = waited.map((i) => `${i.ref}: ${i.result ?? i.reason}`).join('; ');
       stalls.push({
         stage: s.stage, kind: 'stalled', subject: `${s.stage} stage`,
-        detail: `${s.counts.queue} item(s) waited ${streaks[s.stage]} consecutive passes with nothing produced`,
+        detail: `${waited.length} item(s) waited ${streaks[s.stage]} consecutive passes with nothing produced`,
         evidence: why,
       });
     }
