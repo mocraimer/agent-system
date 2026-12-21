@@ -14,7 +14,7 @@ each pull request. The loop never merges into `main` whatever a grant or stop-li
 **The loop shapes and grants its own tickets.** The shape stage drafts each unshaped ticket's shape,
 a model of the other family reviews it, and the loop applies `shaped`, and `auto` for work the rule
 in "What the loop grants by itself" calls simple enough. A ticket the review cannot settle waits for
-a person under `loop:needs-human`. The owner ruled this on 2026-12-21; the merge stays his.
+a person under `loop:needs-human`. The owner ruled this on 2026-12-21; the merge stays the owner's.
 
 ## Venue mapping
 
@@ -202,10 +202,12 @@ which tickets in an effort meet this test; the shape review grants by the rule b
 `shape grants` in *Loop limits* is `auto`. After the shape stage posts a proposal, the `shape-review`
 tier of the other family judges it against "What makes a ticket grantable" and the rule below, and
 ends with one `SHAPE_VERDICT: blockers=<n> simple=<yes|no>` line. With no blocker or question the loop
-applies `shaped`, and `auto` too when the verdict says `simple=yes` and the review was independent. With
+applies `shaped`, and `auto` too when the verdict says `simple=yes`, the review was independent, and
+the repository's owner, a member or a collaborator opened the issue. With
 any blocker or question it posts them, then applies `loop:needs-human`. Two reviews with no usable
 verdict also go to a person. The loop never removes `shaped`, `auto` or `loop:needs-human` from a
-ticket. To keep the review but stop self-granting, change the row to `shaped`; to stop both, `none`.
+ticket. A ticket whose `shaped` a person removed is left alone until its body changes; to keep the loop
+off a ticket, add `HUMAN`. To keep the review but stop self-granting, change the row to `shaped`; to stop both, `none`.
 
 ## What the loop grants by itself
 

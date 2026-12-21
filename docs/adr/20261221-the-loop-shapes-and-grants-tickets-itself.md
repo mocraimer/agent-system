@@ -18,14 +18,16 @@ of the owner's three gates there.
 
 ## Decision
 The owner, Mordechai Craimer, ruled on 2026-12-21 that the loop shapes tickets and labels them itself,
-and then that agent-system's own loop does so too, with one label for "a person must act":
+and then that agent-system's own loop does so too, with one label for "a person must answer":
 `loop:needs-human`.
 
-- A store configuration opts in with the Loop limits row `shape grants`: `none` (the default, today's
-  behavior), `shaped`, or `auto`. `auto` also needs a `## What the loop grants by itself` section stating
-  the rule the loop grants by; without it the configuration is a policy error.
-- Where it opts in, the shaper runs `figure-out` then `define`, and a model of the other family reviews
-  the posted proposal on the configuration's `shape-review` rows, under the existing `loop-shape` grant.
+- A store configuration opts in with the Loop limits row `shape grants`: `none` (the default: the loop
+  posts a proposal and a person labels it), `shaped`, or `auto`. Opting in needs `shape-review` rows in
+  Stage tiers, and `auto` also needs a `## What the loop grants by itself` section stating the rule the
+  loop grants by; without either the configuration is a policy error.
+- The shaper runs `figure-out` then `define` on every target. Where the store opts in, a model of the
+  other family reviews the posted proposal on its `shape-review` rows, under the existing `loop-shape`
+  grant.
 - A clean review adds `shaped`, and `auto` too when the row is `auto`, the review finds the work simple
   enough under that section, the review was independent, and the issue was opened by the repository's
   owner, a member or a collaborator: ticket text steers the draft the review judges, so an outsider's
@@ -33,7 +35,8 @@ and then that agent-system's own loop does so too, with one label for "a person 
   `loop:needs-human` is added; a person answering and removing it gets a full reshape. Two reviews with no
   usable verdict also go to a person.
 - The loop never removes `shaped`, `auto` or `loop:needs-human` from a ticket.
-- The sweep takes a granted ticket whether or not it carries an effort label.
+- Where the store opts in, the sweep takes a granted ticket whether or not it carries an effort label;
+  at `none` the effort filter still applies.
 - SmartCaptions and agent-system both set `shape grants | auto`. Merging stays the owner's, and the
   stop-lines are unchanged.
 
@@ -41,7 +44,8 @@ and then that agent-system's own loop does so too, with one label for "a person 
 - **Self-shaping on SmartCaptions only**: keep agent-system on its three person gates. The owner chose to
   opt agent-system in too.
 - **A separate `human-input` label**: the original ruling's name. The owner chose one label,
-  `loop:needs-human`, shared with the pull-request status labels.
+  `loop:needs-human`. This change applies it to tickets; a separate change is to use it on pull requests
+  that need a person.
 - **A loop-wide switch instead of a per-store row**: a future target would start granting with no rule of
   its own. Not chosen; each store opts in and states its rule.
 - **Granting `auto` on a same-family review**: not chosen; a review by the drafting family is not an
@@ -62,11 +66,12 @@ and then that agent-system's own loop does so too, with one label for "a person 
 
 ## Enforced by
 partly — `src/loop/shape.test.ts` (each verdict to its labels, comments and state line; no review or label
-with the row missing or `none`; no `auto` on a same-family review; the policy errors for a bad row and for
-`auto` with no rule), `src/loop/loop.test.ts` ("may apply the shape labels, but never takes shaped or auto
+with the row missing or `none`; no `auto` on a same-family review; a collaborator's ticket only; the policy
+errors for a bad row, for `auto` with no rule, and for an opt-in with no `shape-review` rows), `src/loop/loop.test.ts` ("may apply the shape labels, but never takes shaped or auto
 back"), and `src/loop/agent-system-store.test.ts` (agent-system opts in; nothing merges into `main`); whether
 a ticket is simple enough stays the reviewer's judgment against the written rule.
 
 ## Source
-- Session: the owner's ruling of 2026-12-21, implemented in the session that opened this record's pull request.
+- The owner's ruling of 2026-12-21, implemented in the pull request on branch `chore/loop-self-shapes`
+  that added this record.
 - Related: amends 20261117-agent-system-runs-its-own-ticket-flow (its `shaped` and `auto` gates); see also 20261015-loop-policy-read-from-target-base, 20261014-default-queue-rules-built-in

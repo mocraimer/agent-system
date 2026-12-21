@@ -59,7 +59,8 @@ skips verdict closes for that effort. The loop leaves alone tickets with a human
 
 Granting stays a person's here: *Loop limits* sets `shape grants` to `none`, so the shape stage only
 posts proposals, and a person applies `shaped` and `auto`. Set it to `shaped` or `auto` to have a
-reviewed proposal labeled by the loop; `auto` also needs a `## What the loop grants by itself`
+reviewed proposal labeled by the loop; either needs `shape-review` rows in *Stage tiers*, and `auto`
+also needs a `## What the loop grants by itself`
 section stating the rule it grants by.
 
 A loop verdict close does not count as the owner rejecting a shape proposal: the loop writes under

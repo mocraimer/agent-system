@@ -930,12 +930,10 @@ agent-system runs its own ticket flow on `mocraimer/agent-system`, beside the pr
 one installation. Its policy is `tickets/store-config.md` here. `main` is both the base and the release
 branch and every stop-line is 4, so the loop takes a ticket to a reviewed, clean pull request and a
 person merges it; the merge, release and verify stages have nothing to do, and the loop never merges
-into `main` whatever a grant or stop-line says. The same three acts are the operator's as anywhere:
-`shaped` accepts a proposal, `auto` grants it, and the merge — except that its store configuration sets
+into `main` whatever a grant or stop-line says. Merging is yours. Its store configuration sets
 `shape grants | auto`, so the loop applies `shaped` and `auto` itself after a clean review, under the rule
 in its section "What the loop grants by itself" (see
-[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The merge stays
-yours. The loop reviews every open pull request against `main` after a quiet period, yours included.
+[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The loop reviews every open pull request against `main` after a quiet period, yours included.
 
 Set it up in this order, after the change that adds it has merged and been deployed:
 
@@ -965,7 +963,7 @@ ticket by itself:
 | `shape grants` | After the proposal is posted |
 |---|---|
 | missing or `none` | Nothing. You read the proposal and apply `shaped`, then `auto`. |
-| `shaped` | A review runs; a clean one adds `shaped`. |
+| `shaped` | A review runs; a clean one adds `shaped`. Without `shape-review` rows in Stage tiers this is a policy error. |
 | `auto` | As `shaped`, and the loop also adds `auto` when the review finds the work simple enough under the configuration's "What the loop grants by itself" section (at any heading level). `auto` without that section is a policy error. |
 
 The review runs on the configuration's `shape-review` Stage tiers rows, on a family other than the one
@@ -976,14 +974,16 @@ existing `loop-shape` grant. Then:
 
 - **No blocker or question** → `shaped`, and `auto` too when the row is `auto`, the work is simple, the
   review was independent, and the issue was opened by the repository's owner, a member or a
-  collaborator (GitHub's author association, which ticket text cannot change). The sweep takes an `auto` ticket whether or not it carries an effort label.
+  collaborator (GitHub's author association, which ticket text cannot change). Where the row is `shaped`
+  or `auto`, the sweep takes an `auto` ticket whether or not it carries an effort label.
 - **Any blocker or question** → the loop posts them in a comment, then adds `loop:needs-human`. Answer in a
   comment and remove the label: the next pass shapes the ticket again with your answer.
 - **No usable verdict** → the next pass reviews again; after two, the loop asks you the same way.
 
 The proposal comment's header carries a state line (`state=pending|shaped|needs-human`) that the next
 pass reads to wait, retry the review, or reshape. The loop never removes `shaped`, `auto` or
-`loop:needs-human` from a ticket: if you take `shaped` off a ticket it shaped, it leaves the ticket alone.
+`loop:needs-human` from a ticket. If you take `shaped` off a ticket it shaped, it leaves the ticket alone
+until the body changes, then shapes it again; to keep the loop off a ticket, add `HUMAN`.
 To keep self-shaping but stop self-granting, change the row to `shaped`.
 
 ### Guarded local software and policy upgrade
@@ -1410,7 +1410,7 @@ coordinator's records say now; nothing about the placement is stored.
 
 | Column | What puts an item there |
 |---|---|
-| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request the loop did not open that carries `loop:stopped` and has no review at its head, which is how the console shows a review limit. |
+| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request the loop did not open that carries `loop:stopped` and has no review at its head, which is how the console shows a review limit. |
 | **Working** | A loop run in flight for the item, or a loop claim with no pull request yet. |
 | **In review** | A pull request with no review at its head, a review waiting for an independent tier, findings with fix rounds left, or checks still pending. |
 | **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |
