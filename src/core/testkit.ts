@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import type { Actor } from './authority.js';
 import { writeJson } from './store.js';
 
@@ -38,4 +38,18 @@ export function sandbox(operator: string | null = OPERATOR.id): Sandbox {
       delete process.env['AGENTSYS_STATE'];
     },
   };
+}
+
+/**
+ * A `PATH` whose `pi` is a stand-in, for a test that runs the built CLI. Without it a
+ * dispatch that admission happens to allow starts the machine's own Pi: a real model
+ * run, on the operator's subscription, in this checkout. The default stand-in exits at
+ * startup; pass a node script body to make it answer.
+ */
+export function pathWithStubPi(dir: string, body = "process.stderr.write('Error: stub pi\\n'); process.exit(1);"): string {
+  const bin = join(dir, 'stub-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'pi'), `#!/usr/bin/env node\n${body}\n`, 'utf8');
+  chmodSync(join(bin, 'pi'), 0o755);
+  return `${bin}${delimiter}${process.env['PATH'] ?? ''}`;
 }

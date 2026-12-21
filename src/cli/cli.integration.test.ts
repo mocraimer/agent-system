@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { promisify } from 'node:util';
+import { pathWithStubPi } from '../core/testkit.js';
 import type { Scorecard } from '../eval/scorecard.js';
 
 const run = promisify(execFile);
@@ -29,7 +30,7 @@ async function agentsysWith(
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
     const { stdout, stderr } = await run(process.execPath, [CLI, ...args], {
-      env: { ...process.env, ...env, AGENTSYS_STATE: state },
+      env: { ...process.env, ...env, PATH: env['PATH'] ?? pathWithStubPi(state), AGENTSYS_STATE: state },
       timeout: 120_000,
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -366,6 +367,24 @@ describe('the operator floor through the real CLI', () => {
     assert.equal(JSON.parse((await agentsys('floor', '--show')).stdout).promptProposals, 'example-org/agent-system-ops');
     await agentsys('floor', '--clear-prompt-proposals', '--as', OP);
     assert.deepEqual(JSON.parse((await agentsys('floor', '--show')).stdout), { prBases: {}, readOnlyProjects: [] });
+  });
+});
+
+describe('Pi readiness through the real CLI', () => {
+  it('prints the startup failure word for word while Pi is broken, and ready once it is repaired', async () => {
+    // The extension path and plugin name are placeholders; the shape is the recorded one.
+    const cause = 'Error: Failed to load extension "btw/index.ts": requires Pi 1.0.0 or newer; running Pi is 0.99.2.';
+    const skill = join(state, '.pi/agent/git/github.com/doodledood/manifest-dev/claude-plugins/manifest-dev/skills/auto');
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, 'SKILL.md'), 'fixture');
+    const readiness = (body: string) =>
+      agentsysWith({ HOME: state, PATH: pathWithStubPi(state, body) }, 'readiness', '--runtime', 'pi-local');
+    const broken = await readiness(`process.stderr.write(${JSON.stringify(`${cause}\n`)}); process.exit(1);`);
+    assert.equal(broken.code, 1);
+    assert.match(broken.stdout, /pi-local: NOT READY/);
+    assert.ok(broken.stdout.includes(cause), broken.stdout);
+    const repaired = await readiness("require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => console.log(JSON.stringify({ type: 'response', id: JSON.parse(l).id, success: true, data: { commands: [{ name: 'skill:auto' }] } })));");
+    assert.deepEqual([repaired.stdout, repaired.code], ['pi-local: ready\n', 0]);
   });
 });
 
