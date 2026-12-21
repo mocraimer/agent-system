@@ -5,13 +5,13 @@ trading away. It is **not** ground truth, and nothing consults it at dispatch ti
 
 - **Source:** <https://aviramk.com/blog/which-model-at-which-effort/>
 - **Taken:** 2026-10-01
-- **Reachable:** Claude Fable 5.1, Claude Opus 5, Claude Opus 5.5, Claude Sonnet 5, Claude Sonnet 5.5, GPT-5.5, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6.1 Sol
+- **Reachable:** Claude Fable 5.1, Claude Opus 5, Claude Opus 5.5, Claude Opus 5.6, Claude Sonnet 5, Claude Sonnet 5.5, Claude Sonnet 5.6, GPT-5.5, GPT-5.6 Luna, GPT-5.6 Sol, GPT-5.6 Terra, GPT-6 Astra, GPT-6 Luna, GPT-6.1 Sol
 - **Refresh:** `npm run rungs:refresh` reports every rung whose score or cost has moved, **and every
   model family the source scores that this table does not track**, and exits non-zero when there is
   either. It never silently rewrites this file, and it never adds a family on its own — see the
   selection rule below.
 
-## Current stage options — 2026-10-01
+## Current stage options — 2026-10-01, Claude models updated 2026-12-21
 
 Each work stage of the ticket loop lists **one Claude option and one GPT option**, with no
 fixed order between them, and each pass runs the one whose weekly room would lapse soonest. The
@@ -19,14 +19,18 @@ rows live in `tickets/store-config.md` ("Stage tiers"); this section records wha
 
 | Stage | Claude option | GPT option |
 |---|---|---|
-| shape | `claude-opus-5-5` · xhigh | `gpt-6.1-sol` · max |
-| assess, sweep, fix, check, improve | `claude-sonnet-5-5` · high | `gpt-6.1-terra` · high |
+| shape | `claude-opus-5-6` · xhigh | `gpt-6.1-sol` · max |
+| assess, sweep, fix, check, improve | `claude-sonnet-5-6` · high | `gpt-6.1-terra` · high |
+
+On 2026-12-21 the owner moved the Claude options from Opus 5.5 and Sonnet 5.5 to Opus 5.6 and Sonnet
+5.6, at the same efforts and bounds. The page scored neither 5.6 model that day, so every Claude
+figure in this section belongs to its 5.5 predecessor and does not measure what the loop now runs.
 
 `gpt-6.1-terra` pairs with Sonnet on the stages Sonnet runs, as the owner's call (2026-11-06); it has no scored rung on this page, so nothing here backs it beyond that choice. Claude Fable 5.1 is deliberately not added, and `gpt-6-astra` is dropped from the review ladder.
 
 Reviews keep the rule that a model of the other family reviews. `gpt-6.1-sol` · max is now the first
 GPT reviewer of Claude-written pull requests, in place of `gpt-6-sol` · high; the other review rows
-are unchanged, and GPT-written pull requests are still reviewed by `claude-opus-5-5` · high.
+are unchanged, and GPT-written pull requests are still reviewed by `claude-opus-5-6` · high.
 
 **What the page says about each choice.** The page's figures are from data dated 2026-09-29, and
 `≈` appears where the page labels a figure as estimated:
@@ -66,8 +70,9 @@ row beside them. The `gpt-6.1-sol` · max rows take 2% weekly for shape and 3% f
 
 ## Superseded: current model choices — 2026-09-22
 
-*Superseded on 2026-10-01 by the section above for the loop's stage and review choices. Kept as the
-record of that day.*
+*Superseded on 2026-10-01 by the section above for the loop's stage and review choices, and on
+2026-12-21 for the Opus selection and both adapter defaults, which are now `claude-opus-5-6` at the
+same efforts. Kept as the record of that day.*
 
 Use **Claude Opus 5.5** (`claude-opus-5-5`) for future Opus selections. Use
 `gpt-6-sol` and `gpt-6-luna` for future Pi Sol/Luna selections. Keep each

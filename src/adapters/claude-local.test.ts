@@ -84,23 +84,23 @@ describe('claude-local dispatch', () => {
     assert.equal(args[args.indexOf('--session-id') + 1], result.sessionId);
   });
 
-  it('pins a future default to Opus 5.5 with the existing explicit medium effort', async () => {
+  it('pins a future default to Opus 5.6 with the existing explicit medium effort', async () => {
     const { adapter, input, argv } = fakeClaude({ stdout: JSON.stringify({
       type: 'result', subtype: 'success', is_error: false, result: 'Done.', stop_reason: 'end_turn',
-      modelUsage: { 'claude-haiku-4-5': {}, 'claude-opus-5-5': {} },
+      modelUsage: { 'claude-haiku-4-5': {}, 'claude-opus-5-6': {} },
     }) });
     const result = await adapter.dispatch({ ...input, settings: {} });
     const args = argv();
-    assert.equal(args[args.indexOf('--model') + 1], 'claude-opus-5-5');
+    assert.equal(args[args.indexOf('--model') + 1], 'claude-opus-5-6');
     assert.equal(args[args.indexOf('--effort') + 1], 'medium');
     assert.equal(args.includes('--fallback-model'), false);
     assert.deepEqual(result.settings.requested, { model: 'vendor-default', effort: 'vendor-default' });
-    assert.deepEqual(result.settings.resolved, { model: 'claude-opus-5-5', effort: 'medium' });
-    assert.deepEqual(result.settings.observed, { model: 'claude-opus-5-5', effort: 'unknown' });
+    assert.deepEqual(result.settings.resolved, { model: 'claude-opus-5-6', effort: 'medium' });
+    assert.deepEqual(result.settings.observed, { model: 'claude-opus-5-6', effort: 'unknown' });
     assert.equal(result.outcome.kind, 'completed');
   });
 
-  for (const model of ['claude-opus-5', 'opus', 'claude-fable-5-1']) {
+  for (const model of ['claude-opus-5-5', 'claude-opus-5', 'opus', 'claude-fable-5-1']) {
     it(`preserves an explicit approval for ${model}`, async () => {
       const { adapter, input, argv } = fakeClaude({ stdout: success });
       const result = await adapter.dispatch({ ...input, settings: {}, approvedTier: { model, effort: 'high' } });
@@ -112,15 +112,15 @@ describe('claude-local dispatch', () => {
 
   for (const [label, response, code] of [
     ['refusal despite a success envelope', { subtype: 'success', is_error: false, result: 'Cannot help.', stop_reason: 'refusal' }, 0],
-    ['unsupported model', { subtype: 'error_during_execution', is_error: true, errors: ['Model claude-opus-5-5 is unavailable.'] }, 1],
+    ['unsupported model', { subtype: 'error_during_execution', is_error: true, errors: ['Model claude-opus-5-6 is unavailable.'] }, 1],
     ['execution error with partial text', { subtype: 'error_during_execution', is_error: true, result: 'Partial work.' }, 0],
   ] as const) {
     it(`does not complete new-model ${label}`, async () => {
       const { adapter, input, argv } = fakeClaude({ stdout: JSON.stringify(response), code });
-      const result = await adapter.dispatch({ ...input, settings: { model: 'claude-opus-5-5', effort: 'medium' } });
+      const result = await adapter.dispatch({ ...input, settings: { model: 'claude-opus-5-6', effort: 'medium' } });
       assert.equal(result.outcome.kind, 'checks-failed');
       assert.equal(result.settings.observed.model, 'unknown');
-      assert.equal(argv()[argv().indexOf('--model') + 1], 'claude-opus-5-5');
+      assert.equal(argv()[argv().indexOf('--model') + 1], 'claude-opus-5-6');
       assert.equal(result.skill?.continuation, 'interrupted');
       assert.match(result.outcome.nextAction, /retained stdout and stderr/);
       assert.equal((await adapter.reconcile(result.sessionId!, input.evidenceDir)).kind, 'checks-failed');
@@ -131,15 +131,15 @@ describe('claude-local dispatch', () => {
     ['only an auxiliary model', { 'claude-haiku-4-5': {} }, 'claude-haiku-4-5'],
     ['a substituted older model', { 'claude-opus-5': {} }, 'claude-opus-5'],
     ['ambiguous auxiliary and substitute', { 'claude-haiku-4-5': {}, 'claude-sonnet-5': {} }, 'unknown'],
-    ['a pricing alias, not an execution ID', { 'claude-haiku-4-5': {}, 'provider-alias': { canonicalModel: 'claude-opus-5-5' } }, 'unknown'],
+    ['a pricing alias, not an execution ID', { 'claude-haiku-4-5': {}, 'provider-alias': { canonicalModel: 'claude-opus-5-6' } }, 'unknown'],
     ['no usage', {}, 'unknown'],
   ] as const) {
     it(`does not claim confirmed 5.5 from ${label}`, async () => {
       const { adapter, input } = fakeClaude({ stdout: JSON.stringify({ is_error: false, result: 'Done.', modelUsage }) });
-      const result = await adapter.dispatch({ ...input, settings: { model: 'claude-opus-5-5', effort: 'medium' } });
+      const result = await adapter.dispatch({ ...input, settings: { model: 'claude-opus-5-6', effort: 'medium' } });
       assert.equal(result.settings.observed.model, observed);
       assert.equal(result.settings.observed.effort, 'unknown');
-      if (observed !== 'unknown') assert.match(result.settings.substitution ?? '', /where "claude-opus-5-5" was resolved/);
+      if (observed !== 'unknown') assert.match(result.settings.substitution ?? '', /where "claude-opus-5-6" was resolved/);
     });
   }
 
@@ -258,7 +258,7 @@ describe('Claude migration through coordinator commands', () => {
         try {
           const fixture = fakeClaude({ stdout: runtime === 'claude-web'
             ? JSON.stringify({ ok: true, session_id: 'cloud-test' })
-            : JSON.stringify({ is_error: false, result: 'Done.', modelUsage: { [mode === 'future default' ? 'claude-opus-5-5' : 'claude-opus-5']: {} } }),
+            : JSON.stringify({ is_error: false, result: 'Done.', modelUsage: { [mode === 'future default' ? 'claude-opus-5-6' : 'claude-opus-5']: {} } }),
           });
           const adapter = runtime === 'claude-local' ? fixture.adapter : new ClaudeWebAdapter(fixture.bin, 'cloud-test');
           adapter.readUsage = () => Promise.resolve({ ok: true, reading: {
@@ -276,7 +276,7 @@ describe('Claude migration through coordinator commands', () => {
             taskId: 'model-command-test', repo: 'example/model-test', workClass: 'ci-repair', runtime,
             profile: 'default', actions: ['review'], approvalId: approval.id, prompt: 'Read the README.',
             repoPath: fixture.input.repoPath, entry: 'prompt',
-            settings: mode === 'contradicting request' ? { model: 'claude-opus-5-5', effort: 'high' } : {},
+            settings: mode === 'contradicting request' ? { model: 'claude-opus-5-6', effort: 'high' } : {},
             estimate: { fiveHourPercent: 1, weeklyPercent: 1, basis: 'operator-bound', uncertaintyPercent: 1, detail: 'fixture' },
           });
           if (mode === 'contradicting request') {
@@ -284,7 +284,7 @@ describe('Claude migration through coordinator commands', () => {
             assert.equal(result.runtimeDispatched, false);
             assert.equal(existsSync(fixture.argvLog), false);
           } else {
-            const model = mode === 'future default' ? 'claude-opus-5-5' : 'claude-opus-5';
+            const model = mode === 'future default' ? 'claude-opus-5-6' : 'claude-opus-5';
             const effort = mode === 'old approval' || runtime === 'claude-web' ? 'high' : 'medium';
             assert.equal(result.runtimeDispatched, true);
             assert.equal(result.outcome.kind, runtime === 'claude-web' ? 'remote-uncertain' : 'completed');

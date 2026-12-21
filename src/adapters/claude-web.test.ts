@@ -316,7 +316,7 @@ describe('cloud model migration at the subprocess boundary', () => {
   const ACK = JSON.stringify({ ok: true, session_id: 'session-test' });
 
   for (const [label, settings, approvedTier, model, effort] of [
-    ['future default', {}, undefined, 'claude-opus-5-5', 'high'],
+    ['future default', {}, undefined, 'claude-opus-5-6', 'high'],
     ['explicit old request', { model: 'claude-opus-5', effort: 'medium' }, undefined, 'claude-opus-5', 'medium'],
     ['explicit alias request', { model: 'opus', effort: 'high' }, undefined, 'opus', 'high'],
     ['old approval', {}, { model: 'claude-opus-5', effort: 'medium' }, 'claude-opus-5', 'medium'],
@@ -342,7 +342,7 @@ describe('cloud model migration at the subprocess boundary', () => {
 
   for (const [label, response, outcome] of [
     ['refusal', { is_error: false, result: 'Cannot help.', stop_reason: 'refusal' }, 'checks-failed'],
-    ['unsupported model', { is_error: true, errors: ['Model claude-opus-5-5 is unavailable.'] }, 'checks-failed'],
+    ['unsupported model', { is_error: true, errors: ['Model claude-opus-5-6 is unavailable.'] }, 'checks-failed'],
     ['rejected acknowledgement', { ok: false }, 'checks-failed'],
     ['unknown acknowledgement', {}, 'remote-uncertain'],
     ['non-string result', { result: { text: 'not a result string' } }, 'remote-uncertain'],
@@ -360,7 +360,7 @@ describe('cloud model migration at the subprocess boundary', () => {
   }
 
   it('retains uncertainty on a failed command without retrying or confirming a model', async () => {
-    const bin = fakeClaude('Model claude-opus-5-5 unavailable', 1);
+    const bin = fakeClaude('Model claude-opus-5-6 unavailable', 1);
     const adapter = new ClaudeWebAdapter(bin, 'session-test');
     const result = await adapter.dispatch({ ...dispatchInput(tempDir('cloud-exit-')), settings: {} });
     assert.equal(result.outcome.kind, 'remote-uncertain');
@@ -371,7 +371,7 @@ describe('cloud model migration at the subprocess boundary', () => {
 
   it('never confirms modelUsage from a cloud response, including auxiliary models', async () => {
     const adapter = new ClaudeWebAdapter(fakeClaude(JSON.stringify({
-      result: 'Done.', is_error: false, modelUsage: { 'claude-haiku-4-5': {}, 'claude-opus-5-5': {} },
+      result: 'Done.', is_error: false, modelUsage: { 'claude-haiku-4-5': {}, 'claude-opus-5-6': {} },
     })), 'session-test');
     const result = await adapter.dispatch({ ...dispatchInput(tempDir('cloud-usage-')), settings: {} });
     assert.equal(result.outcome.kind, 'completed');

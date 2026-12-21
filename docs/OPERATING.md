@@ -321,10 +321,10 @@ Every creation, narrowing, and revocation records who did it, when, and why.
 Set them per dispatch:
 
 ```
-agentsys dispatch ... --model claude-opus-5-5 --effort high
+agentsys dispatch ... --model claude-opus-5-6 --effort high
 ```
 
-Future Claude defaults select the fixed `claude-opus-5-5` identifier: medium effort
+Future Claude defaults select the fixed `claude-opus-5-6` identifier: medium effort
 locally, high in the cloud. Existing explicit requests and approvals, including
 `opus` aliases and older model IDs, retain their meaning; defaults do not rewrite
 them. Loop stages use the target's policy rows instead of adapter defaults: each
@@ -1169,7 +1169,7 @@ where no option can start reports the item as blocked, naming each option's reas
 For example:
 
 ```
-choice shape #744: ran gpt-6.1-sol·max on pi-local | claude-opus-5-5·xhigh on claude-local: weekly 67% used under a 70% ceiling with a 5% margin leaves -5% after this run's 3% bound, 11.2h to reset, -0.45%/h — could not start: admission refused on claude-local: … | gpt-6.1-sol·max on pi-local: weekly 17% used under a 70% ceiling with a 5% margin leaves 45% after this run's 3% bound, 57.0h to reset, 0.79%/h
+choice shape #744: ran gpt-6.1-sol·max on pi-local | claude-opus-5-6·xhigh on claude-local: weekly 67% used under a 70% ceiling with a 5% margin leaves -5% after this run's 3% bound, 11.2h to reset, -0.45%/h — could not start: admission refused on claude-local: … | gpt-6.1-sol·max on pi-local: weekly 17% used under a 70% ceiling with a 5% margin leaves 45% after this run's 3% bound, 57.0h to reset, 0.79%/h
 ```
 
 For each option it gives the weekly figures behind its score, or why it could not start.

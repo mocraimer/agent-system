@@ -118,17 +118,17 @@ one option per model family; the loop ranks them by weekly room on every pass.
 
 | Stage | Runtime | Model | Effort | Five-hour % | Weekly % |
 |---|---|---|---|---|---|
-| shape | claude-local | claude-opus-5-5 | high | 6 | 2 |
+| shape | claude-local | claude-opus-5-6 | high | 6 | 2 |
 | shape | pi-local | gpt-6.1-sol | high | 0 | 2 |
-| assess | claude-local | claude-sonnet-5-5 | high | 3 | 1 |
+| assess | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
 | assess | pi-local | gpt-6.1-sol | high | 0 | 1 |
-| sweep | claude-local | claude-sonnet-5-5 | high | 10 | 3 |
+| sweep | claude-local | claude-sonnet-5-6 | high | 10 | 3 |
 | sweep | pi-local | gpt-6.1-sol | high | 0 | 3 |
-| fix | claude-local | claude-sonnet-5-5 | high | 6 | 2 |
+| fix | claude-local | claude-sonnet-5-6 | high | 6 | 2 |
 | fix | pi-local | gpt-6.1-sol | high | 0 | 2 |
-| check | claude-local | claude-sonnet-5-5 | high | 2 | 1 |
+| check | claude-local | claude-sonnet-5-6 | high | 2 | 1 |
 | check | pi-local | gpt-6.1-sol | high | 0 | 1 |
-| improve | claude-local | claude-sonnet-5-5 | high | 3 | 1 |
+| improve | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
 | improve | pi-local | gpt-6.1-sol | high | 0 | 1 |
 
 ### Loop limits
@@ -159,8 +159,8 @@ wrote it is read from the `Co-Authored-By:` trailer on its newest commit.
 | Author | Order | Runtime | Model | Effort | Five-hour % | Weekly % |
 |---|---|---|---|---|---|---|
 | claude | 1 | pi-local | gpt-6.1-sol | high | 0 | 3 |
-| claude | 2 | claude-local | claude-opus-5-5 | high | 4 | 1 |
-| pi | 1 | claude-local | claude-opus-5-5 | high | 4 | 1 |
+| claude | 2 | claude-local | claude-opus-5-6 | high | 4 | 1 |
+| pi | 1 | claude-local | claude-opus-5-6 | high | 4 | 1 |
 | pi | 2 | pi-local | gpt-6.1-sol | high | 0 | 3 |
 
 A same-family review runs only when no independent tier was reachable in that pass, is recorded

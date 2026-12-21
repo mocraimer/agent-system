@@ -81,7 +81,7 @@ function claudeCase(): { adapter: ClaudeLocalAdapter; input: DispatchInput; repo
     '#!/usr/bin/env node',
     "if (process.argv[2] === 'auth') { process.stdout.write(JSON.stringify({ loggedIn: true })); process.exit(0); }",
     ...workerBody(report),
-    "process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'done', session_id: 's', modelUsage: { 'claude-opus-5-5': {} } }));",
+    "process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'done', session_id: 's', modelUsage: { 'claude-opus-5-6': {} } }));",
   ].join('\n'), 'utf8');
   chmodSync(bin, 0o755);
   const noUsage = { readUsage: () => Promise.reject(new Error('unused')) };
