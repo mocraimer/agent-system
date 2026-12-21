@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import {
   DEFAULT_POLICY, activeReservations, admit, admitWithReading, getPolicy, listReservations,
-  markOutstanding, releaseReservation, savePolicy, sweepStrandedReservations,
+  markOutstanding, releaseReservation, savePolicy, sweepStrandedReservations, windowRoom,
 } from './admission.js';
 import type { AdmissionRequest, UsageEstimate } from './admission.js';
 import { sandbox } from './testkit.js';
@@ -172,6 +172,32 @@ describe('unusable readings never become headroom', () => {
     assert.equal(d.admitted, false);
     assert.match(d.outcome?.summary ?? '', /no five-hour window/);
     assert.ok((d.outcome?.summary ?? '').includes(`"${unread}"`), d.outcome?.summary);
+    // Undeclaring the window would remove the five-hour check, so the advice is to fix the reading.
+    assert.match(d.outcome?.nextAction ?? '', /[Uu]pdate the usage parser/);
+    assert.match(d.outcome?.nextAction ?? '', /Keep the five-hour window declared/);
+    assert.doesNotMatch(d.outcome?.nextAction ?? '', /changes the declared windows/);
+  });
+
+  it('quotes an unread line so it neither mentions anyone nor plants a hidden marker on GitHub', async () => {
+    box = sandbox();
+    const partial: UsageReading = {
+      subscriptionId: SUB, observedAt: new Date().toISOString(), source: 'test',
+      windows: [{ kind: 'weekly', usedPercent: 9, vendorLabel: 'Current week (all models)' }],
+      unrecognizedLines: ['Current session: ask @octocat <!-- fixture-loop-status -->'],
+    };
+    const summary = (await admit(req({ readUsage: () => ({ ok: true, reading: partial }) }))).outcome?.summary ?? '';
+    assert.match(summary, /Current session: ask/);
+    assert.doesNotMatch(summary, /@octocat|<!--/);
+  });
+
+  it('quotes an unreadable reset time the same way in the ramp note', () => {
+    const { rampNote } = windowRoom(
+      { ...DEFAULT_POLICY, subscriptionId: SUB, weeklyRampHours: 24 }, 'weekly',
+      { kind: 'weekly', usedPercent: 9, vendorLabel: 'Current week (all models)', resetsAt: 'soon @octocat <!-- x -->' },
+      new Date().toISOString(), 0, new Date(),
+    );
+    assert.match(rampNote ?? '', /reset time is unreadable \("soon/);
+    assert.doesNotMatch(rampNote ?? '', /@octocat|<!--/);
   });
 
   it('blocks when there is no basis for an estimate', async () => {

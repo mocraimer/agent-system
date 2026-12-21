@@ -20,9 +20,10 @@ assumed dead, and a CI failure event becomes one durable job however often it is
 ### adapters
 Run: `npm run --silent build && node --test dist/adapters/*.test.js`
 Proves: each runtime's adapter against fake binaries and recorded fixtures — Claude's `/usage`
-window lines in every form the vendor prints (any `·` segments between `used` and `resets`) read
-the same, and an unreadable one named on the reading — settings accepted or
-refused, observed settings left unknown where the vendor confirms nothing, and Pi's stop proof — and
+window lines from two recorded reports, and session, all-models and per-model lines generated with
+zero, one or two segments before `resets` and with or without a reset or a zone; a `Current …` line
+without a readable percentage or reset kept on the reading, cleaned and bounded — settings accepted
+or refused, observed settings left unknown where the vendor confirms nothing, and Pi's stop proof — and
 that a local worker (`claude-local`, `pi-local`) starts with a state directory of its own, outside the
 coordinator's, which is recorded in the run's evidence and removed when the run ends.
 

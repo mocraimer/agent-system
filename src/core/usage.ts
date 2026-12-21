@@ -44,12 +44,18 @@ export interface UsageReading {
   /** Absent when the runtime exposes no supported way to name its account. */
   account?: AccountIdentity;
   /**
-   * Window lines the source printed that the parser could not read, verbatim. Present only
-   * when there were some: a format change then names itself instead of reading as a
-   * missing window.
+   * Lines opening `Current ` that the parser could not fully read: no percentage, or a reset it
+   * could not turn into an instant. Cleaned and bounded by the parser. Absent when there were
+   * none. A line that no longer opens `Current ` is not noticed.
    */
   unrecognizedLines?: string[];
 }
+
+/** Vendor text made safe to put in a GitHub comment: no mention notifies anyone, and no hidden marker is planted. */
+export const inertInMarkdown = (text: string): string => text.replaceAll('@', '@\u200b').replaceAll('<!--', '<!\u200b--');
+
+/** Unread usage lines as a refusal quotes them; refusals reach the loop's comments and issues. */
+export const quoteUnread = (lines: readonly string[]): string => lines.map((l) => `"${inertInMarkdown(l)}"`).join(', ');
 
 /**
  * Why a reading could not be taken. Kept as data rather than thrown, because

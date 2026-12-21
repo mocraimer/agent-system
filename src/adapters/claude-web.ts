@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Outcome } from '../core/outcome.js';
 import type { SettingsSnapshot, SkillEvidence } from '../core/run.js';
-import type { AccountIdentity, UsageResult, UsageWindow } from '../core/usage.js';
+import type { AccountIdentity, UsageReading, UsageResult, UsageWindow } from '../core/usage.js';
 import { maxLockedOperationMs } from '../core/store.js';
-import { classifyWindow } from '../core/usage.js';
+import { classifyWindow, quoteUnread, resetInstant } from '../core/usage.js';
 import type {
   DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities,
 } from './types.js';
@@ -71,7 +71,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
       ]);
       const { stdout } = usage;
       const parsed = JSON.parse(stdout) as { result?: string };
-      const { windows, unrecognized } = parseUsageReport(parsed.result ?? '');
+      const { windows, unrecognized } = parseUsageReport(parsed.result ?? '', attemptedAt);
       if (windows.length === 0) {
         return {
           ok: false,
@@ -80,8 +80,10 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
             attemptedAt,
             source: 'claude -p /usage',
             reason: 'The usage report carried no recognizable window lines.'
-              + (unrecognized.length > 0 ? ` Unrecognized: ${unrecognized.map((l) => `"${l}"`).join(', ')}.` : ''),
-            operatorAction: 'Run `claude -p "/usage"` by hand and check the account is a subscription account.',
+              + (unrecognized.length > 0 ? ` Unrecognized: ${quoteUnread(unrecognized)}.` : ''),
+            operatorAction: unrecognized.length > 0
+              ? 'Update the usage parser for the quoted wording, then retry.'
+              : 'Run `claude -p "/usage"` by hand and check the account is a subscription account.',
           },
         };
       }
@@ -348,11 +350,19 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
   }
 }
 
-/** What a `/usage` report said: the windows read, and any window line that could not be read. */
+/** What a `/usage` report said: the windows read, and the lines opening `Current ` that could not be fully read. */
 export interface UsageReport {
   windows: UsageWindow[];
-  /** Lines that open like a window line (`Current …`) but did not parse, verbatim. */
-  unrecognized: string[];
+  unrecognized: NonNullable<UsageReading['unrecognizedLines']>;
+}
+
+const MAX_UNREAD_CHARS = 200;
+const MAX_UNREAD_LINES = 5;
+
+/** Cut by code point, so a cut never leaves half a character. */
+function cut(text: string): string {
+  const chars = [...text];
+  return chars.length > MAX_UNREAD_CHARS ? `${chars.slice(0, MAX_UNREAD_CHARS).join('')}… (cut)` : text;
 }
 
 /**
@@ -361,20 +371,22 @@ export interface UsageReport {
  * Only the leading window lines are account-wide. The "What's contributing"
  * breakdown below them is explicitly local-machine attribution, so it is not
  * read here — treating it as account usage is the mistake the contract calls out.
+ *
+ * Vendor text is kept on a stored reading and quoted to the terminal and GitHub, so control and
+ * invisible formatting characters are dropped, and unread lines are bounded in length and number.
  */
-export function parseUsageReport(report: string): UsageReport {
+export function parseUsageReport(report: string, observedAt: string): UsageReport {
   const windows: UsageWindow[] = [];
-  const unrecognized: string[] = [];
+  const unread: string[] = [];
   for (const rawLine of report.split('\n')) {
-    const line = rawLine.trim();
+    const line = rawLine.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
     if (line.startsWith("What's contributing")) break;
     const m = USAGE_LINE.exec(line);
     if (!m) {
-      if (line.startsWith('Current ')) unrecognized.push(line);
+      if (line.startsWith('Current ')) unread.push(line);
       continue;
     }
     const [, label, modelQualifier, percent, segments] = m;
-    const resets = segments!.split('·').map((x) => x.trim()).find((x) => /^resets\s/.test(x))?.slice('resets'.length);
     // A model-specific weekly bucket is its own limit, not the account weekly one.
     const isModelSpecific = modelQualifier !== undefined && modelQualifier !== 'all models';
     const vendorLabel = label!;
@@ -383,14 +395,22 @@ export function parseUsageReport(report: string): UsageReport {
       usedPercent: Number(percent),
       vendorLabel,
     };
-    if (resets) window.resetsAt = resets.trim();
+    const afterResets = /·\s*resets\b(.*)$/.exec(segments!)?.[1]?.trim();
+    if (afterResets !== undefined) {
+      const segment = afterResets.split('·')[0]!.trim();
+      if (resetInstant(segment, observedAt)) {
+        window.resetsAt = segment;
+      } else {
+        // The percentage still gates admission. Keep the whole reset text, which may hold a `·`.
+        if (afterResets !== '') window.resetsAt = cut(afterResets);
+        unread.push(line);
+      }
+    }
     windows.push(window);
   }
-  return { windows, unrecognized };
-}
-
-export function parseUsageWindows(report: string): UsageWindow[] {
-  return parseUsageReport(report).windows;
+  const kept = unread.slice(0, MAX_UNREAD_LINES).map(cut);
+  if (unread.length > kept.length) kept.push(`… and ${unread.length - kept.length} more unread line(s)`);
+  return { windows, unrecognized: kept };
 }
 
 function findManifestPath(text: string): string | undefined {

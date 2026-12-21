@@ -583,7 +583,7 @@ async function main(argv: string[]): Promise<number> {
             console.log(`  ${w.kind.padEnd(10)} ${String(w.usedPercent).padStart(3)}% used  [${w.vendorLabel}]${w.resetsAt ? `  resets ${w.resetsAt}` : ''}`);
           }
           for (const line of result.reading.unrecognizedLines ?? []) {
-            console.log(`  UNREAD     "${line}"  — a window line this version cannot parse`);
+            console.log(`  UNREAD     "${line}"  — this version cannot fully read this window line`);
           }
           const acct = result.reading.account;
           console.log(

@@ -475,11 +475,13 @@ system. A per-model bucket—Claude reports one for the weekly window—is
 recorded separately and is not the account figure.
 
 Claude's `/usage` window lines may carry any number of `·`-separated segments after the
-percentage (`20% used · 43m of 5h · resets …`); only the `resets …` segment is read. A line
-that opens like a window line (`Current …`) but cannot be read is kept on the stored reading,
-printed by `agentsys usage` as `UNREAD`, and quoted in admission's refusal when it leaves a
-declared window missing, so a change in the vendor's wording names itself rather than reading
-as a missing window.
+percentage (`20% used · 43m of 5h · resets …`); only the `resets …` segment is read. A line that
+opens `Current ` but has no readable percentage or reset time is kept on the stored reading (cut at
+200 characters, five lines at most) and printed by `agentsys usage` as `UNREAD`. When a declared
+window is missing, admission's refusal quotes those lines: update the usage parser, and keep the
+window declared. A readable percentage still counts when its reset time does not. If the vendor
+renames the line so that it no longer opens `Current `, nothing is marked `UNREAD`; the declared
+window is missing and admission refuses.
 
 ### The weekly ramp
 

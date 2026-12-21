@@ -4,7 +4,7 @@ import type { Outcome } from './outcome.js';
 import { listRecords, newId, readJson, readRecord, stateRoot, withDispatchFence, withLock, writeJson } from './store.js';
 import { archivedTarget } from './interactive-archive.js';
 import type { UsageReading, UsageResult, UsageWindow, WindowKind } from './usage.js';
-import { ageSeconds, resetInstant, windowOf } from './usage.js';
+import { ageSeconds, inertInMarkdown, quoteUnread, resetInstant, windowOf } from './usage.js';
 
 /** Operator-set thresholds, per subscription. Defaults are the Manifest's 60/40. */
 export interface SubscriptionPolicy {
@@ -87,7 +87,7 @@ export function windowCeiling(policy: SubscriptionPolicy, kind: MeteredWindow, w
   const result: WindowCeiling = { ceilingPercent: base, baseCeilingPercent: base, ...(hoursToReset !== undefined ? { hoursToReset } : {}) };
   const ramp = kind === 'weekly' ? policy.weeklyRampHours : undefined;
   if (ramp === undefined || !(ramp > 0)) return result;
-  if (hoursToReset === undefined) return { ...result, rampNote: `${ramp}h ramp not applied: the reset time is unreadable${window.resetsAt ? ` ("${window.resetsAt}")` : ''}` };
+  if (hoursToReset === undefined) return { ...result, rampNote: `${ramp}h ramp not applied: the reset time is unreadable${window.resetsAt ? ` ("${inertInMarkdown(window.resetsAt)}")` : ''}` };
   if (hoursToReset >= ramp) return { ...result, rampNote: `${ramp}h ramp has not started: ${hoursToReset.toFixed(1)}h to reset` };
   const ceiling = base + (100 - base) * ((ramp - hoursToReset) / ramp);
   return { ...result, ceilingPercent: ceiling, rampNote: `${ramp}h ramp lifts the ceiling from ${base}% to ${ceiling.toFixed(1)}%: ${hoursToReset.toFixed(1)}h to reset` };
@@ -353,6 +353,7 @@ export function admitWithReading(
     for (const kind of [...policy.applicableWindows, ...undeclared]) {
       const window = windowOf(reading, kind);
       if (!window) {
+        const unread = reading.unrecognizedLines ?? [];
         return blocked(req, policy, {
           kind: 'quota-waiting',
           taskId: req.taskId,
@@ -361,13 +362,15 @@ export function admitWithReading(
             `The ${req.subscriptionId} reading has no ${kind} window. This subscription is `
             + `declared to meter ${policy.applicableWindows.join(' and ')}, and every declared window `
             + 'must be known to admit work.'
-            + (reading.unrecognizedLines?.length
-              ? ` The usage source printed window lines this version could not read: ${reading.unrecognizedLines.map((l) => `"${l}"`).join(', ')}.`
-              : ''),
-          nextAction:
-            `Check the usage source reports the ${kind} window, then retry. If this plan genuinely `
-            + 'does not meter it, an operator changes the declared windows — a missing reading is not '
-            + 'evidence of an absent limit.',
+            + (unread.length > 0 ? ` The usage source printed window lines this version could not fully read: ${quoteUnread(unread)}.` : ''),
+          // With an unread line the window is probably metered and only misread, so undeclaring
+          // it would drop the check instead of repairing it.
+          nextAction: unread.length > 0
+            ? `Update the usage parser for the quoted wording, then retry. Keep the ${kind} window declared: `
+              + 'the source may still report it in the line that could not be read.'
+            : `Check the usage source reports the ${kind} window, then retry. If this plan genuinely `
+              + 'does not meter it, an operator changes the declared windows — a missing reading is not '
+              + 'evidence of an absent limit.',
           details: { windowsSeen: reading.windows.map((w) => `${w.vendorLabel}:${w.kind}`) },
         });
       }
