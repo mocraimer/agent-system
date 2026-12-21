@@ -7,7 +7,7 @@ import type { ShapeState } from '../markers.js';
 import {
   familyOf, GRANT_RULE_HEADING, numericLimit, resolveStopLine, rung, SHAPE_REVIEW_ROWS, shapeGrants, stageOptions, tierLabel,
 } from '../policy.js';
-import type { Family, ShapeGrants, Tier } from '../policy.js';
+import type { ShapeGrants, Tier } from '../policy.js';
 import { shapePrompt, shapeReviewPrompt } from '../prompts.js';
 import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
 
@@ -61,10 +61,11 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     if (grants !== 'none' && issue.labels.includes(AUTO_LABEL)) { skip('carries auto — granted already'); continue; }
 
     const comments = await ctx.comments(issue.number);
-    // Where the loop acts on a proposal by itself, only one it wrote counts: anyone can post a
-    // comment with the marker and a state line, and a forged draft must never reach a grant.
+    // Anyone can post a comment with the marker and a state line. Where the loop acts on a proposal by
+    // itself, only one it wrote counts; at `none`, one from someone with standing in the repository
+    // (a draft the operator posted by hand counts there), so an outsider's cannot pass as current.
     const marked = comments.filter((c) => c.body.includes(rules.SHAPE_MARKER));
-    const proposal = grants === 'none' ? marked.pop() : marked.filter((c) => ctx.commands.wroteComment(c.id)).pop();
+    const proposal = grants === 'none' ? marked.filter((c) => c.trusted === true).pop() : marked.filter((c) => ctx.commands.wroteComment(c.id)).pop();
     const fingerprint = rules.issueBodyHash(issue.body);
     const current = proposal !== undefined && rules.readShapeFingerprint(proposal.body) === fingerprint;
     const state = proposal ? parseShapeState(proposal.body) : undefined;
@@ -232,15 +233,16 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     return { produced: true, summary: `review found ${verdict.blockers} blocker(s), ${verdict.questions.length} question(s); ${NEEDS_HUMAN_LABEL} applied, questions in comment ${asked}` };
   }
 
-  // Ticket text steers the draft the review judges, so `auto` goes only to a ticket a collaborator opened.
-  const grantAuto = verdict.simple && independent && r.grants === 'auto' && await ctx.store.openedByCollaborator(r.issue.number);
+  // Ticket text and comments steer the draft the review judges, so `auto` goes only to a ticket that
+  // a collaborator opened and on which nobody else has commented.
+  const grantAuto = verdict.simple && independent && r.grants === 'auto' && await collaboratorsOnly(ctx, r.issue.number);
   const labels = grantAuto ? [SHAPED_LABEL, AUTO_LABEL] : [SHAPED_LABEL];
   for (const label of labels) await ctx.store.addLabel(r.issue.number, label);
   await write({ ...r.state, state: 'shaped', labels, reviewer, independent }, text);
   const why = grantAuto ? ''
     : !verdict.simple ? ' (not simple enough to grant)'
       : !independent ? ' (same-family review grants no auto)'
-        : r.grants !== 'auto' ? ` (row is ${r.grants})` : ' (opened by someone outside the repository: a person grants auto)';
+        : r.grants !== 'auto' ? ` (row is ${r.grants})` : ' (someone outside the repository opened or commented on it: a person grants auto)';
   return { produced: true, summary: `review clean on ${tierLabel(tier)}; applied ${labels.join(', ')}${why}` };
 }
 
@@ -260,6 +262,12 @@ async function askPerson(ctx: PassContext, number: number, blockers: string[], q
 }
 
 /** The draft part of a proposal comment: after the header, before any review the loop appended. */
+/** Whether only the repository's owner, members and collaborators have written on the issue. */
+async function collaboratorsOnly(ctx: PassContext, issue: number): Promise<boolean> {
+  if (!await ctx.store.openedByCollaborator(issue)) return false;
+  return (await ctx.store.comments(issue)).every((c) => c.trusted === true);
+}
+
 function draftOf(body: string): string {
   const text = body.replace(/\r\n/g, '\n');
   const start = text.indexOf('\n\n');
@@ -286,5 +294,3 @@ export function parseShapeVerdict(text: string): ShapeVerdict | undefined {
   const field = (prefix: string): string[] => lines.filter((l) => l.startsWith(prefix)).map((l) => l.slice(prefix.length).trim()).filter((l) => l && !empty.test(l));
   return { blockers: Number(m[1]), simple: m[2] === 'yes', blockerLines: field('BLOCKER:'), questions: field('QUESTION:') };
 }
-
-export type { Family };

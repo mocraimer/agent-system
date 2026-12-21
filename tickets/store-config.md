@@ -203,7 +203,7 @@ which tickets in an effort meet this test; the shape review grants by the rule b
 tier of the other family judges it against "What makes a ticket grantable" and the rule below, and
 ends with one `SHAPE_VERDICT: blockers=<n> simple=<yes|no>` line. With no blocker or question the loop
 applies `shaped`, and `auto` too when the verdict says `simple=yes`, the review was independent, and
-the repository's owner, a member or a collaborator opened the issue. With
+only the repository's owner, members or collaborators opened and commented on the issue. With
 any blocker or question it posts them, then applies `loop:needs-human`. Two reviews with no usable
 verdict also go to a person. The loop never removes `shaped`, `auto` or `loop:needs-human` from a
 ticket. A ticket whose `shaped` a person removed is left alone until its body changes; to keep the loop
@@ -216,18 +216,19 @@ repository:
 
 1. The definition of done ends at an open, mergeable pull request against `main` and changes at most
    5 files, tests included.
-2. It changes nothing under `src/core/`, `src/loop/stages/` or `src/loop/prompts/`, and not
-   `src/loop/labels.ts`, `src/loop/policy.ts`, `src/loop/markers.ts`, `src/loop/context.ts`,
-   `src/loop/github.ts` or `src/console/verdicts.ts`: authority, grants, admission, the merge refusal,
-   and how the loop shapes, reviews, grants and judges its own work.
+2. It changes nothing under `src/core/` or `src/loop/`, and not `src/commands.ts` or
+   `src/console/verdicts.ts`: authority, grants, admission, the merge refusal, and how the loop
+   shapes, reviews, grants and judges its own work.
 3. It touches no secret, credential, token or key handling, and no deploy or release script.
 4. It changes nothing under `.github/workflows/` or `verification/`.
 5. It does not edit this file, `AGENTS.md`, `CLAUDE.md`, `NORTH_STAR.md`, or anything under
    `docs/adr/`.
 6. It adds no dependency to `package.json`.
 7. It settles no direction or Strategy question: what the product is for, or for whom.
-8. The issue was opened by the repository's owner, a member or a collaborator. The loop checks this
-   itself from GitHub's author association: ticket text steers the draft the review judges.
+
+The loop also checks one thing itself, from GitHub's author association: the issue was opened by the
+repository's owner, a member or a collaborator, and nobody else has commented on it. Ticket text and
+comments steer the draft the review judges.
 
 Anything else is shaped and waits for a person's `auto`.
 

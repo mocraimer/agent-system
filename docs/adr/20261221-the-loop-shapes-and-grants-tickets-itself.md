@@ -29,9 +29,9 @@ and then that agent-system's own loop does so too, with one label for "a person 
   other family reviews the posted proposal on its `shape-review` rows, under the existing `loop-shape`
   grant.
 - A clean review adds `shaped`, and `auto` too when the row is `auto`, the review finds the work simple
-  enough under that section, the review was independent, and the issue was opened by the repository's
-  owner, a member or a collaborator: ticket text steers the draft the review judges, so an outsider's
-  ticket is shaped but waits for a person's `auto`. Any blocker or question is posted, then
+  enough under that section, the review was independent, and only the repository's owner, members or
+  collaborators opened and commented on the issue: ticket text and comments steer the draft the review
+  judges, so a ticket anyone else wrote on is shaped but waits for a person's `auto`. Any blocker or question is posted, then
   `loop:needs-human` is added; a person answering and removing it gets a full reshape. Two reviews with no
   usable verdict also go to a person.
 - The loop never removes `shaped`, `auto` or `loop:needs-human` from a ticket.
@@ -66,7 +66,7 @@ and then that agent-system's own loop does so too, with one label for "a person 
 
 ## Enforced by
 partly — `src/loop/shape.test.ts` (each verdict to its labels, comments and state line; no review or label
-with the row missing or `none`; no `auto` on a same-family review; a collaborator's ticket only; the policy
+with the row missing or `none`; no `auto` on a same-family review; no `auto` when an outsider opened or commented on the ticket; the policy
 errors for a bad row, for `auto` with no rule, and for an opt-in with no `shape-review` rows), `src/loop/loop.test.ts` ("may apply the shape labels, but never takes shaped or auto
 back"), and `src/loop/agent-system-store.test.ts` (agent-system opts in; nothing merges into `main`); whether
 a ticket is simple enough stays the reviewer's judgment against the written rule.

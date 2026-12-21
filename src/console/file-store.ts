@@ -82,7 +82,9 @@ export class FileStore implements Store, SnapshotSource {
 
   comments(n: number): Promise<Comment[]> {
     const f = this.load();
-    return Promise.resolve([...(this.allIssues(f).find((i) => i.number === n)?.comments ?? this.allPulls(f).find((p) => p.number === n)?.comments ?? [])]);
+    // Fixture comments are the operator's own unless the file says otherwise.
+    return Promise.resolve([...(this.allIssues(f).find((i) => i.number === n)?.comments ?? this.allPulls(f).find((p) => p.number === n)?.comments ?? [])]
+      .map((c) => ({ trusted: true, ...c })));
   }
   /** Only issues carry an event history in the store file, so a pull request's label applier reads as unknown. */
   labelActor(n: number, label: string): Promise<string | undefined> {

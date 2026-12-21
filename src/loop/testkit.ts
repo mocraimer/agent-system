@@ -184,8 +184,8 @@ export class FakeStore implements Store {
     this.commitsBy.set(pr.number, [{ oid: pr.headRefOid, message: commitMessage }]);
     return full;
   }
-  addComment(number: number, body: string, author = 'operator'): Comment {
-    const c: Comment = { id: this.nextId++, body, author, createdAt: new Date().toISOString() };
+  addComment(number: number, body: string, author = 'operator', trusted = true): Comment {
+    const c: Comment = { id: this.nextId++, body, author, createdAt: new Date().toISOString(), trusted };
     this.commentsBy.set(number, [...(this.commentsBy.get(number) ?? []), c]);
     return c;
   }

@@ -28,6 +28,16 @@ export interface Comment {
   body: string;
   author: string;
   createdAt: string;
+  /**
+   * Whether the author is the repository's owner, a member of its organisation, or a collaborator
+   * (GitHub's `author_association`). Absent where the store cannot tell, which counts as not trusted.
+   */
+  trusted?: boolean;
+}
+
+/** GitHub's `author_association` values for people with standing in the repository. */
+export function isCollaborator(association: string): boolean {
+  return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association.trim());
 }
 
 export interface ReviewThreadComment {
@@ -231,17 +241,20 @@ export class GhStore implements Store {
 
   async openedByCollaborator(number: number): Promise<boolean> {
     const out = await runGh(['api', `repos/${this.repo}/issues/${number}`, '--jq', '.author_association']);
-    return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(out.trim());
+    return isCollaborator(out);
   }
 
   async comments(number: number): Promise<Comment[]> {
     const out = await runGh([
       'api', `repos/${this.repo}/issues/${number}/comments`, '--paginate',
-      '--jq', '.[] | {id, body, author: .user.login, createdAt: .created_at}',
+      '--jq', '.[] | {id, body, author: .user.login, createdAt: .created_at, association: .author_association}',
     ]);
     return jsonLines(out).map((c) => {
       const r = c as Record<string, unknown>;
-      return { id: Number(r['id']), body: String(r['body'] ?? ''), author: String(r['author'] ?? ''), createdAt: String(r['createdAt'] ?? '') };
+      return {
+        id: Number(r['id']), body: String(r['body'] ?? ''), author: String(r['author'] ?? ''), createdAt: String(r['createdAt'] ?? ''),
+        trusted: isCollaborator(String(r['association'] ?? '')),
+      };
     });
   }
 

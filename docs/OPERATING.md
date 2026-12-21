@@ -973,8 +973,8 @@ line, plus a `BLOCKER:` or `QUESTION:` line for each blocker or question. Both r
 existing `loop-shape` grant. Then:
 
 - **No blocker or question** → `shaped`, and `auto` too when the row is `auto`, the work is simple, the
-  review was independent, and the issue was opened by the repository's owner, a member or a
-  collaborator (GitHub's author association, which ticket text cannot change). Where the row is `shaped`
+  review was independent, and only the repository's owner, members or collaborators opened and
+  commented on the issue (GitHub's author association, which ticket text cannot change). Where the row is `shaped`
   or `auto`, the sweep takes an `auto` ticket whether or not it carries an effort label.
 - **Any blocker or question** → the loop posts them in a comment, then adds `loop:needs-human`. Answer in a
   comment and remove the label: the next pass shapes the ticket again with your answer.
@@ -1361,7 +1361,7 @@ Every pass ends with one of these classifications:
 A real pass also updates **one status comment** on the tracking issue of the
 effort the store configuration names as the status home: the pass time, its
 classification, the per-stage table, what is waiting on you — proposals awaiting
-`shaped`, assessments awaiting your `auto` decisions, clean pull requests awaiting a
+`shaped`, shape questions awaiting your answer (`loop:needs-human`), assessments awaiting your `auto` decisions, clean pull requests awaiting a
 merge (including findings explicitly accepted at the current head), merged tickets to check and close — and the last three faults. Each **fault** — a breach, a stall, or a stage
 that threw — becomes one issue, found again by a fingerprint of its stage, kind and
 subject; while it recurs the loop updates that issue rather than opening another.
