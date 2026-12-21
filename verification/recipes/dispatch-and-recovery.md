@@ -19,7 +19,9 @@ assumed dead, and a CI failure event becomes one durable job however often it is
 
 ### adapters
 Run: `npm run --silent build && node --test dist/adapters/*.test.js`
-Proves: each runtime's adapter against fake binaries and recorded fixtures — settings accepted or
+Proves: each runtime's adapter against fake binaries and recorded fixtures — Claude's `/usage`
+window lines in every form the vendor prints (any `·` segments between `used` and `resets`) read
+the same, and an unreadable one named on the reading — settings accepted or
 refused, observed settings left unknown where the vendor confirms nothing, and Pi's stop proof — and
 that a local worker (`claude-local`, `pi-local`) starts with a state directory of its own, outside the
 coordinator's, which is recorded in the run's evidence and removed when the run ends.
@@ -31,7 +33,9 @@ Proves: the typed command layer the CLI, UI and MCP share; duplicate deliveries 
 ### cli
 Run: `npm run --silent build && node --test dist/cli/cli.integration.test.js dist/cli/args.test.js`
 Proves: the built `agentsys` end to end on a temporary state directory: fresh install, authority,
-floor, admission, Pi stop, recovery and reconcile exit codes, check deferral.
+floor, admission (a fake `claude` printing the 2026-12 `/usage` format is admitted, and one with an
+unreadable session line is refused naming that line), Pi stop, recovery and reconcile exit codes,
+check deferral.
 
 ## Gotchas
 

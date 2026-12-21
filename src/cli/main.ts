@@ -582,6 +582,9 @@ async function main(argv: string[]): Promise<number> {
           for (const w of result.reading.windows) {
             console.log(`  ${w.kind.padEnd(10)} ${String(w.usedPercent).padStart(3)}% used  [${w.vendorLabel}]${w.resetsAt ? `  resets ${w.resetsAt}` : ''}`);
           }
+          for (const line of result.reading.unrecognizedLines ?? []) {
+            console.log(`  UNREAD     "${line}"  — a window line this version cannot parse`);
+          }
           const acct = result.reading.account;
           console.log(
             acct

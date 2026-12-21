@@ -33,8 +33,13 @@ export const CLAUDE_WEB_CAPABILITIES: RuntimeCapabilities = {
   skillInvocationForm: `${SKILL_COMMAND} <task> or ${REVIEW_PR_COMMAND} <task>`,
 };
 
-/** Percentages as `/usage` prints them, e.g. "Current session: 19% used · resets Sep 9, 1:09am". */
-const USAGE_LINE = /^(Current session|Current week \(all models\)|Current week \(([^)]+)\)):\s*(\d+)%\s*used(?:\s*·\s*resets\s*(.+))?$/;
+/**
+ * A window line as `/usage` prints it: a label, a percentage, then any number of
+ * `·`-separated segments, e.g. "Current session: 20% used · 43m of 5h · resets Dec 21, 11:30pm".
+ * Only a `resets …` segment is read; the others (elapsed time, day of the week) are
+ * informational, and new ones must not make the window unreadable.
+ */
+const USAGE_LINE = /^(Current session|Current week \(all models\)|Current week \(([^)]+)\)):\s*(\d+)%\s*used((?:\s*·[^·]*)*)$/;
 
 export class ClaudeWebAdapter implements RuntimeAdapter {
   readonly capabilities = CLAUDE_WEB_CAPABILITIES;
@@ -66,7 +71,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
       ]);
       const { stdout } = usage;
       const parsed = JSON.parse(stdout) as { result?: string };
-      const windows = parseUsageWindows(parsed.result ?? '');
+      const { windows, unrecognized } = parseUsageReport(parsed.result ?? '');
       if (windows.length === 0) {
         return {
           ok: false,
@@ -74,7 +79,8 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
             subscriptionId: this.capabilities.subscriptionId,
             attemptedAt,
             source: 'claude -p /usage',
-            reason: 'The usage report carried no recognizable window lines.',
+            reason: 'The usage report carried no recognizable window lines.'
+              + (unrecognized.length > 0 ? ` Unrecognized: ${unrecognized.map((l) => `"${l}"`).join(', ')}.` : ''),
             operatorAction: 'Run `claude -p "/usage"` by hand and check the account is a subscription account.',
           },
         };
@@ -87,6 +93,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
           source: 'claude -p /usage --output-format json',
           windows,
           ...(account ? { account } : {}),
+          ...(unrecognized.length > 0 ? { unrecognizedLines: unrecognized } : {}),
         },
       };
     } catch (err) {
@@ -341,6 +348,13 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
   }
 }
 
+/** What a `/usage` report said: the windows read, and any window line that could not be read. */
+export interface UsageReport {
+  windows: UsageWindow[];
+  /** Lines that open like a window line (`Current …`) but did not parse, verbatim. */
+  unrecognized: string[];
+}
+
 /**
  * Parse the account-wide window lines from a `/usage` report.
  *
@@ -348,14 +362,19 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
  * breakdown below them is explicitly local-machine attribution, so it is not
  * read here — treating it as account usage is the mistake the contract calls out.
  */
-export function parseUsageWindows(report: string): UsageWindow[] {
+export function parseUsageReport(report: string): UsageReport {
   const windows: UsageWindow[] = [];
+  const unrecognized: string[] = [];
   for (const rawLine of report.split('\n')) {
     const line = rawLine.trim();
     if (line.startsWith("What's contributing")) break;
     const m = USAGE_LINE.exec(line);
-    if (!m) continue;
-    const [, label, modelQualifier, percent, resets] = m;
+    if (!m) {
+      if (line.startsWith('Current ')) unrecognized.push(line);
+      continue;
+    }
+    const [, label, modelQualifier, percent, segments] = m;
+    const resets = segments!.split('·').map((x) => x.trim()).find((x) => /^resets\s/.test(x))?.slice('resets'.length);
     // A model-specific weekly bucket is its own limit, not the account weekly one.
     const isModelSpecific = modelQualifier !== undefined && modelQualifier !== 'all models';
     const vendorLabel = label!;
@@ -367,7 +386,11 @@ export function parseUsageWindows(report: string): UsageWindow[] {
     if (resets) window.resetsAt = resets.trim();
     windows.push(window);
   }
-  return windows;
+  return { windows, unrecognized };
+}
+
+export function parseUsageWindows(report: string): UsageWindow[] {
+  return parseUsageReport(report).windows;
 }
 
 function findManifestPath(text: string): string | undefined {

@@ -160,6 +160,20 @@ describe('unusable readings never become headroom', () => {
     assert.match(d.outcome?.summary ?? '', /no weekly window/);
   });
 
+  it('quotes the usage line it could not read when that line leaves a declared window missing', async () => {
+    box = sandbox();
+    const unread = 'Current session: 20% used, 43m of 5h';
+    const partial: UsageReading = {
+      subscriptionId: SUB, observedAt: new Date().toISOString(), source: 'test',
+      windows: [{ kind: 'weekly', usedPercent: 9, vendorLabel: 'Current week (all models)' }],
+      unrecognizedLines: [unread],
+    };
+    const d = await admit(req({ readUsage: () => ({ ok: true, reading: partial }) }));
+    assert.equal(d.admitted, false);
+    assert.match(d.outcome?.summary ?? '', /no five-hour window/);
+    assert.ok((d.outcome?.summary ?? '').includes(`"${unread}"`), d.outcome?.summary);
+  });
+
   it('blocks when there is no basis for an estimate', async () => {
     box = sandbox();
     const d = await admit(req({

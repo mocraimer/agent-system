@@ -360,7 +360,10 @@ export function admitWithReading(
           summary:
             `The ${req.subscriptionId} reading has no ${kind} window. This subscription is `
             + `declared to meter ${policy.applicableWindows.join(' and ')}, and every declared window `
-            + 'must be known to admit work.',
+            + 'must be known to admit work.'
+            + (reading.unrecognizedLines?.length
+              ? ` The usage source printed window lines this version could not read: ${reading.unrecognizedLines.map((l) => `"${l}"`).join(', ')}.`
+              : ''),
           nextAction:
             `Check the usage source reports the ${kind} window, then retry. If this plan genuinely `
             + 'does not meter it, an operator changes the declared windows — a missing reading is not '

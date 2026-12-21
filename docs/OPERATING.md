@@ -474,6 +474,13 @@ Percentages are of the whole account allowance, and include work done outside th
 system. A per-model bucket—Claude reports one for the weekly window—is
 recorded separately and is not the account figure.
 
+Claude's `/usage` window lines may carry any number of `·`-separated segments after the
+percentage (`20% used · 43m of 5h · resets …`); only the `resets …` segment is read. A line
+that opens like a window line (`Current …`) but cannot be read is kept on the stored reading,
+printed by `agentsys usage` as `UNREAD`, and quoted in admission's refusal when it leaves a
+declared window missing, so a change in the vendor's wording names itself rather than reading
+as a missing window.
+
 ### The weekly ramp
 
 A weekly window that resets with room unspent throws that room away. An operator can

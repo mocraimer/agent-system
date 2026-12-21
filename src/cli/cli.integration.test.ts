@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,9 +21,15 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), 'main.js');
 let state = '';
 
 async function agentsys(...args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+  return agentsysWith({}, ...args);
+}
+
+async function agentsysWith(
+  env: NodeJS.ProcessEnv, ...args: string[]
+): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
     const { stdout, stderr } = await run(process.execPath, [CLI, ...args], {
-      env: { ...process.env, AGENTSYS_STATE: state },
+      env: { ...process.env, ...env, AGENTSYS_STATE: state },
       timeout: 120_000,
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -419,6 +425,82 @@ describe('settings and admission through the real CLI', () => {
     const attempts = [...stdout.matchAll(/attempt=(\d+)/g)].map((m) => Number(m[1]));
     assert.equal(attempts.length, 3, `expected three recorded runs, got: ${stdout}`);
     assert.deepEqual(attempts, [1, 1, 1], `a refused run advanced the attempt label: ${stdout}`);
+  });
+
+  /**
+   * The format `/usage` printed from about 2026-12-12 puts a segment between `used` and
+   * `resets`. A fake `claude` on PATH prints it, so the whole path runs: the reading, the
+   * stored record and the admission decision.
+   */
+  describe('a Claude usage reading in the 2026-12 format', () => {
+    const DECEMBER = [
+      'Current session: 20% used · 43m of 5h · resets Dec 21, 11:30pm (Asia/Jerusalem)',
+      'Current week (all models): 9% used · day 4 of 7 · resets Dec 25, 8:59am (Asia/Jerusalem)',
+      'Current week (Fable): 11% used · resets Dec 25, 8:59am (Asia/Jerusalem)',
+    ].join('\n');
+    const fakeBins: string[] = [];
+    afterEach(() => { for (const d of fakeBins.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+    const withFakeClaude = (report: string): NodeJS.ProcessEnv => {
+      const bin = mkdtempSync(join(tmpdir(), 'agentsys-fake-claude-'));
+      fakeBins.push(bin);
+      writeFileSync(join(bin, 'claude'), [
+        '#!/usr/bin/env node',
+        'const args = process.argv.slice(2);',
+        "if (args[0] === 'auth') { process.stdout.write(JSON.stringify({ loggedIn: true })); process.exit(0); }",
+        "if (args.includes('/usage')) { process.stdout.write(JSON.stringify({ result: " + JSON.stringify(report) + ' })); process.exit(0); }',
+        // Any other call would be a model run; this fake never makes one.
+        "process.stderr.write('fake claude: no model runs here'); process.exit(1);",
+      ].join('\n'), { mode: 0o755 });
+      return { PATH: `${bin}:${process.env.PATH ?? ''}` };
+    };
+
+    const dispatchClaudeLocal = async (env: NodeJS.ProcessEnv): Promise<string> => {
+      await agentsys('init', '--operator', OP);
+      const approve = await agentsys(
+        'approve', '--as', OP, '--repo', REPO, '--scope', 'x', '--class', 'ci-repair',
+        '--runtime', 'claude-local', '--profile', 'default', '--actions', 'author-changes',
+      );
+      const apv = /"id": "(apv_[a-z0-9]+)"/.exec(approve.stdout)?.[1];
+      return (await agentsysWith(env,
+        'dispatch', '--task', 't-usage', '--repo', REPO, '--class', 'ci-repair',
+        '--runtime', 'claude-local', '--profile', 'default', '--actions', 'author-changes',
+        '--approval', apv!, '--prompt', 'x',
+        '--estimate-five-hour', '1', '--estimate-weekly', '1', '--estimate-basis', 'operator-bound',
+      )).stdout;
+    };
+
+    it('stores both declared windows and admits a job that fits', async () => {
+      const stdout = await dispatchClaudeLocal(withFakeClaude(DECEMBER));
+      assert.match(stdout, /Subscription: claude-max/);
+      assert.match(stdout, /five-hour\s+used 20% .* fits/);
+      assert.match(stdout, /weekly\s+used 9% .* fits/);
+      assert.doesNotMatch(stdout, /Waiting on subscription allowance/);
+      const stored = readdirSync(join(state, 'usage-readings')).filter((f) => f.startsWith('claude-max-'));
+      assert.equal(stored.length, 1);
+      const reading = JSON.parse(readFileSync(join(state, 'usage-readings', stored[0]!), 'utf8')) as {
+        windows: { kind: string }[]; unrecognizedLines?: string[];
+      };
+      assert.deepEqual(reading.windows.map((w) => w.kind).sort(), ['five-hour', 'other', 'weekly']);
+      assert.equal(reading.unrecognizedLines, undefined);
+    });
+
+    it('refuses when a session line is unreadable, naming the window and the line', async () => {
+      const unread = 'Current session: 20% used, 43m of 5h, resets Dec 21';
+      const stdout = await dispatchClaudeLocal(withFakeClaude(DECEMBER.replace(/^Current session.*$/m, unread)));
+      assert.match(stdout, /Waiting on subscription allowance/);
+      assert.match(stdout, /has no five-hour window/);
+      assert.ok(stdout.includes(`"${unread}"`), `the refusal names the unread line: ${stdout}`);
+    });
+
+    it('names an unreadable window line in `agentsys usage`', async () => {
+      const unread = 'Current session: 20% used, 43m of 5h, resets Dec 21';
+      const { stdout } = await agentsysWith(
+        withFakeClaude(DECEMBER.replace(/^Current session.*$/m, unread)), 'usage', '--runtime', 'claude-local',
+      );
+      assert.match(stdout, /weekly\s+9% used/);
+      assert.ok(stdout.includes(`UNREAD     "${unread}"`), stdout);
+    });
   });
 
   it('shows the admission arithmetic, not just a verdict', async () => {

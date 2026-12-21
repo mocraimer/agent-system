@@ -43,6 +43,12 @@ export interface UsageReading {
   windows: UsageWindow[];
   /** Absent when the runtime exposes no supported way to name its account. */
   account?: AccountIdentity;
+  /**
+   * Window lines the source printed that the parser could not read, verbatim. Present only
+   * when there were some: a format change then names itself instead of reading as a
+   * missing window.
+   */
+  unrecognizedLines?: string[];
 }
 
 /**
