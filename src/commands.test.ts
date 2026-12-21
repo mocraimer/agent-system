@@ -1809,13 +1809,9 @@ describe('Pi setup after admission', () => {
         chmodSync(bin, 0o755);
         class RealPi extends PiAdapter {
           override readonly capabilities = { ...PI_CAPABILITIES, subscriptionId: CAPS.subscriptionId };
-          override async checkReadiness(entry: 'skill' | 'review-pr' | 'prompt' = 'skill') {
-            const result = await super.checkReadiness(entry);
-            if (failure === 'spawn-error') rmSync(bin); // readiness passed; spawn now fails
-            return result;
-          }
         }
         const pi = new RealPi(bin, box.root, { readUsage: () => Promise.resolve(reading()) });
+        if (failure === 'spawn-error') rmSync(bin); // set up as readiness last saw it; the spawn now fails
         const layer = createCoordinatorCommands(() => pi);
         const result = await layer.dispatch(input({ approvalId: approveTestDispatch(layer), repoPath: box.root }));
         assert.equal(result.runtimeDispatched, true);
@@ -1844,6 +1840,53 @@ describe('Pi setup after admission', () => {
       } finally { box.cleanup(); }
     });
   }
+});
+
+// docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md
+it('ends an unacknowledged Pi run final, releases its reservation, and admits a second attempt with no operator command', { timeout: 10_000 }, async () => {
+  const box = sandbox();
+  try {
+    const skill = join(box.root, 'claude-plugins/manifest-dev/skills/auto/SKILL.md');
+    mkdirSync(dirname(skill), { recursive: true });
+    writeFileSync(skill, 'fixture');
+    const bin = join(box.root, 'pi-never-acknowledges');
+    const prompts = join(box.root, 'prompts.jsonl');
+    writeFileSync(bin, [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      "const reply = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');",
+      "require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {",
+      '  const msg = JSON.parse(line);',
+      "  if (msg.type === 'get_commands') reply({ type: 'response', id: msg.id, command: msg.type, success: true, data: { commands: [{ name: 'skill:auto' }] } });",
+      `  if (msg.type === 'prompt') { fs.appendFileSync(${JSON.stringify(prompts)}, line + '\\n'); reply({ type: 'agent_settled' }); }`,
+      '});',
+    ].join('\n'));
+    chmodSync(bin, 0o755);
+    class RealPi extends PiAdapter {
+      override readonly capabilities = { ...PI_CAPABILITIES, subscriptionId: CAPS.subscriptionId };
+    }
+    const pi = new RealPi(bin, box.root, { readUsage: () => Promise.resolve(reading()) }, undefined, 2_000, { promptAckMs: 300 });
+    const layer = createCoordinatorCommands(() => pi);
+    const approvalId = approveTestDispatch(layer);
+    const first = await layer.dispatch(input({ approvalId, repoPath: box.root }));
+    assert.equal(first.outcome.kind, 'checks-failed', 'never completed, though Pi wrote agent_settled');
+    assert.equal(first.run?.status, 'checks-failed');
+    assert.equal(first.run?.delivery?.status, 'unverified');
+    assert.equal(listReservations().find((r) => r.id === first.admission?.reservationId)?.state, 'released');
+    // Recovery after a crash before the reservation was released reaches the same final state.
+    const reservation = listReservations().find((r) => r.id === first.admission?.reservationId)!;
+    writeFileSync(join(box.root, 'reservations', `${reservation.id}.json`), JSON.stringify({ ...reservation, state: 'outstanding' }));
+    saveRun({ ...getRun(first.run!.id)!, status: 'remote-uncertain' });
+    const reports = await layer.recover('pi-local');
+    assert.equal(reports.find((r) => r.runId === first.run!.id)?.outcome.kind, 'checks-failed');
+    assert.equal(getRun(first.run!.id)?.status, 'checks-failed');
+    assert.equal(listReservations().find((r) => r.id === reservation.id)?.state, 'released');
+    // The same job's second attempt is admitted and reaches Pi, with no resolve-pi.
+    const second = await layer.dispatch(input({ approvalId, repoPath: box.root }));
+    assert.equal(second.runtimeDispatched, true);
+    assert.equal(second.run?.attempt, 2);
+    assert.equal(readFileSync(prompts, 'utf8').trim().split('\n').length, 2);
+  } finally { box.cleanup(); }
 });
 
 it('retains recovered pre-prompt proof on the run, but not when evidence has no stop marker', async () => {

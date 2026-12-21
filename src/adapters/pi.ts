@@ -1,6 +1,5 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -27,11 +26,11 @@ import type { WorkerEnvironment } from '../core/worker-env.js';
 const PI_MANIFEST_DEV = process.env['AGENTSYS_PI_MANIFEST_DEV']
   ?? join(homedir(), '.pi', 'agent', 'git', 'github.com', 'doodledood', 'manifest-dev');
 
-const runFile = promisify(execFile);
-
 /** Pi registers skills as `/skill:<name>`, not `/<name>`. */
 const SKILL_COMMAND = 'skill:auto';
 const REVIEW_PR_COMMAND = 'skill:review-pr';
+const skillCommandFor = (entry: 'skill' | 'review-pr' | 'prompt'): string =>
+  (entry === 'review-pr' ? REVIEW_PR_COMMAND : SKILL_COMMAND);
 
 /**
  * Default subscription id for Pi.
@@ -42,9 +41,48 @@ const REVIEW_PR_COMMAND = 'skill:review-pr';
  * credential stores and neither prints a comparable non-secret account identifier.
  * Sharing is the conservative reading — if it is one account this is correct, and if
  * it is two this over-restricts rather than overspends. Override per install once
- * the identity is established.
+ * the identity is established. Every Pi start passes this id as `--provider`, so it
+ * has to be a provider name Pi knows; to separate the two subscriptions while Pi
+ * stays on `openai-codex`, rename Codex's (`AGENTSYS_CODEX_SUBSCRIPTION`).
  */
 export const PI_DEFAULT_SUBSCRIPTION = process.env['AGENTSYS_PI_SUBSCRIPTION'] ?? 'openai-codex';
+
+/**
+ * The model a start names when no tier chose one: the readiness probe, and a
+ * dispatch with no approved tier. Pi takes `--provider` only together with
+ * `--model`, so every start names both.
+ */
+const PI_DEFAULT_MODEL = 'gpt-6-astra';
+
+/**
+ * How long Pi gets to answer each request before the adapter acts on the silence.
+ *
+ * Pi answers `get_commands` 1-2 seconds after it starts (measured on Pi 1.10.0 with
+ * the provider named); 15 seconds is about ten times that. A Pi that exits ends the
+ * wait at once whatever these say.
+ */
+export interface PiWaits {
+  commandsMs: number;
+  promptAckMs: number;
+  stateMs: number;
+}
+
+export const PI_WAITS: PiWaits = { commandsMs: 15_000, promptAckMs: 30_000, stateMs: 10_000 };
+
+/**
+ * The three ways a Pi start can fail before its task prompt is sent, kept apart so a
+ * run record, a status comment and a fault can each say which one happened.
+ */
+export type PiStartFailure = 'exited-at-startup' | 'no-answer' | 'answered-without-skill';
+
+/** Written after a confirmed stop on a path whose evidence may be reconciled. */
+const STOP_MARKER = 'agentsys_local_process_stopped';
+/**
+ * Written after a confirmed stop of a run whose prompt Pi never acknowledged. It is a
+ * different type so no reader can take it for the marker that lets a settled run
+ * reconcile as completed.
+ */
+const UNACKNOWLEDGED_STOP_MARKER = 'agentsys_unacknowledged_process_stopped';
 
 export const PI_CAPABILITIES: RuntimeCapabilities = {
   runtime: 'pi-local',
@@ -110,7 +148,21 @@ export class PiAdapter implements RuntimeAdapter {
     private readonly appendEvidence: (path: string, data: string | Uint8Array, encoding?: BufferEncoding) => void =
       (path, data, encoding) => appendFileSync(path, data, encoding),
     private readonly teardownTimeoutMs = 10_000,
-  ) {}
+    waits: Partial<PiWaits> = {},
+  ) {
+    this.waits = { ...PI_WAITS, ...waits };
+  }
+
+  private readonly waits: PiWaits;
+
+  /**
+   * The arguments that start Pi in RPC mode. The provider is the subscription
+   * admission meters, so one setting (`AGENTSYS_PI_SUBSCRIPTION`) moves both: a run
+   * on any other provider would be spend nothing meters.
+   */
+  private startArgs(model: string): string[] {
+    return ['--mode', 'rpc', '--provider', this.capabilities.subscriptionId, '--model', model];
+  }
 
   private codexUsage(): Promise<UsageResult> {
     return this.usageReader.readUsage();
@@ -141,31 +193,49 @@ export class PiAdapter implements RuntimeAdapter {
     };
   }
 
+  /**
+   * Whether Pi can start on the metered provider and, for a skill entry, offers the
+   * skill. It starts `pi --mode rpc --no-session` and asks `get_commands`, the same
+   * first request a dispatch makes. It sends no prompt and leaves Pi's files as they were:
+   * `--no-session` keeps no session, and `--offline` stops the model catalogue refresh
+   * Pi otherwise saves in its own directory on a start. A Pi that cannot start is caught here,
+   * once per pass, instead of by a dispatch that spends an attempt.
+   */
   async checkReadiness(entry: 'skill' | 'review-pr' | 'prompt' = 'skill'): Promise<Outcome | undefined> {
-    if (entry === 'prompt') {
-      try {
-        await runFile(this.bin, ['--version'], { timeout: 30_000 });
-        return undefined;
-      } catch (err) {
-        return {
-          kind: 'setup-blocked',
-          summary: `Could not run "${this.bin} --version": ${err instanceof Error ? err.message : String(err)}`,
-          nextAction: `Check that ${this.bin} is installed and on PATH for the process running agentsys, then re-run.`,
-        };
-      }
+    const missing = this.skillMissing(entry);
+    if (missing) return missing;
+    const args = [...this.startArgs(PI_DEFAULT_MODEL), '--no-session', '--offline'];
+    const probe = await probeCommands(this.bin, args, this.waits.commandsMs, this.teardownTimeoutMs);
+    if (probe.spawnError) {
+      return {
+        kind: 'setup-blocked',
+        summary: `Could not start "${this.bin}": ${probe.spawnError}`,
+        nextAction: `Check that ${this.bin} is installed and on PATH for the process running agentsys, then re-run.`,
+      };
     }
+    const failure = startFailureOf(probe, entry === 'prompt' ? undefined : skillCommandFor(entry));
+    if (!failure) return undefined;
+    return {
+      kind: 'setup-blocked',
+      summary: startFailureSummary(failure, probe, skillCommandFor(entry), this.bin, this.waits.commandsMs),
+      nextAction: startFailureNextAction(failure, `${this.bin} ${args.join(' ')}`),
+      details: { startFailure: failure, ...(probe.errorLine ? { stderr: probe.errorLine } : {}) },
+    };
+  }
+
+  /** A skill entry needs the manifest-dev skill on disk before Pi can register it. */
+  private skillMissing(entry: 'skill' | 'review-pr' | 'prompt'): Outcome | undefined {
+    if (entry === 'prompt') return undefined;
     const skillPath = entry === 'review-pr'
       ? join(this.distributionRoot, 'claude-plugins/manifest-dev-tools/skills/review-pr/SKILL.md')
       : join(this.distributionRoot, 'claude-plugins/manifest-dev/skills/auto/SKILL.md');
-    if (!existsSync(skillPath)) {
-      return {
-        kind: 'setup-blocked',
-        summary: `Pi has no manifest-dev ${entry === 'review-pr' ? 'review-pr' : 'auto'} skill at ${skillPath}.`,
-        nextAction:
-          'Install or update the manifest-dev package for Pi (`pi install git:github.com/doodledood/manifest-dev`), then re-run.',
-      };
-    }
-    return undefined;
+    if (existsSync(skillPath)) return undefined;
+    return {
+      kind: 'setup-blocked',
+      summary: `Pi has no manifest-dev ${entry === 'review-pr' ? 'review-pr' : 'auto'} skill at ${skillPath}.`,
+      nextAction:
+        'Install or update the manifest-dev package for Pi (`pi install git:github.com/doodledood/manifest-dev`), then re-run.',
+    };
   }
 
   /** Version of the distribution Pi will actually load, for the run record. */
@@ -194,31 +264,39 @@ export class PiAdapter implements RuntimeAdapter {
     // The approved tier outranks this adapter's own default and is outranked in
     // turn by what the caller named, which `resolveSettings` prefers.
     const resolved = resolveSettings(this.capabilities, input.settings, {
-      model: input.approvedTier?.model ?? 'gpt-6-astra',
+      model: input.approvedTier?.model ?? PI_DEFAULT_MODEL,
       effort: input.approvedTier?.effort ?? 'high',
     });
 
     const entry = input.entry ?? 'skill';
     const viaSkill = entry !== 'prompt';
-    const skillCommand = entry === 'review-pr' ? REVIEW_PR_COMMAND : SKILL_COMMAND;
-    const notReady = await this.checkReadiness(entry);
+    const skillCommand = skillCommandFor(entry);
+    // Only the on-disk check: this start's own `get_commands` is the probe, so a
+    // second start to ask the same question would add nothing.
+    const notReady = this.skillMissing(entry);
     if (notReady) {
       return {
         outcome: {
           ...notReady, kind: 'checks-failed', taskId: input.taskId, runId: input.runId,
           summary: `${notReady.summary} No task prompt was sent.`,
           promptNotSent: true,
-          ...(notReady.details ? { details: notReady.details } : {}),
         },
         settings: snapshot(this.capabilities, input.settings, resolved),
       };
+    }
+    if (resolved.model === 'vendor-default') {
+      // Pi takes `--provider` only with `--model`; its own default could be any
+      // provider, and a run there would be spend admission does not meter.
+      throw new UnsupportedSettingError(
+        `pi-local runs only on a named model under the metered provider "${this.capabilities.subscriptionId}"; vendor-default would let Pi choose another provider.`,
+        'model',
+      );
     }
 
     const workerState = recordWorkerState(input.evidenceDir, worker);
     const eventLog = join(input.evidenceDir, 'pi-rpc-events.jsonl');
 
-    const args = ['--mode', 'rpc'];
-    if (resolved.model !== 'vendor-default') args.push('--model', resolved.model);
+    const args = this.startArgs(resolved.model);
     if (resolved.effort !== 'vendor-default') args.push('--thinking', resolved.effort);
     if (input.sessionId) args.push('--session-id', input.sessionId);
 
@@ -236,6 +314,10 @@ export class PiAdapter implements RuntimeAdapter {
     proc.on('error', (err: Error) => {
       spawnError = err;
     });
+    // A Pi that exits answers nothing more: every wait below ends on exit too.
+    let exited = false;
+    proc.on('exit', () => { exited = true; });
+    let stderrText = '';
     // ChildProcess 'close' waits for the leader to exit. The pipes can drain
     // while a stubborn leader/group is still alive, and that is useful recovery
     // evidence in its own right.
@@ -285,6 +367,7 @@ export class PiAdapter implements RuntimeAdapter {
     let settled = false;
 
     proc.stderr.on('data', (d: Buffer) => {
+      if (stderrText.length < 16_384) stderrText += d.toString('utf8');
       if (evidenceError) return;
       const stderrLog = join(input.evidenceDir, 'pi-stderr.log');
       try {
@@ -298,7 +381,13 @@ export class PiAdapter implements RuntimeAdapter {
       proc.stdin.write(`${JSON.stringify(msg)}\n`);
     };
 
-    const closeChild = async (recordStop = false): Promise<void> => {
+    /**
+     * Stop Pi and prove it: the process group absent, both pipes drained and the
+     * evidence retained. Only then is a stop marker written. `stopped` marks a run
+     * that may be reconciled from its evidence; `unacknowledged` a run whose prompt
+     * Pi never acknowledged, which ends no better than "no confirmed success".
+     */
+    const closeChild = async (marker?: 'stopped' | 'unacknowledged'): Promise<void> => {
       proc.stdin.end();
       if (proc.pid !== undefined) killGroup(proc.pid);
       else proc.kill();
@@ -322,11 +411,11 @@ export class PiAdapter implements RuntimeAdapter {
           proc.pid, processStopped, streamsDrained(), observedSessionId,
         );
       }
-      // Last evidence write on paths safe to reconcile: task not yet sent or
-      // prompt accepted. A rejected/unknown acknowledgement may have emitted
-      // agent_settled, but must not be reconciled as completed.
-      if (recordStop) {
-        recordEvent(JSON.stringify({ type: 'agentsys_local_process_stopped' }));
+      // The last evidence write. An unacknowledged prompt may still have emitted
+      // agent_settled, so its marker is a different type that reconcile maps to
+      // checks-failed and never to completed (docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md).
+      if (marker) {
+        recordEvent(JSON.stringify({ type: marker === 'stopped' ? STOP_MARKER : UNACKNOWLEDGED_STOP_MARKER }));
         await stopOnEvidenceFailure();
       }
     };
@@ -373,12 +462,12 @@ export class PiAdapter implements RuntimeAdapter {
     // it has is the difference between "the skill ran" and "the words were typed".
     await stopOnEvidenceFailure();
     send({ id: 'cmds', type: 'get_commands' });
-    await waitFor(() => responses.has('cmds') || spawnError !== undefined || evidenceError !== undefined, 15_000);
+    await waitFor(() => responses.has('cmds') || exited || spawnError !== undefined || evidenceError !== undefined, this.waits.commandsMs);
     await stopOnEvidenceFailure();
     if (spawnError) {
       // A failed spawn has no child or pipes to drain; polling for an exit code
       // here would turn a known setup error into a teardown timeout.
-      if (proc.pid !== undefined) await closeChild(true);
+      if (proc.pid !== undefined) await closeChild('stopped');
       return {
         outcome: {
           kind: 'checks-failed',
@@ -392,20 +481,29 @@ export class PiAdapter implements RuntimeAdapter {
       };
     }
     const commandsResponse = responses.get('cmds');
-    const available = extractCommandNames(commandsResponse);
-    if (viaSkill && !available.includes(skillCommand)) {
-      await closeChild(true);
+    const startFailure = startFailureOf(
+      { answered: commandsResponse !== undefined, commands: extractCommandNames(commandsResponse), exited },
+      viaSkill ? skillCommand : undefined,
+    );
+    if (startFailure) {
+      const probe = describeStart(responses.get('cmds'), exited, proc.exitCode, stderrText);
+      // Nothing was sent but `get_commands`, so a confirmed stop ends the run final
+      // whichever way the start failed; an unconfirmed one throws and stays uncertain.
+      await closeChild('stopped');
+      if (!probe.errorLine && errorLineOf(stderrText)) probe.errorLine = errorLineOf(stderrText)!;
       return {
         outcome: {
           kind: 'checks-failed',
           taskId: input.taskId,
           runId: input.runId,
-          summary: `Pi did not register "${skillCommand}"; no task prompt was sent.`,
-
-          nextAction:
-            'Check that skill commands are enabled in ~/.pi/agent/settings.json and that the manifest-dev package is installed, then re-run.',
+          summary: `${startFailureSummary(startFailure, probe, skillCommand, this.bin, this.waits.commandsMs)} No task prompt was sent.`,
+          nextAction: startFailureNextAction(startFailure, `${this.bin} ${args.join(' ')}`),
           promptNotSent: true,
-          details: { commandsSeen: available.slice(0, 25) },
+          details: {
+            startFailure,
+            ...(probe.errorLine ? { stderr: probe.errorLine } : {}),
+            ...(startFailure === 'answered-without-skill' ? { commandsSeen: probe.commands.slice(0, 25) } : {}),
+          },
         },
         settings: snapshot(this.capabilities, input.settings, resolved),
       };
@@ -414,24 +512,42 @@ export class PiAdapter implements RuntimeAdapter {
     recordEvent(JSON.stringify({ type: 'agentsys_phase', phase: 'prompt-sent' }));
     await stopOnEvidenceFailure();
     send({ id: 'prompt', type: 'prompt', message });
-    await waitFor(() => responses.has('prompt') || evidenceError !== undefined, 30_000);
+    await waitFor(() => responses.has('prompt') || exited || evidenceError !== undefined, this.waits.promptAckMs);
     await stopOnEvidenceFailure();
     const promptResponse = responses.get('prompt');
     if (promptResponse?.success !== true) {
       const rejected = promptResponse?.success === false;
-      await closeChild();
+      if (rejected) {
+        await closeChild();
+        return {
+          outcome: {
+            kind: 'refused',
+            taskId: input.taskId,
+            runId: input.runId,
+            summary: `Pi rejected the prompt: ${promptResponse.error ?? 'no reason supplied'}`,
+            nextAction: 'Inspect the retained event log, then re-dispatch.',
+            details: { eventLog },
+          },
+          settings: snapshot(this.capabilities, input.settings, resolved),
+        };
+      }
+      // Why, read before the stop below ends the process either way.
+      const why = promptResponse ? 'its response carried no boolean success flag'
+        : exited ? `Pi exited (exit code ${proc.exitCode ?? 'unknown'}) before acknowledging it`
+          : `no response within ${this.waits.promptAckMs / 1000}s`;
+      // Final on equal proof (docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md):
+      // the stop below proves what the success path proves, so the run ends
+      // checks-failed. A stop it cannot prove throws and the run stays uncertain.
+      await closeChild('unacknowledged');
+      const errorLine = exited && !promptResponse ? errorLineOf(stderrText) : undefined;
       return {
         outcome: {
-          kind: rejected ? 'refused' : 'remote-uncertain',
+          kind: 'checks-failed',
           taskId: input.taskId,
           runId: input.runId,
-          summary: rejected
-            ? `Pi rejected the prompt: ${promptResponse.error ?? 'no reason supplied'}`
-            : `Pi did not confirm prompt acceptance: ${promptResponse ? 'response carried no boolean success flag' : 'no response within 30s'}. The run may have started.`,
-          nextAction: rejected
-            ? 'Inspect the retained event log, then re-dispatch.'
-            : `Reconcile the session with \`agentsys reconcile ${input.sessionId ?? '<session>'}\` before dispatching another attempt. Inspect the retained event log.`,
-          details: { eventLog },
+          summary: `Pi did not acknowledge the prompt: ${why}${errorLine ? `: ${errorLine}` : ''}. Pi was stopped and its stop confirmed; no confirmed success, delivery unverified.`,
+          nextAction: 'Read the retained event log and inspect what the local run changed before dispatching again.',
+          details: { eventLog, unacknowledged: true },
         },
         settings: snapshot(this.capabilities, input.settings, resolved),
       };
@@ -446,12 +562,12 @@ export class PiAdapter implements RuntimeAdapter {
 
     // Read back what actually ran before shutting the session down.
     send({ id: 'state', type: 'get_state' });
-    await waitFor(() => responses.has('state') || evidenceError !== undefined, 10_000);
+    await waitFor(() => responses.has('state') || exited || evidenceError !== undefined, this.waits.stateMs);
     await stopOnEvidenceFailure();
     const state = responses.get('state')?.data;
     if (typeof state?.['sessionId'] === 'string') observedSessionId = state['sessionId'];
 
-    await closeChild(true);
+    await closeChild('stopped');
 
     const skill: SkillEvidence = {
       distributionPath: this.distributionRoot,
@@ -494,6 +610,16 @@ export class PiAdapter implements RuntimeAdapter {
 
   reconcile(sessionId: string, evidenceDir?: string): Promise<Outcome> {
     const evidence = readPiEvidence(evidenceDir);
+    if (evidence.unacknowledgedStop) {
+      // Final on equal proof: the stop was confirmed as the success path confirms
+      // it, but nothing confirms the run did its work, whatever agent_settled says.
+      return Promise.resolve({
+        kind: 'checks-failed',
+        summary: `Pi session ${sessionId} was stopped, with its stop confirmed, before it acknowledged its prompt; no confirmed success.`,
+        nextAction: 'Read the retained event log and inspect what the local run changed before dispatching again.',
+        ...(evidence.eventLog ? { details: { eventLog: evidence.eventLog, unacknowledged: true } } : {}),
+      });
+    }
     if (evidence.settled && ((!evidence.hasLocalPhase && !evidence.processStopped) ||
       (evidence.processStopped && evidence.promptSent))) {
       return Promise.resolve({
@@ -532,6 +658,7 @@ export class PiAdapter implements RuntimeAdapter {
 
 interface PiEvidence {
   settled: boolean;
+  unacknowledgedStop: boolean;
   hasLocalPhase: boolean;
   processStarted: boolean;
   promptSent: boolean;
@@ -545,11 +672,13 @@ export function retainedPiProcessId(evidenceDir: string | undefined): number | u
 }
 
 function readPiEvidence(evidenceDir: string | undefined): PiEvidence {
-  if (!evidenceDir) return { settled: false, hasLocalPhase: false, processStarted: false, promptSent: false, processStopped: false };
+  const none: PiEvidence = { settled: false, unacknowledgedStop: false, hasLocalPhase: false, processStarted: false, promptSent: false, processStopped: false };
+  if (!evidenceDir) return none;
   const eventLog = join(evidenceDir, 'pi-rpc-events.jsonl');
-  if (!existsSync(eventLog)) return { settled: false, hasLocalPhase: false, processStarted: false, promptSent: false, processStopped: false };
+  if (!existsSync(eventLog)) return none;
 
   let settled = false;
+  let unacknowledgedStop = false;
   let hasLocalPhase = false;
   let processStarted = false;
   let promptSent = false;
@@ -573,9 +702,10 @@ function readPiEvidence(evidenceDir: string | undefined): PiEvidence {
         processId = validProcessId(raw['processId']) ? raw['processId'] : undefined;
       }
     }
-    if (raw['type'] === 'agentsys_local_process_stopped') processStopped = true;
+    if (raw['type'] === STOP_MARKER) processStopped = true;
+    if (raw['type'] === UNACKNOWLEDGED_STOP_MARKER) unacknowledgedStop = true;
   }
-  return { settled, hasLocalPhase, processStarted, promptSent, processStopped, ...(processId !== undefined ? { processId } : {}), eventLog };
+  return { settled, unacknowledgedStop, hasLocalPhase, processStarted, promptSent, processStopped, ...(processId !== undefined ? { processId } : {}), eventLog };
 }
 
 function validProcessId(value: unknown): value is number {
@@ -593,6 +723,116 @@ export function processGroupAbsent(
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ESRCH';
   }
+}
+
+/** What one Pi start showed before any prompt: whether it answered, what it offered, how it ended. */
+interface StartObservation {
+  answered: boolean;
+  commands: string[];
+  exited: boolean;
+  exitCode?: number | null;
+  /** Pi's own `Error:` line from stderr, word for word; else its last stderr line. */
+  errorLine?: string;
+  spawnError?: string;
+}
+
+function startFailureOf(
+  start: Pick<StartObservation, 'answered' | 'commands' | 'exited'>, skill: string | undefined,
+): PiStartFailure | undefined {
+  if (!start.answered) return start.exited ? 'exited-at-startup' : 'no-answer';
+  if (skill !== undefined && !start.commands.includes(skill)) return 'answered-without-skill';
+  return undefined;
+}
+
+function startFailureSummary(failure: PiStartFailure, start: StartObservation, skill: string, bin: string, waitedMs: number): string {
+  switch (failure) {
+    case 'exited-at-startup':
+      return `Pi exited at startup (exit code ${start.exitCode ?? 'unknown'}) before answering get_commands${start.errorLine ? `: ${start.errorLine}` : '.'}`;
+    case 'no-answer':
+      return `Pi did not answer get_commands within ${waitedMs / 1000}s; "${bin}" was still running at the deadline.`;
+    case 'answered-without-skill':
+      return `Pi answered get_commands without "${skill}"; it did not register the skill${start.errorLine ? `, and wrote: ${start.errorLine}` : '.'}`;
+  }
+}
+
+function startFailureNextAction(failure: PiStartFailure, commandLine: string): string {
+  switch (failure) {
+    case 'exited-at-startup':
+      return `Run \`${commandLine}\` by hand to see the failure, and repair Pi or its settings. The loop finds the repair on its next pass, with no operator command.`;
+    case 'no-answer':
+      return `Run \`${commandLine}\` by hand and send {"id":"cmds","type":"get_commands"} to see why Pi does not answer, then repair it.`;
+    case 'answered-without-skill':
+      return 'Check that skill commands are enabled in ~/.pi/agent/settings.json and that the manifest-dev package is installed, then re-run.';
+  }
+}
+
+/** Pi reports a failed start on one `Error:` line; keep it word for word. */
+function errorLineOf(stderr: string): string | undefined {
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+  return lines.find((l) => l.startsWith('Error:')) ?? lines[lines.length - 1];
+}
+
+function describeStart(response: RpcResponse | undefined, exited: boolean, exitCode: number | null, stderr: string): StartObservation {
+  const errorLine = errorLineOf(stderr);
+  return {
+    answered: response !== undefined, commands: extractCommandNames(response), exited, exitCode,
+    ...(errorLine ? { errorLine } : {}),
+  };
+}
+
+/**
+ * Start Pi with `args`, ask `get_commands`, and stop it: the readiness probe. It sends
+ * no prompt; what else Pi leaves behind is up to the caller's `args`.
+ */
+async function probeCommands(bin: string, args: string[], answerMs: number, teardownMs: number): Promise<StartObservation> {
+  let proc: ChildProcess;
+  try {
+    proc = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  } catch (err) {
+    return { answered: false, commands: [], exited: true, spawnError: err instanceof Error ? err.message : String(err) };
+  }
+  let spawnError: string | undefined;
+  let exited = false;
+  let stderr = '';
+  let response: RpcResponse | undefined;
+  proc.on('error', (err: Error) => { spawnError = err.message; });
+  proc.on('exit', () => { exited = true; });
+  proc.stdin!.on('error', () => { /* Pi may exit before reading the request. */ });
+  proc.stderr!.on('data', (d: Buffer) => { if (stderr.length < 16_384) stderr += d.toString('utf8'); });
+  const framer = new LineFramer();
+  proc.stdout!.on('data', (d: Buffer) => {
+    for (const line of framer.push(d.toString('utf8'))) {
+      try {
+        const msg = JSON.parse(line) as Record<string, unknown>;
+        if (msg['type'] === 'response' && msg['id'] === 'cmds') {
+          response = {
+            type: 'response', id: 'cmds', command: 'get_commands',
+            success: typeof msg['success'] === 'boolean' ? msg['success'] : undefined,
+            ...(isRecord(msg['data']) ? { data: msg['data'] } : {}),
+          };
+        }
+      } catch { /* Not a protocol line. */ }
+    }
+  });
+  proc.stdin!.write(`${JSON.stringify({ id: 'cmds', type: 'get_commands' })}\n`);
+  await waitFor(() => response !== undefined || exited || spawnError !== undefined, answerMs);
+  // Whether Pi ended on its own, read before the stop below ends it anyway.
+  const exitedOnItsOwn = exited;
+  const exitCode = proc.exitCode;
+  proc.stdin!.end();
+  if (proc.pid !== undefined) {
+    killGroup(proc.pid);
+    // A probe runs every pass and has no work to lose, so a Pi that ignores the
+    // first signal is killed rather than left behind once per pass.
+    if (!await waitForProcessExit(proc, Math.min(1_000, teardownMs))) {
+      killGroup(proc.pid, 'SIGKILL');
+      await waitForProcessExit(proc, teardownMs);
+    }
+  }
+  // Let the last stderr chunk land before reading the error line.
+  await waitFor(() => proc.stderr!.readableEnded, 500);
+  if (spawnError) return { answered: false, commands: [], exited: true, spawnError };
+  return describeStart(response, exitedOnItsOwn, exitCode, stderr);
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
