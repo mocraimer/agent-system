@@ -3,8 +3,9 @@ import { join, resolve } from 'node:path';
 import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { digest, stateRoot } from '../core/store.js';
-import { readCurrent } from '../loop/current.js';
-import { loopDir, loopHolder, readState } from '../loop/pass.js';
+import { currentPath, readCurrent } from '../loop/current.js';
+import { alive } from '../core/proc.js';
+import { loopDir, lockPath, loopHolder, readState } from '../loop/pass.js';
 import { slugDir } from '../loop/context.js';
 import { legacyArmedPath, listArmed } from '../loop/runner.js';
 import type { ArmedLoop, DamagedArmed, ListArmed } from '../loop/runner.js';
@@ -19,7 +20,7 @@ import type { Freshness } from './reader.js';
 import { consoleRecords } from './records.js';
 import type { Records } from './records.js';
 import { GIT_READ_LIMIT_MS } from './service.js';
-import { EventTail, fileStamp, passesSince, recentPasses } from './tails.js';
+import { EventTail, passesSince, recentPasses, StampedFiles } from './tails.js';
 
 /** How often, and for how long at most (30 s), the console looks while its first reads run. */
 const OPENING = { everyMs: 200, looks: 150 };
@@ -87,6 +88,8 @@ export class Feed {
   /** Reads in flight, each shared by the looks that come while it runs. */
   private readonly reading = new Map<'records' | 'headroom', Promise<void>>();
   private readonly tails = new Map<string, EventTail>();
+  /** What composing reads: the loop's small files and the events of the runs in flight. */
+  private readonly files = new StampedFiles();
   private readonly options: Required<Omit<FeedOptions, 'projects' | 'headroom'>>;
   private records: Records = { runs: [], scorecards: [] };
   private recordsReady = false;
@@ -170,6 +173,8 @@ export class Feed {
     } catch (err) {
       held.error = describe(err);
     }
+    // The action may have written one of the files, a pause among them.
+    await this.files.look(this.filesOf(held.project));
     this.compose();
   }
 
@@ -296,8 +301,9 @@ export class Feed {
 
   /** True when the armed loops were read again. */
   private async readArmed(): Promise<boolean> {
-    const armedStamp = [join(stateRoot(), 'loop'), legacyArmedPath(), ...this.held.map((h) => join(loopDir(h.project.repo || '-'), 'armed.json'))]
-      .map(fileStamp).join('|');
+    const paths = [join(stateRoot(), 'loop'), legacyArmedPath(), ...this.held.map((h) => join(loopDir(h.project.repo || '-'), 'armed.json'))];
+    await this.files.look(paths);
+    const armedStamp = paths.map((path) => this.files.stamp(path)).join('|');
     if (armedStamp === this.armedStamp) return false;
     try {
       const damaged: DamagedArmed[] = [];
@@ -339,17 +345,35 @@ export class Feed {
     }
   }
 
+  /** What a project's picture reads from disk each time it is composed. */
+  private filesOf(project: Project): string[] {
+    if (!project.repo) return [];
+    const dir = loopDir(project.repo);
+    return [
+      ...['state.json', 'paused.json', 'passes.log', 'passes.log.1'].map((f) => join(dir, f)),
+      currentPath(project.repo), lockPath(project.repo),
+      ...this.runsOf(project.repo).filter((r) => r.runtime === 'pi-local' && r.status === 'running').map(eventsFile),
+    ];
+  }
+
+  /** Look at one project's files and store; composes again only when something of them moved. */
   private async sync(held: Held): Promise<void> {
     const { project } = held;
-    if (held.busy || project.failure()) return;
+    if (held.busy) return;
     held.busy = true;
+    const seen = (): string => JSON.stringify([held.freshness, held.error]);
+    const before = seen();
+    let moved = false;
     try {
+      moved = await this.files.look(this.filesOf(project));
+      if (project.failure()) return;
       const freshness = await project.console.freshness();
       const now = this.options.now().getTime();
       const due = now - this.polled < this.options.watchedMs && !freshness.refreshing && now - held.lastStore >= this.options.storeMs;
       const key = JSON.stringify([
         freshness.revision, this.recordsReady, this.recordsError !== undefined, this.records.runs.length, this.records.scorecards.length,
-        ...['state.json', 'paused.json', 'current.json'].map((f) => fileStamp(join(loopDir(project.repo), f))),
+        ...['state.json', 'paused.json'].map((f) => this.files.stamp(join(loopDir(project.repo), f))),
+        this.files.stamp(currentPath(project.repo)),
         this.runsOf(project.repo).map((r) => r.status).join(),
       ]);
       held.freshness = freshness;
@@ -358,13 +382,14 @@ export class Feed {
         held.facts = await project.console.facts({ refresh: due ? 'behind' : 'none' });
         held.freshness = held.facts.freshness;
         held.key = key;
+        moved = true;
       }
       delete held.error;
     } catch (err) {
       held.error = describe(err);
     } finally {
       held.busy = false;
-      if (this.timer) this.compose();
+      if (this.timer && (moved || seen() !== before)) this.compose();
     }
   }
 
@@ -430,18 +455,25 @@ export class Feed {
         .filter((r) => r.status === 'running' || r.status === 'remote-uncertain')
         .map((run) => {
           if (run.runtime !== 'pi-local' || run.status !== 'running') return { run, lost: this.lost(run) };
+          const path = eventsFile(run);
           let tail = this.tails.get(run.id);
-          if (!tail) this.tails.set(run.id, tail = new EventTail(eventsFile(run)));
+          if (!tail) {
+            this.tails.set(run.id, tail = new EventTail(path));
+            this.files.forget(path);
+          }
           running.add(run.id);
-          return { run, lost: this.lost(run), heard: tail.read() };
+          return { run, lost: this.lost(run), heard: this.files.read([path], () => tail.read()) };
         });
-      const files = loopFiles(project.repo);
-      const state = files.read(() => readState(project.repo), 'state.json');
-      const paused = files.read(() => readPauses(project.repo), 'paused.json');
+      const guarded = loopFiles(project.repo);
+      const dir = loopDir(project.repo);
+      const state = guarded.read(() => this.files.read([join(dir, 'state.json')], () => readState(project.repo)), 'state.json');
+      const paused = guarded.read(() => this.files.read([join(dir, 'paused.json')], () => readPauses(project.repo)), 'paused.json');
       const armed = this.armedFor(project);
-      const pid = files.read(() => loopHolder(project.repo));
-      const current = readCurrent(project.repo, pid);
-      const unreadable = this.damagedArmedFor(project) ?? files.failure().error;
+      // Who held the lock when it was last written, and whether that process is still there.
+      const holder = guarded.read(() => this.files.read([lockPath(project.repo)], () => loopHolder(project.repo)));
+      const pid = holder !== undefined && alive(holder) ? holder : undefined;
+      const current = this.files.read([currentPath(project.repo)], () => readCurrent(project.repo, pid), String(pid));
+      const unreadable = this.damagedArmedFor(project) ?? guarded.failure().error;
       return projectPicture({
         ...base,
         runs,
@@ -456,7 +488,7 @@ export class Feed {
           ...(pid !== undefined ? { pid } : {}),
           ...(current ? { current } : {}),
         },
-        passes: recentPasses(loopDir(project.repo), project.repo),
+        passes: this.files.read([join(dir, 'passes.log'), join(dir, 'passes.log.1')], () => recentPasses(dir, project.repo)),
       });
     } catch (err) {
       return projectPicture({ ...base, ...nothing, store: { ...base.store, state: 'failed', error: describe(err) } });

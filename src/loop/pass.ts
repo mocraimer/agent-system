@@ -85,7 +85,7 @@ export class LoopBusyError extends Error {
   override readonly name = 'LoopBusyError';
 }
 
-const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
+export const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
 
 /** The lock as it stands. One that is empty or cut off, as a power cut leaves it, names no holder. */
 function readLock(path: string): (Machine & { pid: number; startedAt: string }) | undefined {

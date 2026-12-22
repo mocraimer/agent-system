@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { renderPassLog } from '../loop/supervisor.js';
 import type { PassReport, StageReport } from '../loop/supervisor.js';
-import { EventTail, parsePassLog, passesSince, recentPasses } from './tails.js';
+import { EventTail, parsePassLog, passesSince, recentPasses, StampedFiles } from './tails.js';
 
 const REPO = 'example-org/larkspur';
 
@@ -73,6 +73,35 @@ describe('the pass log is read back as one mark per pass', () => {
       writeFileSync(join(dir, 'passes.log'), logged(2) + logged(3));
       const passes = await passesSince(dir, REPO, Date.parse('2026-09-18T11:02:00.000Z'));
       assert.deepEqual(passes.map((p) => p.id), ['pass_2', 'pass_3']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a file composed from', () => {
+  it('is read again only once a look finds it moved, and a read that failed is tried again', async () => {
+    const dir = folder();
+    try {
+      const path = join(dir, 'state.json');
+      writeFileSync(path, 'one');
+      const files = new StampedFiles();
+      let reads = 0;
+      const read = (): string => { reads++; return readFileSync(path, 'utf8'); };
+      assert.equal(await files.look([path]), true);
+      assert.deepEqual([files.read([path], read), files.read([path], read), reads], ['one', 'one', 1]);
+      assert.equal(await files.look([path]), false);
+      // Replaced by rename, as the loop writes; nothing is read before a look has found it.
+      writeFileSync(`${path}.new`, 'two');
+      renameSync(`${path}.new`, path);
+      assert.deepEqual([files.read([path], read), reads], ['one', 1]);
+      assert.equal(await files.look([path]), true);
+      assert.deepEqual([files.read([path], read), reads], ['two', 2]);
+      assert.deepEqual([files.read([path], read, 'another holder'), reads], ['two', 3]);
+      writeFileSync(path, 'three');
+      await files.look([path]);
+      assert.throws(() => files.read([path], () => { throw new Error('EIO'); }));
+      assert.equal(files.read([path], read), 'three');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

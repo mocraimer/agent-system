@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { Classification } from '../loop/supervisor.js';
 import type { PassMark } from './live.js';
@@ -24,13 +24,54 @@ function readFrom(path: string, from: number, max: number): { bytes: Buffer; end
   }
 }
 
+const stampOfStat = (s: { size: number; mtimeMs: number; ino: number }): string => `${s.size}:${s.mtimeMs}:${s.ino}`;
+
 /** Changes whenever the file does; empty when there is none. */
 export function fileStamp(path: string): string {
   try {
-    const s = statSync(path);
-    return `${s.size}:${s.mtimeMs}`;
+    return stampOfStat(statSync(path));
   } catch {
     return '';
+  }
+}
+
+/**
+ * Small files read where the server's thread answers, on a drive where each read is several round
+ * trips: their stamps are taken without blocking it, and one is read again only when its stamp moved.
+ */
+export class StampedFiles {
+  private readonly stamps = new Map<string, string>();
+  private readonly values = new Map<string, { stamp: string; value: unknown }>();
+
+  /** Take these files' stamps; true when one of them moved. */
+  async look(paths: string[]): Promise<boolean> {
+    const moved = await Promise.all(paths.map(async (path) => {
+      const stamp = await stat(path).then(stampOfStat, () => '');
+      const before = this.stamps.get(path);
+      this.stamps.set(path, stamp);
+      return before !== stamp;
+    }));
+    return moved.includes(true);
+  }
+
+  /** The stamp as last taken, or taken now for a file not looked at yet. */
+  stamp(path: string): string {
+    return this.stamps.get(path) ?? fileStamp(path);
+  }
+
+  /** What `read` made of these files, asked again only once one of them or `key` moved. A read that throws is not kept. */
+  read<T>(paths: [string, ...string[]], read: () => T, key = ''): T {
+    const stamp = [...paths.map((path) => this.stamp(path)), key].join('|');
+    const held = this.values.get(paths[0]);
+    if (held?.stamp === stamp) return held.value as T;
+    const value = read();
+    this.values.set(paths[0], { stamp, value });
+    return value;
+  }
+
+  forget(path: string): void {
+    this.stamps.delete(path);
+    this.values.delete(path);
   }
 }
 
