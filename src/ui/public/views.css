@@ -157,6 +157,8 @@
 .plot-axis text { font: 500 12px var(--cond); fill: var(--mute); text-anchor: middle; }
 .dot-hit { cursor: pointer; outline: none; }
 .dot-hit .halo { fill: transparent; stroke: none; }
+/* A mark stands on its own ground, so the median behind it does not run through it. */
+.dot-hit circle.halo { fill: var(--ground); }
 .dot-hit:hover .halo { fill: var(--sunk); }
 .dot-hit:hover rect.halo { fill: transparent; stroke: var(--ink); stroke-width: 1.5; }
 .dot-hit:focus-visible .halo { stroke: var(--run); stroke-width: 2.5; }
