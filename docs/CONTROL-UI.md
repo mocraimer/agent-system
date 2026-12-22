@@ -104,8 +104,15 @@ matching new place.
 The page decides nothing about what a mark means: it draws what the server says
 (`src/console/live.ts`). It polls `GET /api/live` every 2 seconds while visible
 and every 15 when hidden, and a poll never replaces what you are looking at. When
-the server cannot be reached the page says so, stops calling anything current,
-disables decisions and recovers by itself.
+the server cannot be reached, or has not answered a poll within ten seconds, the
+page says so, stops calling anything current, disables decisions and recovers by
+itself. An action is never cut off.
+
+What became of an action is said in a notice wherever you have gone since, with
+the item, run or stage it was about. A success goes by itself; a failure stays,
+with the reason, until you dismiss it. A button that has just appeared acts only
+after a moment, and the second click of a double click never acts, so that a
+click aimed at what stood there before does nothing.
 
 ### Map
 
@@ -126,8 +133,13 @@ buffer the line is dashed: that part is yours.
 - The line's head has the project's name (which opens the project), its last
   passes, what the loop and the store read are doing, fault notices and runs no
   stage claims.
+- A short tick of the line's colour above and below a capsule ties it to the
+  station it stands on.
 - Press a station to see its queue and blocked items, and to **Pause** or
-  **Resume** the stage.
+  **Resume** the stage. Pausing is asked once more, here and wherever else it is
+  offered.
+- Why a store or a loop cannot be read, and why a line is stalled, is on the
+  line's words: hover them or reach them with Tab.
 
 At the side is each subscription window with its limit, and below the lines the
 last three hours of runs. **What the marks mean** draws every mark. On a narrow
@@ -139,11 +151,21 @@ screen each line runs top to bottom.
 
 A flag opens its pile beside the map: the items by age, then the question, where
 the item is on its line, the evidence, and the current proposal, assessment or
-review. The buttons stay in one place. J and K or the arrows move through the
-pile and Esc closes; no single letter acts. After an action the next item opens
-with the focus on its title, and a held Enter acts once. **Full record** opens
-everything recorded about the item. An item that stops waiting while it is open
-stays, says so, and offers no action.
+review. The buttons stay in one place; on a short screen they follow the
+evidence, so it is passed before they are reached. J and K move through the pile,
+the arrows do so in its list and scroll elsewhere, and Esc closes; no single
+letter acts. The buttons arm 0.7 s after the evidence is drawn, and while an
+action runs its button says so. After an action the next item opens with the
+focus on its title, and a held Enter acts once. **Full record** opens everything
+recorded about the item. An item that stops waiting while it is open stays, says
+so, and offers no action.
+
+An answer typed and not sent is kept, per item, for as long as the page is open:
+across Esc, other items and other views. Once it can no longer be sent it can
+still be read and copied, here and on the item's record.
+
+A link in a ticket or a review whose words do not name where it goes has the host
+beside it. Comments are left out, except inside code, where they are words.
 
 Every action reads the item again, sends that read's decision token through the
 authenticated command boundary, and shows a refusal beside the evidence, on its
@@ -180,7 +202,10 @@ same command as `agentsys feedback`.
 A capsule, a run in the band or a bar in Time opens the run: elapsed time against
 past runs of the same stage and model, activity, the last steps, the settings
 that ran and its files. **Stop** (asked once more) or **Re-dispatch** it, or
-**Freeze as case**. A runtime that reports nothing until it ends is said to.
+**Freeze as case**. A runtime that reports nothing until it ends is said to. A
+run that can no longer be read, because the console does not answer, the run
+records are damaged or its own read failed, is shown as last read, with no time
+counted and nothing offered.
 
 ### Project
 
@@ -217,6 +242,7 @@ the verdict: filled is one you gave, hollow is derived from GitHub (narrower
 where a slice is too low to be hollow), a dashed outline is a run whose end is
 not confirmed. The counts are never added together and there are no rates.
 Settings with fewer than five runs are too few to compare and share a short list.
+**Pause improve** and **Resume improve** stand in each project's header.
 A proposed change opens its decision. Below, how far each type of work may go and the counts behind it.
 
 ### Item record
@@ -244,13 +270,19 @@ The coordinator's controls, grouped by what you want to do:
 - **Records**: find any item, loop runs, coordinator runs and their evidence
   files, scorecard feedback.
 
-Each opens with a summary; raw answers are behind **Show raw**.
+Each opens with a summary; raw answers are behind **Show raw**. A section says
+how old it is and is read again as things move (limits only when you ask, since
+reading them asks the providers). A read that fails is said above what was read
+before. An item's record does the same.
 
 ### While something is being read, or cannot be
 
 What is still being read is drawn as being read, never as empty. What cannot be
 read is said where it would have stood:
 
+- **Whether anything waits**: a line is "all quiet", and the header says nothing
+  waits, only when the store has just been read. Otherwise each says "not known
+  since" the time of the last good read.
 - **Run records**: the project says so, its runs are drawn as last read, with no
   time counted, and nothing is called running.
 - **A damaged record file**: a warning mark with a count beside the project's
