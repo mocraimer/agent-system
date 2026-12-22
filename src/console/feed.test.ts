@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,7 +11,9 @@ import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { getPolicy, savePolicy } from '../core/admission.js';
 import { saveScorecard } from '../eval/scorecard.js';
-import { noteCurrent } from '../loop/current.js';
+import { writeJson } from '../core/store.js';
+import { slugDir } from '../loop/context.js';
+import { currentPath } from '../loop/current.js';
 import { acquireLoopLock, loopDir } from '../loop/pass.js';
 import { armedPathFor, armedStatus, ArmingError, disarm, legacyArmedPath } from '../loop/runner.js';
 import type { ArmedLoop } from '../loop/runner.js';
@@ -103,17 +105,28 @@ describe('the live picture is kept in memory', () => {
 
   it('sees a loop only while the process that holds it runs, in this boot', async () => {
     const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
-    const state = (): string => (feed.live() as LivePicture).projects[0]!.loop.state;
-    await until(state, (s) => s === 'not-armed', 5000);
-    const release = acquireLoopLock(REPO);
-    await until(state, (s) => s === 'between', 5000);
     const loop = (): LoopPicture => (feed.live() as LivePicture).projects[0]!.loop;
-    noteCurrent(REPO, { state: 'pass', startedAt: '2026-09-18T12:00:00.000Z', stage: 'review' });
-    await until(loop, (l) => l.state === 'in-pass' && l.stagesNow.join() === 'review' && l.passStartedAt === '2026-09-18T12:00:00.000Z', 5000);
-    noteCurrent(REPO, { state: 'waiting', nextPassAt: '2026-09-18T12:15:00.000Z' });
-    await until(loop, (l) => l.state === 'between' && l.nextPassAt === '2026-09-18T12:15:00.000Z', 5000);
-    release();
+    const state = (): string => loop().state;
     await until(state, (s) => s === 'not-armed', 5000);
+    // Another process, holding the lock and noting what it does, as a loop does.
+    const holder = spawn('sleep', ['60']);
+    const note = (record: object): void => writeJson(currentPath(REPO), { version: 1, pid: holder.pid, ...record });
+    writeJson(join(box.root, 'locks', `loop-${slugDir(REPO)}.pid`), { ...thisMachine(), pid: holder.pid, startedAt: new Date().toISOString() });
+    await until(state, (s) => s === 'between', 5000);
+    note({ state: 'pass', startedAt: '2026-09-18T12:00:00.000Z', stage: 'review' });
+    await until(loop, (l) => l.state === 'in-pass' && l.stagesNow.join() === 'review' && l.passStartedAt === '2026-09-18T12:00:00.000Z', 5000);
+    note({ state: 'waiting', nextPassAt: '2026-09-18T12:15:00.000Z' });
+    await until(loop, (l) => l.state === 'between' && l.nextPassAt === '2026-09-18T12:15:00.000Z', 5000);
+    holder.kill();
+    await until(state, (s) => s === 'not-armed', 5000);
+  });
+
+  it('does not take its own hold on a loop, as while it merges, for a loop that is up', async () => {
+    const release = acquireLoopLock(REPO);
+    const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
+    const project = await until(() => (feed.live() as LivePicture).projects[0]!, (p) => p.records === 'ready' && p.loop.state !== 'unknown', 5000);
+    release();
+    assert.equal(project.loop.state, 'not-armed');
   });
 
   it('answers "unchanged" for the revision a page already has, and reads no store while no page asks', async () => {

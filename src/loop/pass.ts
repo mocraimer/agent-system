@@ -123,11 +123,14 @@ export function acquireLoopLock(slug: string): () => void {
   };
 }
 
-/** The live process holding a repository's loop on this machine, for a reader: nothing is taken. */
+/**
+ * The live process holding a repository's loop on this machine, for a reader: nothing is taken.
+ * A reader's own hold, as the console's while it merges, is not a loop that is up.
+ */
 export function loopHolder(slug: string): number | undefined {
   const held = readLock(lockPath(slug));
   const here = thisMachine();
-  return held && held.host === here.host && !otherBoot(held, here) && alive(held.pid) ? held.pid : undefined;
+  return held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid) ? held.pid : undefined;
 }
 
 /**
