@@ -14,6 +14,7 @@ import { fixtureStoreConfig } from '../loop/testkit.js';
 import { Feed } from './feed.js';
 import type { FeedOptions } from './feed.js';
 import type { LivePicture } from './live.js';
+import type { Freshness } from './reader.js';
 import { findProjects, WorkerProject } from './projects.js';
 import { consoleRecords } from './records.js';
 import type { Project, ProjectConsole } from './projects.js';
@@ -50,8 +51,8 @@ async function until<T>(read: () => T | Promise<T>, ok: (value: T) => boolean, m
 }
 
 /** A project that only notes how fresh each answer was asked to be. */
-function noting(asked: string[]): Project {
-  const freshness = { revision: 1, refreshing: false, saved: false, readAt: '2026-09-18T12:00:00.000Z' };
+function noting(asked: string[], over: Partial<Freshness> = {}): Project {
+  const freshness = { revision: 1, refreshing: false, saved: false, readAt: '2026-09-18T12:00:00.000Z', ...over };
   return {
     id: 'larkspur', name: 'larkspur', repo: REPO, repoPath: dir,
     console: {
@@ -99,6 +100,12 @@ describe('the live picture is kept in memory', () => {
     const reads = asked.filter((a) => a === 'behind').length;
     await sleep(300);
     assert.equal(asked.filter((a) => a === 'behind').length, reads, 'the page stopped polling');
+  });
+
+  it('says the records are being read while a project\'s board does not have them', async () => {
+    const feed = open({ projects: [noting([], { readingRecords: true })], watchMs: 20, armed: async () => [] });
+    await until(() => (feed.live() as LivePicture).projects[0]!.store.state, (s) => s === 'fresh', 5000);
+    assert.equal((feed.live() as LivePicture).projects[0]!.records, 'reading');
   });
 
   it('moves its revision within five seconds of a new run record', async () => {

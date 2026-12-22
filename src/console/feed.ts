@@ -297,7 +297,8 @@ export class Feed {
     const { project, facts } = held;
     const base = {
       id: project.id, name: project.name, repo: project.repo, store: this.storeOf(held),
-      records: this.recordsReady ? 'ready' as const : 'reading' as const,
+      // A board built before its project had the records says so itself.
+      records: this.recordsReady && !held.freshness?.readingRecords ? 'ready' as const : 'reading' as const,
       ...(facts?.board ? { board: facts.board } : {}),
       ...(facts?.policy ? { policy: facts.policy } : {}),
       now,
