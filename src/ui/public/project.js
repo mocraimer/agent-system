@@ -261,7 +261,7 @@ function pauseButton(st, now, key) {
     type: 'button', class: `pj-pause${st.paused ? ' on' : ''}`, 'data-key': key, 'data-do': 'ask-pause', 'data-stage': st.stage,
     'aria-label': st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`, 'aria-expanded': confirm ? 'true' : 'false',
     'data-tip': st.paused ? `Paused by ${st.paused.by}, ${age(now - Date.parse(st.paused.at))} ago` : `Pause ${st.stage}: nothing new starts there`,
-  }, st.paused ? 'paused ▸' : '❚❚');
+  }, st.paused ? [h('span', { class: 'is' }, 'paused'), h('span', { class: 'do' }, 'resume ▸')] : 'pause');
 }
 
 function confirmPause(st) {

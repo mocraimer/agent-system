@@ -27,9 +27,16 @@
 .pj-name { font: 700 18px var(--cond); }
 .pj-stop.beyond .pj-name { font-weight: 500; color: var(--mute); }
 .pj-stop .station { position: relative; z-index: 1; margin: 0; }
-.pj-pause { min-width: 28px; height: 22px; padding: 0 8px; border-radius: 11px; font: 700 12px var(--cond); color: var(--edge); }
+.pj-pause { min-width: 28px; height: 22px; padding: 0 8px; border-radius: 11px; font: 700 12px var(--cond); color: var(--mute); }
 .pj-pause:hover { background: var(--sunk); color: var(--ink); }
-.pj-pause.on { background: var(--ink); color: var(--ground); font-size: 13px; }
+.pj-pause.on, .pj-pause.on:hover { background: var(--ink); color: var(--ground); font-size: 13px; }
+/* The control shows when its station is looked at; a paused station says so all the time. */
+.pj-stop .pj-pause:not(.on) { opacity: 0; }
+.pj-stop:hover .pj-pause, .pj-stop:focus-within .pj-pause { opacity: 1; }
+@media (hover: none) { .pj-stop .pj-pause:not(.on) { opacity: 1; } }
+.pj-pause .do { display: none; }
+.pj-pause.on:hover .is, .pj-pause.on:focus-visible .is { display: none; }
+.pj-pause.on:hover .do, .pj-pause.on:focus-visible .do { display: inline; }
 .pj-confirm { position: absolute; z-index: 20; top: 92px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; width: 240px; padding: 12px; border: 1px solid var(--faint); border-radius: 10px; background: var(--raise); box-shadow: var(--shadow); font-size: 14px; }
 .pj-stop:first-child .pj-confirm { left: 0; transform: none; }
 .pj-stop:last-child .pj-confirm { left: auto; right: 0; transform: none; }
@@ -120,6 +127,8 @@
 .imp-stage { min-width: 0; }
 .imp-stage h3 { padding-bottom: 4px; border-bottom: 4px solid var(--line); font: 700 17px var(--cond); }
 .imp-stage ul { margin: 0; padding: 0; list-style: none; }
+.imp-older { margin-top: 6px; padding: 2px 12px; border-radius: 11px; background: var(--sunk); font: 700 13px var(--cond); color: var(--mute); }
+.imp-older:hover { color: var(--ink); }
 .variant { padding: 8px 0 7px; border-bottom: 1px solid var(--rule); }
 .variant-name { display: flex; align-items: baseline; gap: 8px; font: 500 15px var(--cond); }
 .variant-name b { font-weight: 700; overflow-wrap: anywhere; }
@@ -186,9 +195,6 @@
 .block { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--faint); border-radius: 12px; background: var(--raise); }
 .block > h2 { font: 700 19px var(--cond); }
 .block > * { min-width: 0; }
-.tiles { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 0; padding: 0; list-style: none; font-family: var(--cond); }
-.tiles li { display: flex; align-items: baseline; gap: 7px; font-size: 16px; }
-.tiles b { font: 700 34px/1 var(--cond); }
 .fold-head { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border: 1.5px solid var(--edge); border-radius: 8px; font: 600 16px var(--cond); }
 .fold-head::after { content: "+"; margin-left: 10px; font-size: 19px; }
 .fold.open > .fold-head::after { content: "−"; }
@@ -306,6 +312,8 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-pass.p-waiting { fill: var(--edge); opacity: .55; }
 .t-pass.p-idle { fill: var(--edge); }
 .t-pass.p-bad, .t-pass.p-stalled { fill: var(--bad); }
+.t-stall-under { font: 700 12px var(--cond); fill: var(--bad-text); text-anchor: end; }
+.t-read { fill: var(--mute); }
 .t-stall-word { font: 700 12px var(--cond); fill: light-dark(#fff, #1a0d0e); text-anchor: middle; }
 .t-next { fill: none; stroke: var(--run); stroke-width: 2.4; }
 .t-windows { margin-top: 4px; border-top: 2px solid var(--edge); }
@@ -326,7 +334,9 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .key-pass { width: 16px; height: 8px; background: var(--ok); }
 .key-pass.p-idle { height: 2px; background: var(--edge); }
 .key-pass.p-waiting { background: var(--edge); opacity: .55; }
-.key-pass.p-stalled { height: 12px; background: var(--bad); }
+.key-pass.p-stalled { height: 13px; background: var(--bad); }
+.key-pass.p-bad { width: 3px; height: 13px; background: var(--bad); }
+.key-trouble { width: 8px; height: 13px; background: var(--you); }
 .key-gap { width: 16px; height: 13px; background: repeating-linear-gradient(135deg, var(--faint) 0 3px, transparent 3px 7px); }
 .t-body.stacked .t-axis-row, .t-body.stacked .t-group, .t-body.stacked .t-window { grid-template-columns: minmax(0, 1fr); }
 .t-body.stacked .t-label > button { min-height: 30px; }

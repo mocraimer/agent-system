@@ -12,7 +12,7 @@ import { drawGauges } from './gauges.js';
 const SECTIONS = [['start', 'Start work'], ['permissions', 'Permissions'], ['limits', 'Limits and safety'], ['records', 'Records']];
 /** What each section reads. Each read stands alone, so one that fails does not blank the rest. */
 const READS = {
-  start: { status: '/api/status', jobs: '/api/jobs', operations: '/api/operations' },
+  start: { jobs: '/api/jobs', operations: '/api/operations' },
   permissions: { authority: '/api/authority' },
   limits: { readiness: '/api/runtimes/readiness', usage: '/api/runtimes/usage', ledger: '/api/ledger', versions: '/api/versions', evidence: '/api/evidence' },
   records: { overview: '/api/overview' },
@@ -79,7 +79,6 @@ const kindOf = (word) => (['completed', 'ready', 'active', 'settled', 'passed'].
 const state = (word) => mark(kindOf(word), OUTCOMES[word] || word);
 const nothing = (words) => h('p', { class: 'dim', 'data-key': 'nothing' }, words);
 const when = (iso) => (iso ? `${age(ctx.now() - Date.parse(iso))} ago` : 'time not recorded');
-const tile = (key, value, label, tip) => h('li', { 'data-key': key, 'data-tip': tip }, h('b', null, value), h('span', null, label));
 
 const block = (key, title, ...children) => h('section', { class: 'block', 'data-key': key, 'aria-label': title }, h('h2', null, title), ...children);
 
@@ -228,12 +227,6 @@ async function recover() {
 
 function startWork() {
   return [
-    block('now', 'Now', when_(['status', 'jobs'], (status, jobs) => {
-      const active = status.runs.filter((entry) => entry.active).length;
-      const open = jobs.jobs.filter((job) => job.state === 'open').length;
-      const owed = jobs.jobs.reduce((n, job) => n + job.outstandingObligations.length, 0);
-      return h('ul', { class: 'tiles', 'data-key': 'tiles' }, tile('active', active, active === 1 ? 'run active' : 'runs active'), tile('jobs', open, open === 1 ? 'job open' : 'jobs open'), tile('owed', owed, owed === 1 ? 'obligation owed' : 'obligations owed'));
-    })),
     block('start', 'Start something',
       fold('dispatch', 'Dispatch an approved task', dispatch),
       fold('intake', 'Record a CI failure', intake),

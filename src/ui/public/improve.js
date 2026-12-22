@@ -11,6 +11,9 @@ import { END_WORDS, itemNumber, PROVIDERS } from './marks.js';
 
 const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TOO_FEW = 5;
+/** A stage with more variants than this folds its older ones; those in use and the newest stay. */
+const MANY = 8;
+const KEPT = 5;
 const VERDICTS = [['accepted', 'accepted'], ['rework-needed', 'rework'], ['rejected', 'rejected']];
 
 let ctx;
@@ -19,7 +22,7 @@ let open;
 export function start(context) { ctx = context; }
 
 export function show() {
-  open ||= { focus: new Map() };
+  open ||= { focus: new Map(), older: new Set() };
   void read();
 }
 
@@ -42,7 +45,13 @@ async function read() {
   ctx.render();
 }
 
-export function click() {}
+export function click(element) {
+  if (element.dataset.do !== 'older') return;
+  const { value } = element.dataset;
+  if (open.older.has(value)) open.older.delete(value);
+  else open.older.add(value);
+  ctx.render();
+}
 
 /** Arrows walk one variant's dots, so a plot is a single stop for the Tab key. */
 export function key(event) {
@@ -149,6 +158,21 @@ function variantRow(project, stage, variant, width, scale) {
     counts(variant));
 }
 
+const newest = (v) => v.marks.at(-1)?.at || '';
+
+/** The variants of one stage, those in use first; of many, the old ones wait behind one press. */
+function variantsOf(project, st, width, scale) {
+  const sorted = [...st.variants].sort((a, b) => Number(b.inUse) - Number(a.inUse) || newest(b).localeCompare(newest(a)));
+  const id = `${project.id}/${st.stage}`;
+  const all = open.older.has(id);
+  const kept = sorted.length > MANY ? Math.max(KEPT, sorted.filter((v) => v.inUse).length) : sorted.length;
+  return [
+    h('ul', { 'data-key': 'variants' }, (all ? sorted : sorted.slice(0, kept)).map((v) => variantRow(project, st.stage, v, width, scale))),
+    sorted.length > kept ? h('button', { type: 'button', class: 'imp-older', 'data-key': `older-${id}`, 'data-do': 'older', 'data-value': id, 'aria-expanded': all ? 'true' : 'false' },
+      all ? 'fold the older ones' : `+${sorted.length - kept} older`) : null,
+  ];
+}
+
 function proposal(picture, project, item) {
   const live = picture.projects.find((p) => p.id === project.id);
   const stage = live?.stations.find((st) => st.pile?.refs.includes(item.ref))?.stage;
@@ -205,7 +229,7 @@ function block(picture, data, index, width) {
       stages.map((st) => h('div', { class: 'imp-stage', 'data-key': st.stage },
         h('h3', { 'data-key': 'name' }, st.stage),
         data.proposals.filter((p) => p.stage === st.stage).map((p) => proposal(picture, data, p)),
-        h('ul', { 'data-key': 'variants' }, [...st.variants].sort((a, b) => Number(b.inUse) - Number(a.inUse) || b.marks.length - a.marks.length).map((v) => variantRow(data, st.stage, v, column, scale))),
+        variantsOf(data, st, column, scale),
         axisLine(column, scale))))
       : h('p', { class: 'dim', 'data-key': 'none' }, 'No run to compare yet.'),
     trust(data));

@@ -13,12 +13,14 @@ const DAY = 24 * HOUR;
 const RANGES = [[3, '3 h'], [12, '12 h'], [72, '3 days'], [336, '2 weeks']];
 const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TROUBLE = new Set(['unconfirmed', 'stopped', 'lost', 'uncertain']);
-const BAD_PASS = new Set(['blocked', 'stalled', 'breach']);
+const BAD_PASS = new Set(['blocked', 'breach']);
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** A row of bars and a window's step line, grown into what the screen has to give. */
 let ROW = 20;
 let BAR = 16;
 let TALL = 34;
+/** What the header, filters, axis and key take of the screen's height. */
+const AROUND = 215;
 /** A bar narrower than this says nothing by itself. */
 const THIN = 3;
 
@@ -245,36 +247,80 @@ function gaps(passes, runs, scale) {
   return out.filter(([from, to]) => to > from);
 }
 
-const passClass = (result) => (result === 'idle-empty' ? 'idle' : BAD_PASS.has(result) ? (result === 'stalled' ? 'stalled' : 'bad') : result === 'waiting' ? 'waiting' : 'progress');
+const passClass = (result) => (result === 'idle-empty' ? 'idle' : BAD_PASS.has(result) ? 'bad' : result === 'waiting' ? 'waiting' : 'progress');
+const BEST = ['idle', 'waiting', 'progress'];
 
-/** Where passes are closer than a few pixels, the worst of each few pixels speaks for them. */
-const WORST = ['idle', 'waiting', 'progress', 'bad', 'stalled'];
-
-function thinned(passes, scale) {
-  const each = (scale.now / Math.max(1, passes.length));
-  if (each >= 4) return passes.map((pass) => ({ ...pass, at: Date.parse(pass.startedAt), kind: passClass(pass.result), count: 1 }));
-  const slice = ((scale.to - scale.from) / scale.now) * 5;
-  const cells = new Map();
-  for (const pass of passes) {
+/** Passes in one stall: stalled ones, with at most two others between two of them. */
+function stallsOf(passes, scale) {
+  const limit = gapOf(passes);
+  const out = [];
+  let last;
+  passes.forEach((pass, i) => {
+    if (pass.result !== 'stalled') return;
     const at = Date.parse(pass.startedAt);
-    const key = Math.floor(at / slice);
-    const kind = passClass(pass.result);
-    const cell = cells.get(key);
-    if (!cell) cells.set(key, { ...pass, at, kind, count: 1 });
-    else {
-      cell.count++;
-      cell.started += pass.started;
-      if (WORST.indexOf(kind) > WORST.indexOf(cell.kind)) Object.assign(cell, { kind, because: pass.because });
-    }
-  }
-  return [...cells.values()];
+    const next = passes[i + 1] ? Date.parse(passes[i + 1].startedAt) : scale.to;
+    const to = Math.min(next, at + limit);
+    const stall = out.at(-1);
+    if (stall && i - last <= 3 && at - stall.to < limit) Object.assign(stall, { to, count: stall.count + 1, because: pass.because });
+    else out.push({ at, to, count: 1, because: pass.because, id: pass.id });
+    last = i;
+  });
+  return out.filter((stall) => stall.to > scale.from && stall.at < scale.to);
 }
 
-/** Neighbouring passes of one kind are drawn as one band. */
-function passStrip(passes, y, scale, now) {
-  const limit = gapOf(passes);
+/**
+ * The other passes. Where they are closer than a few pixels, each few pixels say
+ * the best of what happened in them: progress if any pass produced, else waiting,
+ * else idle. A blocked or breached pass is a tick of its own over that.
+ */
+function thinned(passes, scale) {
+  const each = passes.map((pass) => ({
+    at: Date.parse(pass.startedAt), kind: passClass(pass.result), count: 1, started: pass.started, because: pass.because, id: pass.id, stalled: pass.result === 'stalled',
+  }));
+  const rest = each.filter((p) => !p.stalled && p.kind !== 'bad');
+  const ticks = each.filter((p) => !p.stalled && p.kind === 'bad');
+  if (scale.now / Math.max(1, passes.length) >= 4) return { cells: rest, ticks, slice: 0 };
+  const slice = ((scale.to - scale.from) / scale.now) * 8;
+  const cells = new Map();
+  for (const pass of rest) {
+    const key = Math.floor(pass.at / slice);
+    const cell = cells.get(key);
+    if (!cell) { cells.set(key, { ...pass }); continue; }
+    cell.count++;
+    cell.started += pass.started;
+    if (BEST.indexOf(pass.kind) > BEST.indexOf(cell.kind)) Object.assign(cell, { kind: pass.kind, because: pass.because });
+  }
+  return { cells: [...cells.values()], ticks, slice };
+}
+
+const passWords = { idle: 'idle', progress: 'with progress', waiting: 'waiting', bad: 'blocked or breach' };
+const passTip = (b, what, now) => `${b.count} pass${b.count === 1 ? '' : 'es'} ${what}, ${stamp(b.at, now)}${b.count > 1 && b.to ? `, over ${span(b.to - b.at)}` : ''}${b.started ? `, ${b.started} run${b.started === 1 ? '' : 's'} started` : ''}${b.because && b.because !== what ? `: ${b.because}` : ''}`;
+
+/** A stall's length in words, inside its band where it fits, else under it where no longer one took the room. */
+function stallWords(stalls, scale) {
+  const taken = [];
+  const out = new Map();
+  for (const stall of [...stalls].sort((a, b) => b.count - a.count)) {
+    const x = Math.max(0, scale.x(stall.at));
+    const end = Math.min(scale.now, scale.x(stall.to));
+    const full = `stalled ${stall.count} pass${stall.count === 1 ? '' : 'es'}, ${span(stall.to - stall.at)}`;
+    const width = full.length * 6.4 + 10;
+    if (end - x >= width) out.set(stall, { inside: true, text: full, x: (x + end) / 2 });
+    else {
+      const left = clamp(end - width, 0, Math.max(0, scale.now - width));
+      if (taken.some(([a, b]) => left < b && left + width > a)) continue;
+      taken.push([left, left + width + 8]);
+      out.set(stall, { inside: false, text: full, x: clamp(end, width, scale.now) });
+    }
+  }
+  return out;
+}
+
+/** The loop's passes as a thin strip: a stall is one band, neighbouring passes of one kind are one too. */
+function passStrip(passes, stalls, words, y, scale, now) {
+  const { cells, ticks, slice } = thinned(passes, scale);
+  const limit = Math.max(gapOf(passes), slice * 2);
   const bands = [];
-  const cells = thinned(passes, scale);
   cells.forEach((cell, i) => {
     const { at, kind, count } = cell;
     const next = cells[i + 1] ? cells[i + 1].at : Math.min(scale.to, at + limit / 3);
@@ -283,22 +329,36 @@ function passStrip(passes, y, scale, now) {
     if (last && last.kind === kind && at - last.to < limit) Object.assign(last, { to, count: last.count + count, started: last.started + cell.started, because: cell.because });
     else bands.push({ kind, at, to, count, started: cell.started, because: cell.because, id: cell.id });
   });
-  const words = { idle: 'idle', progress: 'with progress', waiting: 'waiting', stalled: 'stalled', bad: 'blocked or breach' };
-  return bands.filter((b) => b.to > scale.from && b.at < scale.to && (!open.trouble || b.kind === 'stalled' || b.kind === 'bad')).map((b) => {
+  const box = (b) => {
     const x = Math.max(0, scale.x(b.at));
-    const width = Math.max(b.kind === 'bad' ? 2.5 : 1, Math.min(scale.now, scale.x(b.to)) - x - 0.7);
-    const thin = b.kind === 'idle';
-    const tip = `${b.count} pass${b.count === 1 ? '' : 'es'} ${words[b.kind]}, ${stamp(b.at, now)}${b.count > 1 ? `, over ${span(b.to - b.at)}` : ''}${b.started ? `, ${b.started} run${b.started === 1 ? '' : 's'} started` : ''}${b.because && b.because !== words[b.kind] ? `: ${b.because}` : ''}`;
-    const label = b.kind === 'stalled' && width > 110 ? `stalled ${b.count} passes, ${span(b.to - b.at)}` : b.kind === 'stalled' && width > 44 ? `stalled ${b.count}` : '';
-    return s('g', { 'data-key': b.id, 'data-tip': tip },
-      s('rect', { class: `t-pass p-${b.kind}`, x, y: y + (thin ? 6 : 0), width, height: thin ? 2 : b.kind === 'stalled' ? 14 : 8 }),
-      label ? s('text', { class: 't-stall-word', x: x + width / 2, y: y + 11 }, label) : null);
-  });
+    return { x, width: Math.max(1.5, Math.min(scale.now, scale.x(b.to)) - x - 0.5) };
+  };
+  const seen = open.trouble ? [] : bands.filter((b) => b.to > scale.from && b.at < scale.to);
+  return [
+    seen.map((b) => {
+      const { x, width } = box(b);
+      const [dy, height] = b.kind === 'idle' ? [6, 2] : [3, 8];
+      return s('g', { 'data-key': b.id, 'data-tip': passTip(b, passWords[b.kind], now) }, s('rect', { class: `t-pass p-${b.kind}`, x, y: y + dy, width, height }));
+    }),
+    ticks.filter((b) => b.at >= scale.from && b.at <= scale.to).map((b) => {
+      const x = scale.x(b.at);
+      return s('g', { 'data-key': b.id, 'data-tip': passTip(b, passWords.bad, now) },
+        s('rect', { class: 't-hit', x: x - 3, y, width: 9, height: 14 }), s('rect', { class: 't-pass p-bad', x, y, width: 3, height: 14 }));
+    }),
+    stalls.map((b) => {
+      const { x, width } = box(b);
+      const label = words.get(b);
+      return s('g', { 'data-key': `stall-${b.id}`, 'data-tip': passTip(b, 'stalled', now) },
+        s('rect', { class: 't-pass p-stalled', x, y, width: Math.max(3, width), height: 14 }),
+        label ? s('text', { class: label.inside ? 't-stall-word' : 't-stall-under', x: label.x, y: y + (label.inside ? 11 : 26) }, label.text) : null);
+    }),
+  ];
 }
 
 /* ---------------------------------------------------------------- one project */
 
-function group(project, index, history, scale, now, stacked) {
+/** What one project has to draw, settled before its sizes, so the sizes can share the screen. */
+function prepare(project, index, history, scale, now) {
   const record = history.projects.find((p) => p.id === project.id) || { runs: [], passes: [] };
   const opened = open.opened.has(project.id);
   const all = record.runs.map((run) => {
@@ -320,14 +380,23 @@ function group(project, index, history, scale, now, stacked) {
       if (here.length) lanes.push({ stage, runs: dense ? here : pack(here, 3, 1) });
     }
   } else lanes.push({ runs: dense ? runs : pack(runs, 5, 1) });
+  for (const lane of lanes) lane.rows = dense ? (opened ? 1.4 : 3) : Math.max(1, ...lane.runs.map((r) => r.row + 1));
+  const stalls = stallsOf(record.passes, scale);
+  const words = stallWords(stalls, scale);
+  // A line under the strip for the words of a stall too short to hold them.
+  const under = [...words.values()].some((w) => !w.inside) ? 14 : 0;
+  return { project, index, record, opened, all, runs, dense, lanes, stalls, words, under, rows: lanes.reduce((n, lane) => n + lane.rows, 0) };
+}
 
+function group(prepared, scale, now, stacked) {
+  const { project, index, record, opened, all, runs, dense, lanes, stalls, words, under } = prepared;
   let y = 4;
   const marks = [];
   const names = [];
   const current = open.focus.get(project.id);
   const newest = runs.at(-1)?.id;
   for (const lane of lanes) {
-    const height = dense ? (opened ? ROW + 8 : ROW * 3) : Math.max(1, ...lane.runs.map((r) => r.row + 1)) * ROW;
+    const height = Math.round(lane.rows * ROW);
     // On a narrow screen there is no column for the lane names, so they sit over their lanes.
     if (lane.stage && stacked) {
       marks.push(s('text', { class: 't-lane', 'data-key': `name-${lane.stage}`, x: 2, y: y + 11 }, lane.stage));
@@ -338,7 +407,7 @@ function group(project, index, history, scale, now, stacked) {
     y += height;
   }
   const passY = y + 2;
-  const height = passY + 18;
+  const height = passY + 18 + under;
   const next = project.loop.nextPassAt ? Date.parse(project.loop.nextPassAt) : undefined;
   const nextX = next && scale.ahead ? clamp(scale.x(next), scale.now + 6, scale.width - 5) : undefined;
 
@@ -351,32 +420,37 @@ function group(project, index, history, scale, now, stacked) {
       grid(scale, height),
       gaps(record.passes, all, scale).map(([from, to]) => s('rect', { class: 't-gap', x: scale.x(from), y: 0, width: Math.max(1, scale.x(to) - scale.x(from)), height, fill: 'url(#t-none)', 'data-tip': `No record from ${stamp(from, now)} to ${stamp(to, now)}` })),
       marks,
-      passStrip(record.passes, passY, scale, now),
+      passStrip(record.passes, stalls, words, passY, scale, now),
       nextX ? s('path', { class: 't-next', d: `M${nextX} ${passY}l5 6l-5 6`, 'data-tip': `Next pass ${next > now ? `in ${span(Math.max(MINUTE, next - now))}` : 'due'}` }) : null));
 }
 
 /* ---------------------------------------------------------------- windows */
 
-function windowRow(window_, scale, now) {
+function windowRow(window_, live, scale, now) {
   const height = TALL;
-  const y = (percent) => height - 2 - (clamp(percent, 0, 100) / 100) * (height - 5);
+  const y = (percent) => height - 3 - (clamp(percent, 0, 100) / 100) * (height - 7);
   const points = window_.points.map(([at, used]) => [Date.parse(at), used]).sort((a, b) => a[0] - b[0]);
+  // The gauges may hold a reading newer than this history: it was measured too.
+  const newer = live && Date.parse(live.readAt);
+  if (newer && newer > (points.at(-1)?.[0] ?? 0)) points.push([newer, live.usedPercent]);
   const before = points.filter(([at]) => at < scale.from).at(-1);
   const seen = [...(before ? [[scale.from, before[1]]] : []), ...points.filter(([at]) => at >= scale.from && at <= scale.to)];
   const path = seen.map(([at, used], i) => `${i ? `H${scale.x(at)}V` : `M${scale.x(at)} `}${y(used)}`).join('');
   const last = seen.at(-1);
-  const end = last ? Math.min(scale.now, scale.x(scale.to)) : 0;
+  // Nothing is drawn past the last reading: what the window did since is not known.
+  const end = last ? Math.min(scale.now, scale.x(last[0])) : 0;
   const over = last && last[1] > window_.limitPercent;
   const resets = window_.resetsAt ? Date.parse(window_.resetsAt) : undefined;
   const resetX = resets && resets > scale.from ? scale.x(resets) : undefined;
-  const inRoom = resetX !== undefined && resetX <= scale.width - 2;
+  // A reset just after now would read as the line jumping; its time is written instead.
+  const inRoom = resetX !== undefined && resetX <= scale.width - 2 && !(resets > now && resetX < scale.now + 14);
   const name = `${PROVIDERS[window_.provider]} ${windowName(window_.kind)}`;
-  const words = `${name}: ${last ? `${Math.round(last[1])}% used` : 'no reading in this stretch'}, limit ${Math.round(window_.limitPercent)}%${resets ? `, resets ${stamp(resets, now)}` : ''}`;
+  const words = `${name}: ${last ? `${Math.round(last[1])}% used, read ${stamp(last[0], now)}` : 'no reading in this stretch'}, limit ${Math.round(window_.limitPercent)}%${resets ? `, resets ${stamp(resets, now)}` : ''}`;
   return h('section', { class: 't-window', 'data-key': `${window_.provider}-${window_.subscription}-${window_.kind}`, 'aria-label': words },
     h('p', { class: 't-label', 'data-key': 'label' }, glyph(window_.provider, 12), h('span', null, windowName(window_.kind)), h('b', { class: over ? 'over' : '' }, last ? `${Math.round(last[1])}%` : '–')),
     s('svg', { class: 't-chart', 'data-key': 'chart', width: scale.width, height, role: 'img', 'aria-label': words, 'data-tip': words },
       grid(scale, height),
-      path ? [s('path', { class: 't-area', d: `${path}H${end}V${height}H${scale.x(seen[0][0])}Z` }), s('path', { class: 't-step', d: `${path}H${end}` })] : null,
+      path ? [s('path', { class: 't-area', d: `${path}V${height}H${scale.x(seen[0][0])}Z` }), s('path', { class: 't-step', d: path }), s('circle', { class: 't-read', cx: end, cy: y(last[1]), r: 3 })] : null,
       s('line', { class: `t-limit${over ? ' over' : ''}`, x1: 0, x2: scale.width, y1: y(window_.limitPercent), y2: y(window_.limitPercent) }),
       inRoom ? s('line', { class: 't-reset', x1: resetX, x2: resetX, y1: 2, y2: height }) : null,
       resets && scale.ahead && resets > now ? s('text', { class: 't-reset-word', x: scale.width - 2, y: height - 5 }, `↻ ${resets - now > 20 * HOUR ? DAYS[new Date(resets).getDay()] : clock(resets)}`) : null));
@@ -401,10 +475,12 @@ function filters(picture, history, stacked) {
   return stacked ? h('details', { class: 't-fold', 'data-key': 'fold' }, h('summary', null, count ? `Filter (${count} on)` : 'Filter'), sets) : sets;
 }
 
-const legend = () => h('p', { class: 't-legend', 'data-key': 'legend' },
+/** Every colour and shape the view uses, and no other. Columns of many runs sum the endings up. */
+const legend = (dense) => h('p', { class: 't-legend', 'data-key': 'legend' },
   ['confirmed', 'unconfirmed', 'stopped', 'lost', 'uncertain', 'running'].map((end) => h('span', { 'data-key': end }, h('i', { class: `past ${end}`, 'aria-hidden': 'true' }), END_WORDS[end])),
-  h('span', null, h('i', { class: 'key-pass' }), 'pass with progress'), h('span', null, h('i', { class: 'key-pass p-idle' }), 'idle'), h('span', null, h('i', { class: 'key-pass p-waiting' }), 'waiting'),
-  h('span', null, h('i', { class: 'key-pass p-stalled' }), 'stalled or blocked'), h('span', null, h('i', { class: 'key-gap' }), 'no record'));
+  dense ? h('span', { 'data-key': 'trouble' }, h('i', { class: 'key-trouble' }), 'in columns: any trouble') : null,
+  h('span', { 'data-key': 'p' }, h('i', { class: 'key-pass' }), 'pass with progress'), h('span', { 'data-key': 'i' }, h('i', { class: 'key-pass p-idle' }), 'idle'), h('span', { 'data-key': 'w' }, h('i', { class: 'key-pass p-waiting' }), 'waiting'),
+  h('span', { 'data-key': 'b' }, h('i', { class: 'key-pass p-bad' }), 'blocked or breach'), h('span', { 'data-key': 's' }, h('i', { class: 'key-pass p-stalled' }), 'stall'), h('span', { 'data-key': 'g' }, h('i', { class: 'key-gap' }), 'no record'));
 
 export function draw(width) {
   const picture = ctx.picture();
@@ -424,18 +500,23 @@ export function draw(width) {
   const label = stacked ? 0 : 168;
   const scale = scaleOf(Math.max(240, width - label - 24), now);
   const projects = picture.projects.map((p, i) => [p, i]).filter(([p]) => !open.projects.size || open.projects.has(p.id));
-  const room = window.innerHeight;
-  ROW = clamp(Math.round(room / 34), 20, 32);
-  BAR = ROW - 4;
-  TALL = clamp(Math.round(room / 17), 34, 68);
+  const prepared = projects.map(([p, i]) => prepare(p, i, history, scale, now));
   const windows = [...history.windows].sort((a, b) => `${a.provider}${a.subscription}${a.kind}`.localeCompare(`${b.provider}${b.subscription}${b.kind}`));
+  // The lanes and the windows share the height the screen has; a small screen keeps them readable and scrolls.
+  const fixed = prepared.reduce((n, p) => n + 26 + p.under + (stacked ? 30 : 0), 0);
+  const free = window.innerHeight - AROUND - fixed;
+  const rows = prepared.reduce((n, p) => n + p.rows, 0);
+  ROW = clamp(Math.floor(free / (rows + 2.6 * windows.length || 1)), 20, 44);
+  BAR = Math.min(ROW - 4, 32);
+  TALL = clamp(Math.floor((free - ROW * rows) / Math.max(1, windows.length)), 34, 190);
+  const live = (w) => picture.windows.find((g) => g.subscription === w.subscription && g.kind === w.kind);
   return [
     h('div', { class: 't-top', 'data-key': 'top' }, ranges, filters(picture, history, stacked)),
     open.error ? h('p', { class: 'view-note bad', 'data-key': 'error', role: 'status' }, `The history could not be read again: ${open.error}. What is shown ends ${age(ctx.now() - Date.parse(history.to))} ago.`) : null,
     h('div', { class: `t-body${stacked ? ' stacked' : ''}`, 'data-key': 'body', style: { '--t-label': `${label}px` } },
       h('div', { class: 't-axis-row', 'data-key': 'axis' }, stacked ? null : h('span'), axis(scale)),
-      projects.map(([p, i]) => group(p, i, history, scale, now, stacked)),
-      windows.length ? h('div', { class: 't-windows', 'data-key': 'windows' }, windows.map((w) => windowRow(w, scale, now))) : null),
-    legend(),
+      prepared.map((p) => group(p, scale, now, stacked)),
+      windows.length ? h('div', { class: 't-windows', 'data-key': 'windows' }, windows.map((w) => windowRow(w, live(w), scale, now))) : null),
+    legend(prepared.some((p) => p.dense)),
   ];
 }
