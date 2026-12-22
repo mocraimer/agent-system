@@ -15,7 +15,7 @@ bounded dispatch through the same command layer as the CLI, and no authority or 
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/mcp/server.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/mcp/server.test.js`
 Proves: the protocol handshake, each tool's output, and that dispatch cannot name an operator or
 create authority.
 

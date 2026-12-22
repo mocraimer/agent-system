@@ -16,13 +16,13 @@ request; an unmerged build can be recorded as a candidate without touching the a
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/core/version.test.js dist/core/build.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/core/version.test.js dist/core/build.test.js`
 Proves: candidates never activate, agents cannot activate or roll back, the operator needs a
 confirmed merge, rollback keeps the prior version, a run keeps the version it started with, and the
 build stamp is read honestly.
 
 ### deploy
-Run: `npm run --silent build && node --test dist/loop/deploy.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/loop/deploy.test.js`
 Proves: `scripts/deploy.sh --restart` on a scratch checkout with its own origin restarts every armed
 loop (the one an older build armed and one per repository), leaves one with a model run in flight and
 exits 3, says so when none is armed, and rolls back by restoring the `dist` it backed up.

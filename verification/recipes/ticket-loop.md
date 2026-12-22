@@ -19,7 +19,7 @@ a deployed release, all under the target's store configuration.
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/loop/*.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/loop/*.test.js`
 Proves: every stage against a fake store and fake git, the shipped example store configuration
 with the built-in queue rules, markers, ranking, operator labels and outside pull requests, the
 pull request status comment (one editable comment that says why a pull request is blocked or stopped,

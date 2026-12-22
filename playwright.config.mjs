@@ -1,3 +1,4 @@
+import './scripts/test-guard/register.mjs';
 import { defineConfig } from '@playwright/test';
 
 export default defineConfig({

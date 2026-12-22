@@ -18,7 +18,7 @@ allowance before they run.
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/core/admission.test.js dist/core/ledger.test.js dist/core/usage.test.js dist/cli/usage.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/core/admission.test.js dist/core/ledger.test.js dist/core/usage.test.js dist/cli/usage.test.js`
 Proves: thresholds, declared windows, the weekly ramp, unusable or stale readings blocking work,
 a missing declared window refusing with the unread usage lines quoted, inert in Markdown, and with
 advice to repair the parser rather than undeclare the window,
