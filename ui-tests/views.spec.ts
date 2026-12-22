@@ -125,20 +125,28 @@ test('time hatches a gap between recorded passes only, and says why a project ha
   }, passesWithAGap);
 });
 
-test('improve caps a column of runs that would overlap, and lists the settings run too few times', async ({ page }) => {
+test('improve draws a column too tall for marks as a bar of one slice per run, and lists the settings run too few times', async ({ page }) => {
   await consoleOn(page, async () => {
     await go(page, 'improve');
     const stage = page.locator('#improve-view .imp-stage').first();
-    await expect(stage.locator('.more-marks')).toHaveText('+9', { timeout: 20_000 });
+    const bars = stage.locator('.variant:not(.few)');
+    await expect(bars.locator('[data-dot]')).toHaveCount(12, { timeout: 20_000 });
+    // All twelve are there, equally high, and together as high as the plot: nothing is left out or counted aside.
+    const slices = await bars.locator('[data-dot] .halo').evaluateAll((rects) => rects.map((r) => Number(r.getAttribute('height'))));
+    expect(new Set(slices).size).toBe(1);
+    expect(slices[0]! * 12).toBeCloseTo(56);
+    await expect(page.locator('#improve-view')).not.toContainText('+');
+    const median = await bars.locator('svg.plot').evaluate((svg) => [...svg.children].findIndex((c) => c.matches('.median')) < [...svg.children].findIndex((c) => c.querySelector('.seg') || c.matches('.seg')));
+    expect(median).toBe(true);
     await expect(stage.locator('.imp-few')).toContainText('model-rare');
     await expect(stage.locator('.imp-few')).not.toContainText('model-quick');
     await expect(stage.locator('.counts li')).toHaveCount(1);
     await expect(stage.getByText('no verdict from you yet')).toHaveCount(1);
     await expect(page.locator('#improve-view')).not.toContainText('you said 0');
-    const boxes = await page.locator('#improve-view [data-dot] .vd').evaluateAll((marks) => marks.map((m) => m.getBoundingClientRect().toJSON() as DOMRect));
-    for (const [i, a] of boxes.entries()) {
-      for (const b of boxes.slice(i + 1)) expect(Math.abs(a.x + a.width / 2 - b.x - b.width / 2) >= 8 || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) >= 8).toBe(true);
-    }
+    await bars.locator('[data-dot][tabindex="0"]').focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#panel')).toContainText('model-quick');
   }, quickRuns);
 });
 

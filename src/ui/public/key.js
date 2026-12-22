@@ -21,11 +21,11 @@ export function drawKey() {
       [h('span', { class: 'chip-flag sample' }, 'Fault'), 'A fault the loop reported, to read'],
     ]],
     ['Runs', [
-      [cap(run('working', { usual: { ms: 15 * 60_000 } })), 'Running: fill is time used of the usual'],
+      [cap(run('working', { usual: { ms: 20 * 60_000 } })), 'Running: fill is time used of the usual'],
+      [cap(run('working', { usual: { ms: 5 * 60_000 } })), 'Over its usual time'],
       [cap(run('working')), 'Running, no usual time yet'],
       [cap(run('quiet')), 'Nothing heard for ten minutes'],
       [cap(run('lost')), 'Lost: its dispatcher is gone'],
-      [cap(run('uncertain')), 'Ended, nobody knows how'],
       [h('span', { class: 'key-glyphs' }, ['claude', 'openai'].map((provider) => cap(run('working', { provider })))), 'Claude, OpenAI'],
       [h('span', { class: 'fold-runs uncertain' }, '6 end unknown'), 'Old runs nobody knows the end of, or lost ones; press to list'],
     ]],

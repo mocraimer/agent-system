@@ -112,12 +112,14 @@ export function headRows(project, index, now, { strip, width, compact, link = tr
 
 /**
  * Everything under one station, placed from the track downward. Returns the
- * nodes and how deep they go, so the lane can give the track the room it needs.
+ * nodes, the room each takes, and where the folded marks would start.
  */
 function underStation(project, index, st, i, geo, ty, now, ctx) {
   const { X, col, W } = geo;
   const x = X(i);
   const out = [];
+  const boxes = [];
+  const taken = (left, width, top, height) => boxes.push({ left, right: left + width, top, bottom: top + height });
   let y = ty + 19;
   const key = (name) => `${name}-${project.id}-${st.stage}`;
 
@@ -136,16 +138,17 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
       style: { left: x - width / 2, top: cy - 15, width },
       'aria-label': runName(run, now), 'data-tip': [run.ref && itemNumber(run.ref), run.doing || run.title || runName(run, now)].filter(Boolean).join(' · '),
     }, capsuleFace(run, now)));
-    if (word) out.push(h('span', { class: `tag ${times.over && !state ? 'run-over' : run.state}`, 'data-key': `word-${run.id}`, style: { left: x, top: cy + 19 } }, word));
+    taken(x - width / 2, width, cy - 15, 30);
+    if (word) {
+      out.push(h('span', { class: `tag ${times.over && !state ? 'run-over' : run.state}`, 'data-key': `word-${run.id}`, style: { left: x, top: cy + 19 } }, word));
+      taken(x - (word.length * 6.5) / 2, word.length * 6.5, cy + 19, 17);
+    }
     y = cy + 19 + (word ? 19 : 0);
     cy += word ? WORD_ROW : RUN_ROW;
   });
-  for (const mark of folded) {
-    out.push(foldedMark(project, st.stage, mark, { 'data-on-line': 'true', style: { left: x, top: y, 'max-width': col - 2 } }));
-    y += col < 92 ? 34 : 23;
-  }
   if (st.paused) {
     out.push(h('span', { class: 'paused-tag', 'data-key': key('paused'), style: { left: x, top: y }, 'data-tip': `Paused by ${st.paused.by}` }, 'paused'));
+    taken(x - 25, 50, y, 19);
     y += 21;
   }
   if (st.queued.length) {
@@ -157,6 +160,7 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
       'data-tip': `Queued at ${st.stage}: ${st.queued.slice(0, 8).join(', ')}${st.queued.length > 8 ? '…' : ''}`,
     },
     h('span', { class: 'queue-row' }, st.queued.slice(0, room).map(() => h('i')), st.queued.length > room ? h('b', null, `+${st.queued.length - room}`) : null)));
+    taken(x - (room * 14 + 22) / 2, room * 14 + 22, y, 19);
     y += 21;
   }
   if (st.held && st.pile) {
@@ -165,6 +169,7 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
       style: { left: x, top: y + 2 }, 'aria-label': `${st.held.count} held by you at ${st.stage} on ${project.name}`,
       'data-tip': st.held.title || 'Holds you placed',
     }, 'Held', st.held.count > 1 ? h('b', { class: 'flag-count' }, st.held.count) : null));
+    taken(x - 34, 68, y + 2, 26);
     y += 28;
   }
   if (st.blocked.length) {
@@ -177,26 +182,52 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
       'data-tip': `${first.ref} blocked: ${first.reason}`,
     }, h('i')));
     const room = Math.min(col * 2, W - (x - 14) - 8);
-    out.push(h('span', { class: 'blocked-why', 'data-key': key('why'), style: { left: x - 14, top: y, 'max-width': room }, 'data-tip': `${first.ref} blocked: ${first.reason}` },
-      `${st.blocked.length > 1 ? `${st.blocked.length} blocked` : itemNumber(first.ref)}: ${first.reason}`));
+    const why = `${st.blocked.length > 1 ? `${st.blocked.length} blocked` : itemNumber(first.ref)}: ${first.reason}`;
+    out.push(h('span', { class: 'blocked-why', 'data-key': key('why'), style: { left: x - 14, top: y, 'max-width': room }, 'data-tip': `${first.ref} blocked: ${first.reason}` }, why));
+    taken(x - 14, Math.min(room, why.length * 6.5), y, 18);
     y += 19;
   }
   if (!project.stations.some((other) => other.pile || other.held) && ctx.quiet) y = Math.max(y, ty + 24);
-  return { nodes: out, depth: y - ty };
+  return { nodes: out, boxes, folded, y };
+}
+
+/**
+ * What hangs under one line. A folded mark is one line of words, often wider
+ * than a narrow column, so it drops until it is clear of everything placed.
+ */
+function below(project, index, geo, ty, now, ctx) {
+  const { X, LW, W } = geo;
+  const stops = project.stations.map((st, i) => underStation(project, index, st, i, geo, ty, now, ctx));
+  const boxes = stops.flatMap((stop) => stop.boxes);
+  stops.forEach((stop, i) => {
+    for (const mark of stop.folded) {
+      const width = mark.words.length * 6 + 16;
+      const centre = clamp(X(i), LW + width / 2, W - width / 2 - 2);
+      const hit = (b) => b.left < centre + width / 2 && b.right > centre - width / 2 && b.top < stop.y + 21 && b.bottom > stop.y;
+      while (boxes.some(hit)) stop.y += 3;
+      boxes.push({ left: centre - width / 2, right: centre + width / 2, top: stop.y, bottom: stop.y + 21 });
+      stop.nodes.push(foldedMark(project, project.stations[i].stage, mark, { 'data-on-line': 'true', style: { left: centre, top: stop.y } }));
+      stop.y += 23;
+    }
+  });
+  return { stops, depth: Math.max(0, ...stops.map((stop) => stop.y - ty)) };
 }
 
 /* ---------------------------------------------------------------- flags */
 
-function flagPlan({ pile }, words, room, above) {
-  const width = Math.min(room, words.verb.length > 9 ? 184 : above > 250 ? 168 : 132);
-  const count = pile.count > 1 ? 32 : 0;
+function flagPlan({ pile }, words, room, above, wait = '') {
+  // One line holds the verb, the count and the wait; the letters are narrow, a digit about 8px.
+  const count = pile.count > 1 ? 16 + 9 * String(pile.count).length : 0;
+  const oneLine = words.verb.length * 8 + count + (wait ? 10 + 8 * wait.length : 0) + 16;
+  const width = Math.min(room, Math.max(oneLine, words.verb.length > 9 ? 184 : above > 250 ? 168 : 132));
   // A tall lane has room for larger flags and titles.
   const large = above >= 230 && width >= Math.max(124, words.verb.length * 10.2 + count + 18);
-  const fits = (letter, extra) => width >= words.verb.length * letter + count + extra;
-  const shape = large || (above >= 140 && fits(8.6, 18)) ? 'big' : fits(7.6, 40) ? 'slim' : 'tiny';
-  const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : 38;
+  const fits = width >= words.verb.length * 8.6 + count + 18;
+  const shape = large || (above >= 140 && fits) ? 'big' : width >= oneLine ? 'slim' : 'tiny';
+  const stacked = shape === 'tiny' && Boolean(count && wait) && width < 64;
+  const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : stacked ? 54 : 38;
   const lines = pile.count === 1 && pile.title && width >= 76 ? clamp(Math.floor((above - head - 34) / 16), 0, 3) : 0;
-  return { width, shape, large, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
+  return { width, shape, large, stacked, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
 }
 
 /** How far up its stem a flag sits: the log of the wait, the oldest of all at the top. */
@@ -230,10 +261,12 @@ function flags(project, index, geo, top, ty, now, ctx) {
     const above = under?.at === i ? under.above : ty - top;
     const words = heldOnly ? { verb: 'Held' } : askWords(pile.ask);
     const oldest = !heldOnly && pile.oldestAt !== undefined && pile.oldestAt === ctx.oldestAt;
-    let plan = flagPlan({ pile }, words, roomTo(next, x), above);
+    const wait = pile.oldestAt ? now - Date.parse(pile.oldestAt) : undefined;
+    const waited = wait === undefined ? undefined : age(wait);
+    let plan = flagPlan({ pile }, words, roomTo(next, x), above, waited);
     // The oldest wait is never the small flag: where its neighbour crowds it, it reaches across and the neighbour sits lower.
     if (oldest && next < stations.length && plan.width < 110) {
-      const wide = flagPlan({ pile }, words, roomTo(after(next), x), above);
+      const wide = flagPlan({ pile }, words, roomTo(after(next), x), above, waited);
       const left = above - wide.height - 16;
       if (left >= 92) {
         plan = wide;
@@ -242,9 +275,7 @@ function flags(project, index, geo, top, ty, now, ctx) {
     }
     const min = plan.height + 20;
     const max = Math.max(min, above - (pile.count > 1 ? 14 : 7));
-    const wait = pile.oldestAt ? now - Date.parse(pile.oldestAt) : undefined;
     const off = min + rise(wait, ctx.longest) * (max - min);
-    const waited = wait === undefined ? undefined : age(wait);
     const selected = ctx.selected?.project === project.id && ctx.selected.stage === st.stage && (ctx.selected.at === 'held') === heldOnly;
     svg.push(s('line', { class: `stem${heldOnly ? ' held' : ''}`, x1: x, x2: x, y1: ty - 9, y2: ty - off + 2 }));
     html.push(h('button', {
@@ -254,7 +285,7 @@ function flags(project, index, geo, top, ty, now, ctx) {
       style: { left: x - 1.5, top: ty - off, width: plan.width },
       'aria-label': `${words.verb}: ${pile.count === 1 ? `${pile.refs[0]}${pile.title ? ` ${pile.title}` : ''}` : `${pile.count} items`} at ${st.stage} on ${project.name}${waited ? `, waiting ${waited}` : ''}${oldest ? ', the oldest wait' : ''}`,
       'data-tip': pile.count === 1 ? `${pile.refs[0]}${pile.title ? ` ${pile.title}` : ''}` : `${pile.count} items wait here${waited ? `, the oldest ${waited}` : ''}`,
-    }, flagFace({ ...words, count: pile.count, wait: waited, oldest, title: pile.title, shape: plan.shape, titleLines: plan.lines, width: plan.width })));
+    }, flagFace({ ...words, count: pile.count, wait: waited, oldest, title: pile.title, shape: plan.shape, titleLines: plan.lines, width: plan.width, stacked: plan.stacked })));
   });
   return { svg, html };
 }
@@ -262,7 +293,16 @@ function flags(project, index, geo, top, ty, now, ctx) {
 /* ---------------------------------------------------------------- one lane */
 
 /** How far a line's marks hang below its track. */
-const depthOf = (project, index, geo, now, ctx) => Math.max(0, ...project.stations.map((st, i) => underStation(project, index, st, i, geo, 0, now, ctx).depth)) + 10;
+const depthOf = (project, index, geo, now, ctx) => below(project, index, geo, 0, now, ctx).depth + 10;
+
+/** How high a line's head stands: its name, passes and words, then what no stage claims, which wraps. */
+function headHeight(project, { compact, wide }) {
+  const { shown, folded } = splitRuns(project.otherRuns);
+  // About two capsules to a row; a fault chip and a folded mark take one each.
+  const extras = (project.faults ? 30 : 0) + 30 * Math.ceil(shown.length / 2) + 24 * folded.length;
+  // The words of a stall take two rows in a narrow head.
+  return 30 + (wide ? 0 : compact ? 27 : 41) + (project.loop.stall ? (compact ? 20 : 41) : 0) + 44 + (extras ? extras + 4 : 0);
+}
 
 /** The lines share the height; one with much hanging under it takes what it needs from the others. */
 function share(needs, height) {
@@ -345,11 +385,7 @@ function lane(project, index, geo, top, height, now, ctx) {
 
   // The head: name, passes, and how the loop and the store are doing.
   const headWidth = LW - 24;
-  const others = splitRuns(project.otherRuns);
-  // What no stage claims wraps: about two capsules to a row, and a folded mark on its own.
-  const extra = (project.faults || project.otherRuns.length ? 30 : 0) + 26 * Math.max(0, Math.ceil(others.shown.length / 2) - 1) + (others.shown.length ? 26 * others.folded.length : 0);
-  const headHeight = 30 + (wide ? 0 : compact ? 27 : 41) + (project.loop.stall ? (compact ? 20 : 23) : 0) + 44 + extra;
-  const headTop = clamp(ty - 15, top + 4, Math.max(top + 4, top + height - headHeight - 4));
+  const headTop = clamp(ty - 15, top + 4, Math.max(top + 4, top + height - headHeight(project, { compact, wide }) - 4));
   html.push(h('div', {
     class: `line-head ${state}${compact ? ' compact' : ''}`, 'data-key': `head-${project.id}`, style: { left: 14, top: headTop, width: headWidth },
   }, headRows(project, index, now, { strip: !wide, width: headWidth - 8, compact })));
@@ -357,6 +393,7 @@ function lane(project, index, geo, top, height, now, ctx) {
   const lifted = flags(project, index, laneGeo, quiet ? top : roof, ty, now, ctx);
   svg.push(s('g', { class: state }, lifted.svg));
 
+  const hanging = below(project, index, laneGeo, ty, now, laneCtx).stops;
   stations.forEach((st, i) => {
     const x = X(i);
     const passing = project.loop.state === 'in-pass' && project.loop.stagesNow.includes(st.stage);
@@ -370,7 +407,7 @@ function lane(project, index, geo, top, height, now, ctx) {
       'aria-label': `${st.stage} on ${project.name}${st.paused ? ', paused' : ''}${passing ? ', the pass is here' : ''}`,
       'data-tip': st.paused ? `${st.stage} is paused: nothing new starts here` : `${st.stage}: ${st.does}${st.beyondStop ? ' (past the stop-line)' : ''}`,
     }, h('i')));
-    html.push(...underStation(project, index, st, i, laneGeo, ty, now, laneCtx).nodes);
+    html.push(...hanging[i].nodes);
   });
   html.push(...lifted.html);
 
@@ -405,7 +442,8 @@ export function drawMap({ width, height, projects, now, selected, offset = 0 }) 
   const { X, col } = geo;
   const oldest = oldestWaiting(projects);
   const ctx = { selected, oldestAt: oldest?.at, longest: oldest ? now - Date.parse(oldest.at) : HOUR };
-  const needs = projects.map((project, index) => Math.max(MIN_LANE, depthOf(project, index, geo, now, ctx) + 66));
+  // A line is at least as high as its head, so that nothing of it crosses into the next one.
+  const needs = projects.map((project, index) => Math.max(MIN_LANE, depthOf(project, index, geo, now, ctx) + 66, headHeight(project, { compact: false, wide: false }) + 10));
   const heights = share(needs, height - HEAD);
   const total = HEAD + heights.reduce((sum, h_) => sum + h_, 0);
   const svg = [];

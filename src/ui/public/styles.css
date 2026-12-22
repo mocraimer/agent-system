@@ -19,6 +19,9 @@
   --run: light-dark(#1c4fd6, #93b3ff);
   --run-fill: light-dark(#2559e0, #3566e8);
   --run-soft: light-dark(#e2e9ff, #1c2a4e);
+  /* A capsule's text reads on the soft ground and on the tint that fills it. */
+  --run-tint: light-dark(#a9bef9, #33519a);
+  --run-on: light-dark(#12348f, #dbe5ff);
   --you: #ff9d00;
   --you-ink: #231500;
   --you-back: light-dark(#ffd58a, #7a5210);
@@ -105,7 +108,8 @@ body.covered .rail, body.covered .band, body.covered .key-button { display: none
   .view { flex: none; overflow: visible; }
 }
 @media (max-width: 700px) {
-  .bar { gap: 4px; padding: 0 8px; }
+  /* The page scrolls here; the views and the count stay. */
+  .bar { gap: 4px; padding: 0 8px; position: sticky; top: 0; z-index: 28; background: var(--ground); }
   .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .views { gap: 0; }
   .views button { padding: 0 7px; height: 44px; border-radius: 22px; font-size: 15px; }

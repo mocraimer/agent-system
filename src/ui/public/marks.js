@@ -63,7 +63,7 @@ export const spinner = (label) => h('span', { class: 'spinner', role: 'img', 'ar
  * The inside of a flag. `shape`: `big` two lines, `slim` one, `tiny` two small
  * lines for a narrow column.
  */
-export function flagFace({ verb, short, count, wait, oldest, title, shape, titleLines, width }) {
+export function flagFace({ verb, short, count, wait, oldest, title, shape, titleLines, width, stacked }) {
   // The narrowest shape takes the short word when the whole verb has no room.
   const word = short && shape === 'tiny' && verb.length * (width < 58 ? 5.6 : 6.4) + 10 > width ? short : verb;
   const number = count > 1 ? h('b', { class: 'flag-count' }, count) : null;
@@ -71,7 +71,7 @@ export function flagFace({ verb, short, count, wait, oldest, title, shape, title
   return [
     h('span', { class: `flag-head ${shape}` },
       shape === 'tiny'
-        ? [h('span', { class: 'flag-verb' }, word), h('span', { class: 'flag-row' }, number, waited)]
+        ? [h('span', { class: 'flag-verb' }, word), h('span', { class: `flag-row${stacked ? ' stacked' : ''}` }, number, waited)]
         : shape === 'big'
           ? [h('span', { class: 'flag-row' }, h('span', { class: 'flag-verb' }, word), number), waited]
           : [h('span', { class: 'flag-verb' }, word), number, waited]),
@@ -123,19 +123,19 @@ export function runTimes(run, now) {
 /** The word under a capsule that is not simply working. */
 export const runWord = (run, times) => times.quiet || (run.state === 'lost' ? 'lost' : run.state === 'uncertain' ? 'end unknown' : undefined);
 
-/** The capsule's content, and the same again clipped to the share of the usual time that has passed. */
+/**
+ * The capsule's content. A tint fills it by the share of the usual time that has
+ * passed, and one that is over that time is solid. Past an hour it says the
+ * hours alone; the hint and the panel have the minutes.
+ */
 export function capsuleFace(run, now) {
   const times = runTimes(run, now);
-  const content = () => [
+  const filled = times.fraction !== undefined && (run.state === 'working' || run.state === 'no-steps');
+  const over = filled && times.over;
+  return h('span', { class: `cap-face${over ? ' over' : ''}`, style: filled && !over ? { '--done': `${Math.round(times.fraction * 100)}%` } : undefined },
     glyph(run.provider),
     run.ref ? h('span', { class: 'cap-ref' }, itemNumber(run.ref)) : null,
-    h('span', { class: 'cap-time' }, runFor(run, times.elapsed)),
-  ];
-  const filled = times.fraction !== undefined && (run.state === 'working' || run.state === 'no-steps');
-  return [
-    h('span', { class: 'cap-face' }, content()),
-    filled ? h('span', { class: 'cap-fill', 'aria-hidden': 'true', style: { 'clip-path': `inset(0 ${(1 - times.fraction) * 100}% 0 0)` } }, content()) : null,
-  ];
+    h('span', { class: 'cap-time' }, runFor(run, times.elapsed).split(' ')[0]));
 }
 
 export function runName(run, now) {

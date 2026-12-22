@@ -117,7 +117,7 @@
 .imp-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 10px 20px 0; font: 500 13px var(--cond); color: var(--mute); }
 .imp-legend > span { display: inline-flex; align-items: center; gap: 5px; }
 .ring-key { width: 12px; height: 12px; border: 1.3px dashed var(--ink); border-radius: 50%; }
-.median-key { width: 2px; height: 13px; background: var(--ink); }
+.median-key { align-self: flex-end; width: 3px; height: 8px; background: var(--ink); }
 .imp-project { padding: 12px 20px 8px; }
 .imp-project + .imp-project { border-top: 1px solid var(--rule); }
 .imp-project > header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; font-family: var(--cond); }
@@ -129,7 +129,6 @@
 .imp-stage ul { margin: 0; padding: 0; list-style: none; }
 .imp-older { margin-top: 6px; padding: 2px 12px; border-radius: 11px; background: var(--sunk); font: 700 13px var(--cond); color: var(--mute); }
 .imp-older:hover { color: var(--ink); }
-.more-marks { font: 700 11px var(--cond); fill: var(--mute); text-anchor: middle; paint-order: stroke; stroke: var(--ground); stroke-width: 3px; }
 .imp-unsaid { margin: 4px 0 0; font: 500 13px var(--cond); color: var(--mute); }
 .imp-few h4 { margin: 10px 0 0; font: 700 13px var(--cond); color: var(--you-text); }
 .variant.few { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; padding: 4px 0; }
@@ -143,14 +142,25 @@
 .plot { display: block; margin-top: 4px; overflow: visible; }
 .plot-base { stroke: var(--edge); }
 .plot-grid { stroke: var(--rule); }
-.median { stroke: var(--ink); stroke-width: 2; }
+.median { stroke: var(--edge); stroke-width: 1.5; }
+.median-foot { stroke: var(--ink); stroke-width: 3; }
+.bar-icon { overflow: visible; }
+/* A piece of a bar says the verdict in its colour; a derived one is the lighter, outlined form. */
+.seg { --tone: var(--edge); fill: var(--tone); stroke: var(--tone); stroke-width: 1; }
+.seg.accepted { --tone: var(--ok); }
+.seg.rework-needed { --tone: var(--you); stroke: var(--you-text); }
+.seg.rejected { --tone: var(--bad); }
+.seg.derived { fill: color-mix(in srgb, var(--tone) 28%, var(--raise)); }
+.seg.derived.thin { stroke: none; }
+.seg-cut { stroke: var(--ground); stroke-width: 1; }
 .plot-axis { display: block; overflow: visible; }
 .plot-axis text { font: 500 12px var(--cond); fill: var(--mute); text-anchor: middle; }
 .dot-hit { cursor: pointer; outline: none; }
 .dot-hit .halo { fill: transparent; stroke: none; }
 .dot-hit:hover .halo { fill: var(--sunk); }
+.dot-hit:hover rect.halo { fill: transparent; stroke: var(--ink); stroke-width: 1.5; }
 .dot-hit:focus-visible .halo { stroke: var(--run); stroke-width: 2.5; }
-.unconfirmed-ring { fill: none; stroke: var(--ink); stroke-width: 1.2; stroke-dasharray: 2.2 2; }
+.unconfirmed-ring { fill: none; stroke: var(--ink); stroke-width: 1.2; stroke-dasharray: 2.2 2; pointer-events: none; }
 .vd { stroke-width: 1.7; }
 .vd.accepted { fill: var(--ok); stroke: var(--ok); }
 .vd.rework-needed { fill: var(--you); stroke: var(--you-text); }
@@ -276,6 +286,7 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-body { padding: 0 12px; font-family: var(--cond); }
 .t-axis-row, .t-group, .t-window { display: grid; grid-template-columns: var(--t-label) auto; }
 .t-axis-row { position: sticky; top: 0; z-index: 3; background: var(--ground); }
+@media (max-width: 700px) { .t-axis-row { top: 52px; } }
 .t-axis, .t-chart { display: block; overflow: hidden; }
 .t-axis text { font: 600 12.5px var(--cond); fill: var(--mute); text-anchor: middle; }
 .t-axis .t-now-word { fill: var(--ink); font-weight: 700; }

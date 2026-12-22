@@ -458,7 +458,8 @@ function windowRow(window_, live, scale, now) {
       grid(scale, height),
       path ? [s('path', { class: 't-area', d: `${path}V${height}H${scale.x(seen[0][0])}Z` }), s('path', { class: 't-step', d: path }), s('circle', { class: 't-read', cx: end, cy: y(last[1]), r: 3 })] : null,
       s('line', { class: `t-limit${over ? ' over' : ''}`, x1: 0, x2: scale.width, y1: y(window_.limitPercent), y2: y(window_.limitPercent) }),
-      inRoom ? s('line', { class: 't-reset', x1: resetX, x2: resetX, y1: 2, y2: height }) : null,
+      // The line stops short of the words when it would run through them.
+      inRoom ? s('line', { class: 't-reset', x1: resetX, x2: resetX, y1: 2, y2: resetX > scale.width - 52 ? height - 18 : height }) : null,
       resets && scale.ahead && resets > now ? s('text', { class: 't-reset-word', x: scale.width - 2, y: height - 5 }, `↻ ${resets - now > 20 * HOUR ? DAYS[new Date(resets).getDay()] : clock(resets)}`) : null));
 }
 

@@ -90,7 +90,7 @@ export function afterDraw(root) {
 
 /* ---------------------------------------------------------------- drawing */
 
-const END_WORDS = { running: 'running', confirmed: 'done and confirmed', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'ended, nobody knows how' };
+const END_WORDS = { running: 'running', confirmed: 'done and confirmed', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'end unknown' };
 
 /** One line when what was asked is what ran; a difference is marked. */
 function settings(run, running, now) {
@@ -167,7 +167,7 @@ export function draw() {
   const over = !away && run.usual && elapsed - run.usual.ms >= 60_000 ? `${span(elapsed - run.usual.ms)} over usual` : undefined;
   const state = !running ? END_WORDS[run.end]
     : run.state === 'quiet' ? `quiet${run.lastHeardAt ? ` for ${span(ctx.now() - Date.parse(run.lastHeardAt))}` : ''}`
-      : run.state === 'lost' ? 'lost: its dispatcher is gone' : run.state === 'uncertain' ? 'ended, nobody knows how' : 'running';
+      : run.state === 'lost' ? 'lost: its dispatcher is gone' : run.state === 'uncertain' ? 'end unknown' : 'running';
 
   const sheet = h('div', { class: 'sheet', 'data-key': `sheet-${run.id}`, tabindex: -1 },
     h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, run.title || (run.ref ? `${run.stage || 'run'} on ${run.ref}` : run.id)),

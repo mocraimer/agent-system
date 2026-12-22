@@ -12,8 +12,8 @@ import { END_WORDS, itemNumber, PROVIDERS } from './marks.js';
 const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TOO_FEW = 5;
 /**
- * Marks of one plot stand in columns, so that none lies on another; a column takes
- * this many. A column is wide enough that the "+N" over two neighbours stays apart.
+ * Marks of one plot stand in columns, so that none lies on another. A column holds
+ * this many marks; a plot with a taller one draws all its columns as stacked bars.
  */
 const COLUMN = 20;
 const CELL = 14;
@@ -109,17 +109,49 @@ function axis(project, width) {
 
 const runWords = (mark) => [mark.ref, mark.ms ? span(mark.ms) : 'time not recorded', mark.verdict ? `${mark.verdict} (${mark.source})` : 'no verdict', mark.end === 'confirmed' ? undefined : END_WORDS[mark.end]].filter(Boolean).join(' · ');
 
-/** What somebody said first, what was derived next: what a capped column must not hide. */
-const rank = (mark) => (!mark.verdict ? 2 : mark.source === 'explicit' ? 0 : 1);
+/** From the bottom of a column: accepted, rework, rejected, no verdict; of each, what was said first and what is confirmed first. */
+const ORDER = ['accepted', 'rework-needed', 'rejected', undefined];
+const confirmed = (mark) => mark.end === 'confirmed' || mark.end === 'running';
+const kindOf = (mark) => [mark.verdict || 'none', mark.source === 'explicit' ? 'explicit' : 'derived', confirmed(mark) ? 'confirmed' : 'unconfirmed'];
+const rank = (mark) => ORDER.indexOf(mark.verdict || undefined) * 4 + (mark.source === 'explicit' ? 0 : 2) + (confirmed(mark) ? 0 : 1);
 
-/** One run as a mark that opens it. */
-const runMark = (project, mark, cx, cy, current) => s('g', {
+/** What one run is drawn with, as something that opens it. */
+const runHit = (project, mark, current, ...shapes) => s('g', {
   class: 'dot-hit', 'data-dot': mark.run, 'data-key': mark.run, 'data-act': 'run', 'data-project': project.id, 'data-run': mark.run,
   tabindex: mark.run === current ? 0 : -1, role: 'button', 'aria-label': runWords(mark), 'data-tip': runWords(mark),
-},
-s('circle', { class: 'halo', cx, cy, r: 7 }),
-mark.end === 'confirmed' || mark.end === 'running' ? null : s('circle', { class: 'unconfirmed-ring', cx, cy, r: 6.4 }),
-verdictMark(mark.verdict, mark.source, cx, cy));
+}, shapes);
+
+const runMark = (project, mark, cx, cy, current) => runHit(project, mark, current,
+  s('circle', { class: 'halo', cx, cy, r: 7 }),
+  confirmed(mark) ? null : s('circle', { class: 'unconfirmed-ring', cx, cy, r: 6.4 }),
+  verdictMark(mark.verdict, mark.source, cx, cy));
+
+/** One run of one kind in a bar is a slice; neighbours of a kind are painted as one piece. */
+function stack(marks, cx, base, slice) {
+  const pieces = [];
+  marks.forEach((mark, i) => {
+    const kind = kindOf(mark).join(' ');
+    if (pieces.at(-1)?.kind === kind) pieces.at(-1).n++;
+    else pieces.push({ kind, from: i, n: 1 });
+  });
+  return pieces.map(({ kind, from, n }) => {
+    const [verdict, source, end] = kind.split(' ');
+    const y = base - (from + n) * slice;
+    const height = n * slice;
+    return s('g', { 'data-key': `piece-${cx}-${kind}` },
+      s('rect', { class: `seg ${verdict} ${source}${height < 4 ? ' thin' : ''}`, x: cx - 6, y, width: 12, height }),
+      // Where a slice is tall enough to see, the runs can be counted.
+      slice < 4 ? null : Array.from({ length: n - 1 }, (_, i) => s('line', { class: 'seg-cut', x1: cx - 6, x2: cx + 6, y1: y + (i + 1) * slice, y2: y + (i + 1) * slice })),
+      end === 'unconfirmed' ? s('rect', { class: 'unconfirmed-ring', x: cx - 8.5, y, width: 17, height }) : null);
+  });
+}
+
+/** A bar of three pieces, for the key. */
+const barIcon = () => s('svg', { class: 'bar-icon', width: 18, height: 16, viewBox: '0 0 18 16', 'aria-hidden': 'true' },
+  s('rect', { class: 'seg accepted explicit', x: 3, y: 9, width: 12, height: 6.5 }),
+  s('rect', { class: 'seg accepted derived', x: 3, y: 5, width: 12, height: 4 }),
+  s('rect', { class: 'seg none derived', x: 3, y: 1, width: 12, height: 4 }),
+  s('rect', { class: 'unconfirmed-ring', x: 0.7, y: 1, width: 16.6, height: 4 }));
 
 const currentOf = (marks, id) => (marks.some((m) => m.run === open.focus.get(id)) ? open.focus.get(id) : marks.at(-1)?.run);
 
@@ -131,23 +163,24 @@ function plot(project, stage, variant, width, scale, id) {
     if (!columns.has(column)) columns.set(column, []);
     columns.get(column).push(mark);
   }
-  // A column shows what fits and counts the rest on top of it.
-  const placed = [...columns].sort((a, b) => a[0] - b[0]).map(([column, marks]) => {
-    const fits = marks.length > HIGH ? HIGH - 1 : marks.length;
-    const shown = [...marks].sort((a, b) => rank(a) - rank(b)).slice(0, fits);
-    return { cx: 9 + column * COLUMN, shown, more: marks.length - fits, ms: marks[0].ms };
-  });
-  const levels = Math.max(2, ...placed.map((c) => c.shown.length + (c.more ? 1 : 0)));
-  const height = levels * CELL + 4;
-  const current = currentOf(placed.flatMap((c) => c.shown), id);
-  return s('svg', { class: 'plot', width, height: height + 2, 'data-plot': id, 'data-key': 'plot', role: 'group', 'aria-label': `${nameOf(variant)} at ${stage}: run times, one mark per run. Arrow keys move between runs` },
+  const placed = [...columns].sort((a, b) => a[0] - b[0]).map(([column, marks]) => ({ cx: 9 + column * COLUMN, marks: [...marks].sort((a, b) => rank(a) - rank(b)) }));
+  const tallest = Math.max(...placed.map((c) => c.marks.length));
+  const bars = tallest > HIGH;
+  // All slices are equally high, so that the tallest bar just fits and the shape stays true.
+  const slice = bars ? (HIGH * CELL) / tallest : CELL;
+  const height = (bars ? HIGH : Math.max(2, tallest)) * CELL + 4;
+  const current = currentOf(placed.flatMap((c) => c.marks), id);
+  const middle = variant.medianMs ? x(variant.medianMs) : undefined;
+  return s('svg', { class: 'plot', width, height: height + 8, 'data-plot': id, 'data-key': 'plot', role: 'group', 'aria-label': `${nameOf(variant)} at ${stage}: run times, ${bars ? 'a slice' : 'a mark'} per run. Arrow keys move between runs` },
     s('line', { class: 'plot-base', x1: 0, x2: width, y1: height + 0.5, y2: height + 0.5 }),
     ticks.map((t) => s('line', { class: 'plot-grid', x1: x(t), x2: x(t), y1: 0, y2: height })),
-    variant.medianMs ? s('line', { class: 'median', x1: x(variant.medianMs), x2: x(variant.medianMs), y1: 0, y2: height, 'data-tip': `median ${span(variant.medianMs)}` }) : null,
-    placed.map(({ cx, shown, more, ms }) => [
-      shown.map((mark, level) => runMark(project, mark, cx, height - 8 - level * CELL, current)),
-      more ? s('text', { class: 'more-marks', 'data-key': `more-${cx}`, x: cx, y: height - 4 - shown.length * CELL, 'data-tip': `${more} more run${more === 1 ? '' : 's'} ${ms ? `at about ${span(ms)}` : 'whose time was not recorded'}` }, `+${more}`) : null,
-    ]));
+    // The median runs behind the runs and is marked under the foot.
+    middle === undefined ? null : [s('line', { class: 'median', x1: middle, x2: middle, y1: 0, y2: height }),
+      s('path', { class: 'median-foot', d: `M${middle} ${height + 1}v7`, 'data-tip': `median ${span(variant.medianMs)}` })],
+    placed.map(({ cx, marks }) => (bars ? [
+      stack(marks, cx, height - 1, slice),
+      marks.map((mark, i) => runHit(project, mark, current, s('rect', { class: 'halo', x: cx - 9, y: height - 1 - (i + 1) * slice, width: 18, height: slice }))),
+    ] : marks.map((mark, level) => runMark(project, mark, cx, height - 8 - level * CELL, current)))));
 }
 
 /** What there is of each verdict, as its mark and a number. The key above says what the marks mean. */
@@ -208,7 +241,7 @@ function stageOf(project, st, width, scale) {
     few.length ? h('section', { class: 'imp-few', 'data-key': 'few', 'aria-label': `${st.stage}: too few runs to compare` },
       h('h4', null, 'too few to compare'), h('ul', null, few.map((v) => fewRow(project, st.stage, v, width)))) : null,
     sorted.length > kept ? h('button', { type: 'button', class: 'imp-older', 'data-key': `older-${id}`, 'data-do': 'older', 'data-value': id, 'aria-expanded': all ? 'true' : 'false' },
-      all ? 'fold the older ones' : `+${sorted.length - kept} older`) : null,
+      all ? 'fold the older ones' : `show ${sorted.length - kept} older`) : null,
   ];
 }
 
@@ -287,7 +320,7 @@ export function draw(width) {
   return [
     h('p', { class: 'imp-legend', 'data-key': 'legend' },
       key_(icon('accepted', 'explicit'), 'accepted'), key_(icon('rework-needed', 'explicit'), 'rework'), key_(icon('rejected', 'explicit'), 'rejected'),
-      key_(null, 'filled: you said it'), key_(icon('accepted', 'derived'), 'hollow: derived'), key_(icon(), 'no verdict'), key_(h('b', null, '+N'), 'runs that do not fit'),
+      key_(null, 'filled: you said it'), key_(icon('accepted', 'derived'), 'hollow: derived'), key_(icon(), 'no verdict'), key_(barIcon(), 'a bar: a slice per run'),
       key_(h('i', { class: 'ring-key' }), 'end not confirmed'), key_(h('i', { class: 'median-key' }), 'median'),
       h('span', { class: 'dim' }, 'left to right: run time, log scale')),
     open.error ? h('p', { class: 'view-note bad', 'data-key': 'error', role: 'status' }, `This could not be read again: ${open.error}`) : null,

@@ -34,6 +34,8 @@ test('keys alone go from the map to a finished decision, and a held Enter acts o
     await page.keyboard.press('Enter');
     const title = page.locator('#panel h1');
     await expect(title).toBeFocused();
+    // Its number stands there until the record is read.
+    await expect(title).not.toHaveText(/^#\d+$/);
     const first = await title.textContent();
     await page.keyboard.press('j');
     await expect(title).not.toHaveText(first!);
@@ -76,7 +78,7 @@ test('what is going on keeps its capsule, and runs nobody knows the end of share
     await expect(rows.first()).toContainText('40d ago');
     await rows.first().click();
     await expect(page.locator('#panel .elapsed')).toContainText('40d ago');
-    await expect(page.locator('#panel .elapsed')).toContainText('ended, nobody knows how');
+    await expect(page.locator('#panel .elapsed')).toContainText('end unknown');
     await page.keyboard.press('Escape');
 
     await page.locator('#map .fold-runs[data-stage="other"]').click();
