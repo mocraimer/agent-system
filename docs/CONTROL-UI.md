@@ -63,6 +63,9 @@ what has been typed.
   closed items the records name in full only when their `updatedAt` moved since
   the last good snapshot. A query that meets a 502, 503, 504 or a dropped
   connection is asked once more; a write never is.
+- **An assessment** behind an `apply-auto` grant is still checked against GitHub
+  live, so that item's evidence arrives after the rest of the screen. Checks made
+  together share those reads.
 
 For a program, `/api/console/view`, `/steer` and `/inspect` carry `freshness`
 and take `refresh=wait` (answer from a read begun after the request) or
