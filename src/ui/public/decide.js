@@ -389,15 +389,16 @@ export function draw() {
   const words = open.at === 'held' ? { question: 'You put a hold on this.' } : askWords(ask);
   const stage = viewItem?.station || open.stage;
   const title = item?.title || pileOf(project)?.title || open.ref;
-  const look = ask === 'look' && item;
+  // Where the answer is a step outside this panel, say which.
+  const next = (ask === 'look' || ask === 'settle-run') && item ? item.waitsFor || item.because : undefined;
   const sheet = h('div', { class: 'sheet', 'data-key': `sheet-${open.ref}`, tabindex: -1 },
     open.said ? h('p', { class: 'said', 'data-key': 'said' }, open.said) : null,
     h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, title),
     h('p', { class: 'question', 'data-key': 'question' }, words.question),
     open.at === 'faults' || !stage ? null : h('div', { 'data-key': 'mini' }, miniLine(project, stage)),
     h('ul', { class: 'facts', 'data-key': 'facts', 'aria-label': 'Evidence' }, facts(data, viewItem, now)),
-    look ? h('div', { class: 'look', 'data-key': 'look' }, h('h2', null, 'What to look at'), h('p', { dir: 'auto' }, item.waitsFor || item.because)) : null,
-    item?.because && !look ? h('p', { class: 'because', 'data-key': 'because', dir: 'auto' }, item.because) : null,
+    next ? h('div', { class: 'look', 'data-key': 'look' }, h('h2', null, ask === 'look' ? 'What to look at' : 'What to do'), h('p', { dir: 'auto' }, next)) : null,
+    item?.because && item.because !== next ? h('p', { class: 'because', 'data-key': 'because', dir: 'auto' }, item.because) : null,
     open.error ? h('div', { class: 'refusal', role: 'alert', 'data-key': 'error' }, h('p', null, `Evidence unavailable: ${open.error}. No action was taken.`), h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again')) : null,
     data ? documents(data, item) : h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading the evidence' }, h('i'), h('i'), h('i')),
     data ? h('div', { class: 'more-about', 'data-key': `about-${open.ref}` },

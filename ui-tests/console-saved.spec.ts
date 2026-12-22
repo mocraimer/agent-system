@@ -23,6 +23,9 @@ class Pending {
   }
   async answer(snapshot: StoreSnapshot): Promise<void> {
     await expect.poll(() => this.waiting.length).toBeGreaterThan(0);
+    this.flush(snapshot);
+  }
+  flush(snapshot: StoreSnapshot): void {
     for (const resolve of this.waiting.splice(0)) resolve(snapshot);
   }
 }
@@ -83,8 +86,10 @@ test('the saved copy is painted and marked as one, decisions wait for the read, 
     await page.locator('#panel summary', { hasText: 'Freeze as case' }).click();
     const words = page.getByRole('textbox', { name: 'The expectation, in your words' });
     await words.fill('It should have asked first');
-    const second = reread(page);
-    await source.answer(retitled(saved, 301, 'Importer: retitled once more'));
+    let read = false;
+    const second = reread(page).then(() => { read = true; });
+    // The read asked for may start after one already under way, so each is answered until it has its own.
+    await expect.poll(() => { source.flush(retitled(saved, 301, 'Importer: retitled once more')); return read; }).toBe(true);
     await second;
     for (let i = 0; i < 2; i++) await page.waitForResponse((response) => response.url().includes('/api/live'));
     await expect(words).toHaveValue('It should have asked first');

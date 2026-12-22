@@ -121,13 +121,13 @@ function coveredProject() {
 function drawHome(covered) {
   const shown = current();
   if (!shown) return;
-  const { windows } = shown;
+  const { windows, windowsReading: reading } = shown;
   const projects = covered ? shown.projects.filter((p) => p.id === covered) : shown.projects;
   const at = now();
   const small = narrow.matches;
   document.body.classList.toggle('narrow', small);
-  patch(railEl, drawGauges(windows, at, { horizontal: small }));
-  railEl.hidden = !windows.length;
+  patch(railEl, drawGauges(windows, at, { horizontal: small, reading }));
+  railEl.hidden = !windows.length && !reading;
   bandEl.hidden = !projects.length;
   bandEl.classList.toggle('many', projects.length > 3);
   const width = mapEl.clientWidth;

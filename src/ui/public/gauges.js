@@ -2,7 +2,14 @@
 import { age, clockDay, h } from './draw.js';
 import { glyph, PROVIDERS, tube, windowName, windowWords } from './marks.js';
 
-export function drawGauges(windows, now, { horizontal } = {}) {
+/** Windows not read yet are neither empty nor zero: pale tubes that move while they are read. */
+const beingRead = () => h('section', { class: 'gauge-group reading', 'data-key': 'reading', role: 'status', 'aria-label': 'Reading the subscription windows' },
+  h('h2', null, 'Usage'),
+  h('div', { class: 'tubes' }, ['a', 'b'].map((key) => h('div', { class: 'gauge', 'data-key': key }, h('span', { class: 'tube' }, h('span', { class: 'tube-glass' }))))),
+  h('p', { class: 'gauge-name', 'data-key': 'words' }, 'being read'));
+
+export function drawGauges(windows, now, { horizontal, reading } = {}) {
+  if (reading && !windows.length) return [beingRead()];
   const groups = new Map();
   for (const window of windows) {
     const id = `${window.provider} ${window.subscription}`;

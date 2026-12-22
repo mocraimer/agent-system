@@ -110,3 +110,15 @@ test('records still being read are drawn as being read, not as none', async ({ p
     }
   }, { feed: { records } });
 });
+
+test('usage windows not read yet are drawn as being read, not as none', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await page.route('**/api/live*', async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ response: answer, json: { ...await answer.json() as object, windows: [], windowsReading: true } });
+    });
+    await page.reload();
+    await expect(page.getByRole('status', { name: 'Reading the subscription windows' })).toBeVisible();
+    await expect(page.locator('#rail')).not.toContainText('%');
+  });
+});

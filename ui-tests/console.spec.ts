@@ -1,12 +1,12 @@
 /** What the first screen says about a store, against the real server over an invented one. */
 import { expect, test } from '@playwright/test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitRepo } from '../dist/loop/git.js';
 import { FileStore } from '../dist/console/file-store.js';
-import { issue, pull } from '../dist/console/testkit.js';
+import { FIXTURE_SLUG, issue, pull } from '../dist/console/testkit.js';
 import { consoleTarget, readBoard } from '../dist/console/service.js';
 import { consoleFixture, emptyStore, fixtureCards, lastPass, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
 import { action, consoleOn, decide, go, live, noSideways, reread, rewrite, storeRead } from './console-page.js';
@@ -25,6 +25,12 @@ async function modelCounts(f: ConsoleFixture): Promise<Record<string, number>> {
 }
 
 test.use({ viewport: { width: 1280, height: 800 } });
+
+/** The loop's own count of passes a stage produced nothing in, which is what a stall is read from. */
+function stuckSweep(f: ConsoleFixture): void {
+  const path = join(f.state, 'loop', FIXTURE_SLUG.replace(/[^A-Za-z0-9._-]+/g, '_'), 'state.json');
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')) as object, streaks: { sweep: 2 } }));
+}
 
 test('the header counts what the fact model says waits, the flags hold it, and a record shows the review', async ({ page }) => {
   test.setTimeout(90_000);
@@ -46,7 +52,7 @@ test('the header counts what the fact model says waits, the flags hold it, and a
     await page.locator('[data-key="find-larkspur-PR #679"]').click();
     await expect(page.locator('#panel')).toContainText('findings=3 independent=yes');
     await expect(page.locator('#panel')).toContainText('What bug has earned');
-  }, { pass: lastPass('stalled', 'sweep stage 1 item(s) waited 2 consecutive passes with nothing produced'), cards: fixtureCards() });
+  }, { pass: lastPass('stalled', 'sweep stage 1 item(s) waited 2 consecutive passes with nothing produced'), cards: fixtureCards(), seed: stuckSweep });
 });
 
 test('a pull request the loop cannot review waits for the operator, apart from one still queued', async ({ page }) => {

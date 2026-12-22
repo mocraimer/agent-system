@@ -1,13 +1,15 @@
 import { test, expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createCoordinatorCommands } from '../dist/commands.js';
+import { Feed } from '../dist/console/feed.js';
 import { startUiServer } from '../dist/ui/server.js';
 import { stopConsole } from './console-fixture.js';
+import { go, noSideways } from './console-page.js';
 import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../src/adapters/types.js';
 import type { Outcome } from '../src/core/outcome.js';
 import type { UsageResult } from '../src/core/usage.js';
@@ -142,8 +144,20 @@ class BrowserFakeAdapter implements RuntimeAdapter {
   }
 }
 
+/** One section of More, with the form behind one of its buttons opened. */
+async function openForm(page: Page, section: string, button: string): Promise<Locator> {
+  await go(page, `more/${section}`);
+  const toggle = page.locator('.fold-head', { hasText: button });
+  await expect(toggle).toBeVisible({ timeout: 20_000 });
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  return page.locator('.fold', { has: toggle }).locator('form');
+}
+
+/** What was started from this console, newest first. */
+const started = (page: Page): Locator => page.locator('[data-key="operations"] li').first();
+
 async function fillDispatch(page: Page, values: Record<string, string>): Promise<void> {
-  const form = page.locator('section.panel').filter({ hasText: 'Dispatch an approved task' }).locator('form');
+  const form = await openForm(page, 'start', 'Dispatch an approved task');
   for (const [label, value] of Object.entries({
     'Task ID': values.taskId,
     Repository: 'example/consumer',
@@ -160,15 +174,14 @@ async function fillDispatch(page: Page, values: Record<string, string>): Promise
     'Estimate basis detail': 'bounded browser test estimate',
     'Estimate basis': 'operator-bound',
   })) {
-    await form.getByLabel(label, { exact: true }).fill(value);
+    await form.getByLabel(label, { exact: true }).fill(value!);
   }
   await form.locator('input[type="checkbox"][value="author-changes"]').check();
   await form.getByRole('button', { name: 'Dispatch', exact: true }).click();
 }
 
 async function createApproval(page: Page): Promise<string> {
-  await page.getByRole('button', { name: 'Authority' }).click();
-  const form = page.locator('form').filter({ hasText: 'Create approval' });
+  const form = await openForm(page, 'permissions', 'Create an approval');
   await form.getByLabel('Repository').fill('example/consumer');
   await form.getByLabel('Scope').fill('run the isolated browser task');
   await form.getByLabel('Work class').fill('ci-repair');
@@ -177,7 +190,7 @@ async function createApproval(page: Page): Promise<string> {
   await form.getByLabel('Actions (comma-separated)').fill('author-changes');
   await form.getByLabel('Max attempts').fill('3');
   await form.getByRole('button', { name: 'Create approval', exact: true }).click();
-  await expect(form.locator('pre.output')).toBeVisible();
+  await expect(form.getByRole('status')).toContainText('Approval recorded.');
   const authority = await apiJson(page, '/api/authority');
   const approval = authority.approvals?.at(-1);
   if (!approval) throw new Error('The browser did not create an approval.');
@@ -185,7 +198,7 @@ async function createApproval(page: Page): Promise<string> {
 }
 
 async function createJob(page: Page): Promise<{ id: string; taskId: string }> {
-  const form = page.locator('form').filter({ hasText: 'Record CI failure' });
+  const form = await openForm(page, 'start', 'Record a CI failure');
   const fields: Record<string, string> = {
     'Event source': 'github-actions:example/consumer',
     Repository: 'example/consumer',
@@ -204,12 +217,16 @@ async function createJob(page: Page): Promise<{ id: string; taskId: string }> {
   };
   for (const [label, value] of Object.entries(fields)) await form.getByLabel(label).fill(value);
   await form.getByRole('button', { name: 'Record CI failure', exact: true }).click();
-  await expect(form.locator('pre.output')).toBeVisible();
+  await expect(form.getByRole('status')).toContainText('Recorded.');
   const jobs = await apiJson(page, '/api/jobs');
   const job = jobs.jobs?.at(-1);
   if (!job) throw new Error('The browser did not create an intake job.');
   return { id: job.id, taskId: job.taskId };
 }
+
+/** The console over a coordinator that serves no repository: the map is empty and More does the rest. */
+const serveNoProjects = (commands: ReturnType<typeof createCoordinatorCommands>): ReturnType<typeof startUiServer> =>
+  startUiServer({ repoRoots: [root], commands, feed: new Feed({ projects: [], armed: async () => [] }) });
 
 test('boots the real local UI and navigates its operator surfaces', async ({ page }) => {
   test.setTimeout(60_000);
@@ -220,21 +237,21 @@ test('boots the real local UI and navigates its operator surfaces', async ({ pag
     await run(process.execPath, ['dist/cli/main.js', 'init', '--operator', operator], { cwd: root, env });
     const url = await waitForUrl(child);
     await page.goto(url);
-    await expect(page.getByRole('heading', { name: 'Agent system control' })).toBeVisible();
-    await expect(page.getByText('Approval-only operation.')).toBeVisible();
+    await expect(page).toHaveTitle('Agent system control');
+    await go(page, 'more/start');
+    await expect(page.getByText(`Operator: ${operator}`)).toBeVisible({ timeout: 20_000 });
     await page.reload();
-    await expect(page.getByText('Approval-only operation.')).toBeVisible();
+    await expect(page.getByText(`Operator: ${operator}`)).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('No job recorded.')).toBeVisible();
 
-    await page.getByRole('button', { name: 'Work' }).click();
-    await expect(page.getByRole('heading', { name: 'Work queue' })).toBeVisible();
-    await expect(page.getByText('No runs recorded.')).toBeVisible();
-
-    await page.getByRole('button', { name: 'Authority' }).click();
-    await expect(page.getByRole('heading', { name: 'Approvals' })).toBeVisible();
-    await expect(page.getByText('No approvals recorded.')).toBeVisible();
-
-    await page.getByRole('button', { name: 'Evidence' }).click();
-    await expect(page.getByText('No required checks are configured; acceptance is unavailable.')).toBeVisible();
+    await go(page, 'more/records');
+    await expect(page.getByText('No run recorded.')).toBeVisible();
+    await go(page, 'more/permissions');
+    await expect(page.getByText('No grant recorded: everything needs its own approval.')).toBeVisible();
+    await expect(page.getByText('No approval recorded.')).toBeVisible();
+    await go(page, 'more/limits');
+    await expect(page.getByText('No required check is configured; acceptance is unavailable.')).toBeVisible();
+    await noSideways(page);
   } finally {
     await stopConsole(child, state);
   }
@@ -247,26 +264,23 @@ test('drives the control workflow with isolated fake adapters and survives resta
   const fake = new BrowserFakeAdapter();
   const commands = createCoordinatorCommands(() => fake);
   await initState(state);
-  let server = await startUiServer({ repoRoots: [root], commands });
+  let server = await serveNoProjects(commands);
   try {
     await page.goto(server.url);
-    await expect(page.getByRole('heading', { name: 'Agent system control' })).toBeVisible();
 
     // A pending request is rendered and stops before usage or runtime dispatch.
-    await page.getByRole('button', { name: 'Work' }).click();
     await fillDispatch(page, { taskId: 'task-pending' });
-    await expect(page.locator('#operation-status')).toContainText('Awaiting approval');
-    await expect(page.locator('#operation-status')).toContainText('Adapter invoked: no');
+    await expect(started(page)).toContainText('Awaiting approval');
+    await expect(started(page)).toContainText('Adapter invoked: no');
     expect(fake.usageCalls).toBe(0);
     expect(fake.dispatchCalls).toBe(0);
 
     const approvalId = await createApproval(page);
 
     // An approved task reaches only the injected adapter, writes bounded evidence, and produces a scorecard.
-    await page.getByRole('button', { name: 'Work' }).click();
     await fillDispatch(page, { taskId: 'task-completed', approvalId });
-    await expect(page.locator('#operation-status')).toContainText('Completed');
-    await expect(page.locator('#operation-status')).toContainText('Adapter invoked: yes');
+    await expect(started(page)).toContainText('Completed');
+    await expect(started(page)).toContainText('Adapter invoked: yes');
     expect(fake.dispatchCalls).toBe(1);
     const completedStatus = await apiJson(page, '/api/status?taskId=task-completed');
     const completedRun = completedStatus.runs?.[0]?.run;
@@ -283,46 +297,45 @@ test('drives the control workflow with isolated fake adapters and survives resta
     expect(JSON.stringify(details)).toContain('detail-only browser finding');
 
     // Evidence is listed and its content is fetched through the bounded UI route; feedback is attributed.
-    await page.getByRole('button', { name: 'Evidence' }).click();
-    await page.getByLabel('Run ID').fill(completedRun.id);
-    await page.getByRole('button', { name: 'List evidence' }).click();
-    await expect(page.locator('strong').filter({ hasText: 'fake-evidence.txt' })).toBeVisible();
-    await page.getByRole('button', { name: 'View fake-evidence.txt' }).click();
-    await expect(page.getByText('evidence generated by fake adapter')).toBeVisible();
-    const feedback = page.locator('form').filter({ hasText: 'Feedback' });
+    const byId = await openForm(page, 'records', 'List a run’s files by its ID');
+    await byId.getByLabel('Run ID').fill(completedRun.id);
+    await byId.getByRole('button', { name: 'List evidence' }).click();
+    await page.locator('.run-files').getByRole('button', { name: /^fake-evidence\.txt/ }).click();
+    await expect(page.locator('.run-files pre')).toContainText('evidence generated by fake adapter');
+    const feedback = await openForm(page, 'records', 'Record feedback on a scorecard');
     await feedback.getByLabel('Scorecard ID').fill('card_task-completed');
-    await feedback.getByLabel('Verdict (accepted, rework-needed, rejected)').fill('accepted');
+    await feedback.getByLabel('Verdict').selectOption('accepted');
     await feedback.getByLabel('Reason').fill('The isolated evidence is attributable.');
-    await feedback.getByRole('button', { name: 'Feedback', exact: true }).click();
-    await expect(feedback).toContainText(operator);
+    await feedback.getByRole('button', { name: 'Record feedback', exact: true }).click();
+    await expect(feedback.getByRole('status')).toContainText(operator);
 
     // Safety is a real browser interaction, but all runtime calls go to the fake adapter.
-    await page.getByRole('button', { name: 'Safety' }).click();
-    await expect(page.getByRole('heading', { name: 'Runtime readiness' })).toBeVisible();
+    await go(page, 'more/limits');
+    await expect(page.getByRole('heading', { name: 'Can each runtime start work?' })).toBeVisible();
+    await expect(page.locator('.readiness li')).not.toHaveCount(0);
     expect(fake.readinessCalls).toBeGreaterThan(0);
-    const ledger = page.locator('form').filter({ hasText: 'Set paid-call allowance' });
+    const ledger = await openForm(page, 'limits', 'Set the allowance');
     await ledger.getByLabel('Allowance USD').fill('25');
     await ledger.getByRole('button', { name: 'Set paid-call allowance', exact: true }).click();
-    await expect(ledger).toContainText('25');
-    const version = page.locator('form').filter({ hasText: 'Activate a reviewed version' });
-    await version.getByLabel('Coordinator identity').fill('coordinator@test-v1');
-    await version.getByLabel('Prompt identity').fill('prompts@test-v1');
-    await version.getByLabel('Merged PR URL').fill('https://example.test/pr/1');
-    await version.getByRole('button', { name: 'Activate a reviewed version', exact: true }).click();
-    await expect(version).toContainText(operator);
-    await version.getByLabel('Coordinator identity').fill('coordinator@test-v2');
-    await version.getByLabel('Prompt identity').fill('prompts@test-v2');
-    await version.getByLabel('Merged PR URL').fill('https://example.test/pr/2');
-    await version.getByRole('button', { name: 'Activate a reviewed version', exact: true }).click();
-    await version.getByRole('button', { name: 'Rollback to previous version', exact: true }).click();
-    await expect(version).toContainText(operator);
+    await expect(ledger.getByRole('status')).toContainText('25');
+    const version = await openForm(page, 'limits', 'Activate a version');
+    for (const n of [1, 2]) {
+      await version.getByLabel('Coordinator identity').fill(`coordinator@test-v${n}`);
+      await version.getByLabel('Prompt identity').fill(`prompts@test-v${n}`);
+      await version.getByLabel('Merged PR URL').fill(`https://example.test/pr/${n}`);
+      await version.getByRole('button', { name: 'Activate a reviewed version', exact: true }).click();
+      await expect(version.getByRole('status')).toContainText(`coordinator@test-v${n}`);
+    }
+    const rollback = await openForm(page, 'limits', 'Roll back');
+    await rollback.getByRole('button', { name: 'Roll back to the previous version', exact: true }).click();
+    await expect(rollback.getByRole('status')).toContainText(operator);
+    await expect(page.locator('[data-key="active"]')).toContainText('coordinator@test-v1');
 
     // A quota refusal is meaningful history, still stops before dispatch, and is visible in the operation result.
     fake.mode = 'quota';
-    await page.getByRole('button', { name: 'Work' }).click();
     await fillDispatch(page, { taskId: 'task-quota', approvalId });
-    await expect(page.locator('#operation-status')).toContainText('Waiting on subscription allowance');
-    await expect(page.locator('#operation-status')).toContainText('Adapter invoked: no');
+    await expect(started(page)).toContainText('Waiting on subscription allowance');
+    await expect(started(page)).toContainText('Adapter invoked: no');
     expect(fake.dispatchCalls).toBe(1);
     const quotaStatus = await apiJson(page, '/api/status?taskId=task-quota');
     expect(quotaStatus.runs?.[0]?.run.status).toBe('quota-waiting');
@@ -331,22 +344,24 @@ test('drives the control workflow with isolated fake adapters and survives resta
     fake.mode = 'remote';
     const job = await createJob(page);
     await fillDispatch(page, { taskId: job.taskId, approvalId, jobId: job.id });
-    await expect(page.locator('#operation-status')).toContainText('Remote state uncertain');
-    await expect(page.locator('#operation-status')).toContainText('Adapter invoked: yes');
+    await expect(started(page)).toContainText('Remote state uncertain');
+    await expect(started(page)).toContainText('Adapter invoked: yes');
     expect(fake.dispatchCalls).toBe(2);
     const remoteStatus = await apiJson(page, `/api/status?taskId=${encodeURIComponent(job.taskId)}`);
     const remoteRun = remoteStatus.runs?.[0]?.run;
     if (!remoteRun) throw new Error('The remote-uncertain browser dispatch did not persist a run.');
     expect(remoteStatus.reservations?.some((reservation) => reservation.runId === remoteRun.id)).toBe(true);
+    await go(page, 'more/start');
     await page.getByRole('button', { name: 'Recover unsettled work' }).click();
-    await expect(page.locator('#operation-status')).toContainText('Completed');
+    await expect(started(page)).toContainText('recover');
+    await expect(started(page)).toContainText('Completed');
     expect(fake.reconcileCalls).toBeGreaterThan(0);
 
     await server.close();
-    server = await startUiServer({ repoRoots: [root], commands });
+    server = await serveNoProjects(commands);
     await page.goto(server.url);
-    await page.getByRole('button', { name: 'Work' }).click();
-    await expect(page.getByText('Remote state uncertain')).toBeVisible();
+    await go(page, 'more/records');
+    await expect(page.locator('[data-key="runs"] tr', { hasText: job.taskId })).toContainText('Remote state uncertain', { timeout: 20_000 });
     const restartedStatus = await apiJson(page, `/api/status?taskId=${encodeURIComponent(job.taskId)}`);
     expect(restartedStatus.runs?.[0]?.run.id).toBe(remoteRun.id);
     const restartedJobs = await apiJson(page, '/api/jobs');
@@ -354,8 +369,8 @@ test('drives the control workflow with isolated fake adapters and survives resta
     expect(restartedStatus.reservations?.some((reservation) => reservation.runId === remoteRun.id)).toBe(true);
 
     await fillDispatch(page, { taskId: job.taskId, approvalId, jobId: job.id });
-    await expect(page.locator('#operation-status')).toContainText('Remote state uncertain');
-    await expect(page.locator('#operation-status')).toContainText('Adapter invoked: no');
+    await expect(started(page)).toContainText('Remote state uncertain');
+    await expect(started(page)).toContainText('Adapter invoked: no');
     expect(fake.reconcileCalls).toBeGreaterThan(0);
     expect(fake.dispatchCalls).toBe(2, 'restart/retry must not invoke the adapter for unresolved remote work');
   } finally {

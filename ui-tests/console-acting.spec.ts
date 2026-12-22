@@ -1,6 +1,6 @@
 /** What the operator sees while the store moves under an open page: nothing they click may mean something else. */
 import { expect, test } from '@playwright/test';
-import { action, consoleOn, decide, go, reread, rewrite, stored } from './console-page.js';
+import { action, consoleOn, decide, reread, rewrite, stored } from './console-page.js';
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -76,7 +76,6 @@ test('an answer half typed survives the polls and the store reads, and is what g
     await answer.fill('Use the emulator fixture in tests/rules, not a live project.');
     rewrite(f, (file) => { file.issues.find((i) => i.number === 301)!.title = 'Retitled while the answer was typed'; });
     await reread(page);
-    await go(page, 'map');
     await expect(page.locator('#panel')).toBeVisible();
     await expect(answer).toHaveValue('Use the emulator fixture in tests/rules, not a live project.');
     await expect(answer).toBeFocused();

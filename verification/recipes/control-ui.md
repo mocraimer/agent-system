@@ -4,19 +4,19 @@ covers: src/ui, src/commands.ts, ui-tests/control-ui.spec.ts
 ---
 # The control UI's coordinator views
 
-The UI's Advanced views over the coordinator itself — Overview, Work, Authority, Safety, Evidence —
+The More view over the coordinator itself — Start work, Permissions, Limits and safety, Records —
 available with or without a repository.
 
 ## How a user reaches it
 
-- `agentsys ui` with no `--repo`: opens on Advanced. With `--repo`, through the Advanced tab.
+- `agentsys ui`, then More; an old `#advanced` address leads there too.
 - Setup and configuration stay CLI-only; the UI exposes neither `init` nor configuration writes.
 
 ## Scenarios
 
 ### advanced-views
 Run: `npm run --silent build && npx playwright test ui-tests/control-ui.spec.ts`
-Proves: the real `agentsys ui` serves every Advanced view, and the full control workflow with a
+Proves: the real `agentsys ui` serves every section of More, and the full control workflow with a
 fake adapter survives a server restart.
 
 ## Gotchas

@@ -31,18 +31,19 @@ closed items are read again, a gateway error is asked once more, and the first v
 ### lines
 Run: `npm run --silent build && npx playwright test ui-tests/lines.spec.ts`
 Proves: the map over the real server at 1440 and 400 px, keyboard from the map to a finished decision,
-every decision through the command layer, a change under an open decision, a lost connection, pausing
-a stage, and stopping and redispatching a run with a fake adapter.
+working runs kept apart from old ones that share a mark, and records and usage windows drawn as being
+read.
 
 ### views
 Run: `npm run --silent build && npx playwright test ui-tests/views.spec.ts`
 Proves: a project's cards and a policy change that becomes a pull request, a recorded run in Time and
-Improve, a grant created and revoked under More, and an item's record.
+Improve, a gap between passes, a column of runs too close to draw, a grant created and revoked under
+More, and an item's record.
 
 ### board
 Run: `npm run --silent build && npx playwright test ui-tests/console.spec.ts`
-Proves: the real `agentsys ui --store-file` renders the board beside evidence with counts matching
-the fact model, "Nothing to do" on an empty store, a pull request at
+Proves: the real `agentsys ui --store-file` shows piles whose counts match
+the fact model, nothing to decide on an empty store, a pull request at
 `loop:needs-human` as the one decision beside one still queued, the stale last snapshot, and a used bootstrap link.
 
 ### inbox-journey

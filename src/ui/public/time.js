@@ -522,7 +522,8 @@ export function draw(width) {
     h('div', { class: `t-body${stacked ? ' stacked' : ''}`, 'data-key': 'body', style: { '--t-label': `${label}px` } },
       h('div', { class: 't-axis-row', 'data-key': 'axis' }, stacked ? null : h('span'), axis(scale)),
       prepared.map((p) => group(p, scale, now, stacked)),
-      windows.length ? h('div', { class: 't-windows', 'data-key': 'windows' }, windows.map((w) => windowRow(w, live(w), scale, now))) : null),
+      windows.length ? h('div', { class: 't-windows', 'data-key': 'windows' }, windows.map((w) => windowRow(w, live(w), scale, now))) : null,
+      !windows.length && picture.windowsReading ? h('div', { class: 'loading t-windows-reading', 'data-key': 'windows-reading', role: 'status', 'aria-label': 'Reading the subscription windows' }, h('i'), h('i')) : null),
     legend(prepared.some((p) => p.dense)),
   ];
 }

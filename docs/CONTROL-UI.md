@@ -113,13 +113,17 @@ current, disables decisions and recovers by itself.
 The home. One line per project across the nine stages, in pass order; past the
 stop-line buffer the line is dashed. A flag is what waits for you at a stage: the
 ask, how many and the oldest wait; higher means longer. A capsule on a station is a
-run, filled by how much of the usual time it has used. Hollow circles are the
+run, filled by how much of the usual time it has used. A run that is going on
+always has its capsule; runs whose end nobody knows share one dashed mark with a
+count at their station, and so do two or more lost ones, which opens them as a
+list. A pale thin line has no loop armed for it. Hollow circles are the
 queue, a barrier is blocked, a red hatch on the track is a stall. The line's head
 carries the last passes, the loop, the freshness of the store read, fault notices
 and runs no stage claims. The rail shows each subscription window with its limit;
 the band below shows the last three hours of runs. **What the marks mean** draws
-every mark. A station opens its queue, blocked items and Pause or Resume. On a
-narrow screen each line runs top to bottom.
+every mark. A station opens its queue, blocked items and Pause or Resume. While the records
+or the subscription windows are still being read, they are drawn as being read.
+On a narrow screen each line runs top to bottom.
 
 ### Decide
 
@@ -183,15 +187,16 @@ runs as bars (one lane per stage when the project is opened) and the loop's pass
 as a strip under them; below all of it, the subscription windows with their limits
 and resets. Bar colour and shape say how a run ended. When runs are too many to
 draw one by one they become columns, and a column opens the hours around it.
-Filters: project, stage, model, only trouble. A hatched stretch has no record,
-which is not the same as idle.
+Filters: project, stage, model, only trouble. A hatched stretch between two
+passes has no record, which is not the same as idle.
 
 ### Improve
 
 Per project and stage, one row per variant (model, effort, prompt), each run a dot
 placed by its duration on a log scale. Solid dots are verdicts you gave, hollow
-ones derived; the counts are never added together and there are no rates. A variant
-with fewer than five runs is too few to compare. Proposed changes open their
+ones derived; the counts are never added together and there are no rates. Dots
+that would overlap are counted as +N. Variants with fewer than five runs are too
+few to compare and share a short list at the foot of their stage. Proposed changes open their
 decision. Below, how far each type of work is allowed and the counts behind it.
 
 ### Item record
@@ -254,11 +259,12 @@ npm run test:ui
 ```
 
 The browser tests use temporary state and never call a provider or GitHub.
-`ui-tests/lines.spec.ts` drives the map, the decision panel and the run panel
-against the real server: every decision including a merge, a change under an open
+`ui-tests/lines.spec.ts` drives the map against the real server, and
+`ui-tests/views.spec.ts` the project, time, improve and More views and an item's
+record. The `console*.spec.ts` and `decision-workspace.spec.ts` files drive the
+decision and run panels: every decision including a merge, a change under an open
 decision, a lost connection, pausing a stage, and stopping and redispatching a run
-with fake adapters. `ui-tests/views.spec.ts` drives the project, time, improve and
-More views and an item's record.
+with fake adapters.
 
 ## Session and restart behavior
 

@@ -68,6 +68,9 @@ for (const width of [1440, 768, 390, 320]) {
       await expect(title).toBeFocused();
       await expect(page.locator('#panel .panel-actions')).toBeInViewport();
       await noSideways(page);
+      await page.keyboard.press('Escape');
+      // The shape pile holds many, so there is a next one to turn to.
+      await decide(page, '#301');
       const first = await title.textContent();
       await page.locator('#panel [aria-label="Next in the pile"]').click();
       await expect(title).not.toHaveText(first!);
@@ -181,7 +184,7 @@ test('accepted findings show the review and hand over to a person, never a merge
     const panel = page.locator('#panel');
     await expect(panel).toContainText('findings accepted');
     await expect(panel).toContainText('findings=3');
-    await expect(panel).toContainText('human review');
+    await expect(panel.getByRole('link', { name: /Merge on GitHub/ })).toBeVisible();
     await expect(action(page, 'merge')).toHaveCount(0);
     await page.screenshot({ path: join(shots, 'accepted-findings.png') });
   }, { store });

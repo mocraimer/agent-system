@@ -318,7 +318,7 @@ function limits() {
       raw(readiness),
     ])),
     block('usage', 'Subscription windows',
-      picture.windows.length ? h('div', { class: 'gauges-across', 'data-key': 'gauges' }, drawGauges(picture.windows, ctx.now(), { horizontal: true })) : null,
+      picture.windows.length || picture.windowsReading ? h('div', { class: 'gauges-across', 'data-key': 'gauges' }, drawGauges(picture.windows, ctx.now(), { horizontal: true, reading: picture.windowsReading })) : null,
       when_(['usage'], (usage) => [
         h('ul', { class: 'rows', 'data-key': 'usage' }, usage.runtimes.map((r) => h('li', { 'data-key': r.runtime },
           h('p', null, h('b', null, r.runtime), ` ${r.subscriptionId} · `,

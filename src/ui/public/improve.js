@@ -11,7 +11,11 @@ import { END_WORDS, itemNumber, PROVIDERS } from './marks.js';
 
 const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TOO_FEW = 5;
-/** Marks of one plot stand in columns of this width and height, so that none lies on another; a column takes this many. */
+/**
+ * Marks of one plot stand in columns, so that none lies on another; a column takes
+ * this many. A column is wide enough that the "+N" over two neighbours stays apart.
+ */
+const COLUMN = 20;
 const CELL = 14;
 const HIGH = 4;
 /** A stage with more variants than this folds its older ones; those in use and the newest stay. */
@@ -99,7 +103,7 @@ function axis(project, width) {
   const low = Math.min(...times, 2 * MINUTE) * 0.85;
   const high = Math.max(...times, 20 * MINUTE) * 1.15;
   // The first column is for runs whose record cannot say how long they took.
-  const x = (ms) => CELL + 7 + (Math.log(ms / low) / Math.log(high / low)) * (width - CELL - 14);
+  const x = (ms) => COLUMN + 9 + (Math.log(ms / low) / Math.log(high / low)) * (width - COLUMN - 18);
   return { x, ticks: TICKS.filter((t) => t > low && t < high) };
 }
 
@@ -123,7 +127,7 @@ function plot(project, stage, variant, width, scale, id) {
   const { x, ticks } = scale;
   const columns = new Map();
   for (const mark of variant.marks) {
-    const column = mark.ms ? Math.round((x(mark.ms) - 7) / CELL) : 0;
+    const column = mark.ms ? Math.round((x(mark.ms) - 9) / COLUMN) : 0;
     if (!columns.has(column)) columns.set(column, []);
     columns.get(column).push(mark);
   }
@@ -131,7 +135,7 @@ function plot(project, stage, variant, width, scale, id) {
   const placed = [...columns].sort((a, b) => a[0] - b[0]).map(([column, marks]) => {
     const fits = marks.length > HIGH ? HIGH - 1 : marks.length;
     const shown = [...marks].sort((a, b) => rank(a) - rank(b)).slice(0, fits);
-    return { cx: 7 + column * CELL, shown, more: marks.length - fits, ms: marks[0].ms };
+    return { cx: 9 + column * COLUMN, shown, more: marks.length - fits, ms: marks[0].ms };
   });
   const levels = Math.max(2, ...placed.map((c) => c.shown.length + (c.more ? 1 : 0)));
   const height = levels * CELL + 4;

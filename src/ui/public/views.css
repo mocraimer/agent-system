@@ -129,7 +129,7 @@
 .imp-stage ul { margin: 0; padding: 0; list-style: none; }
 .imp-older { margin-top: 6px; padding: 2px 12px; border-radius: 11px; background: var(--sunk); font: 700 13px var(--cond); color: var(--mute); }
 .imp-older:hover { color: var(--ink); }
-.more-marks { font: 700 11px var(--cond); fill: var(--mute); text-anchor: middle; }
+.more-marks { font: 700 11px var(--cond); fill: var(--mute); text-anchor: middle; paint-order: stroke; stroke: var(--ground); stroke-width: 3px; }
 .imp-unsaid { margin: 4px 0 0; font: 500 13px var(--cond); color: var(--mute); }
 .imp-few h4 { margin: 10px 0 0; font: 700 13px var(--cond); color: var(--you-text); }
 .variant.few { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; padding: 4px 0; }
