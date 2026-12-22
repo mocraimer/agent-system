@@ -258,7 +258,8 @@ function flagPlan({ pile }, words, room, above, wait = '') {
   const large = above >= 230 && width >= Math.max(124, words.verb.length * 10.2 + count + 18);
   const fits = width >= words.verb.length * 8.6 + count + 18;
   const shape = large || (above >= 140 && fits) ? 'big' : width >= oneLine ? 'slim' : 'tiny';
-  const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : 38;
+  // A count on the corner of the smallest flag takes a few pixels above its words.
+  const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : count ? 42 : 38;
   const lines = pile.count === 1 && pile.title && width >= 76 ? clamp(Math.floor((above - head - 34) / 16), 0, 3) : 0;
   return { width, shape, large, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
 }

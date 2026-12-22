@@ -109,7 +109,7 @@ Two devices can edit one collection while offline. The one that reconnects last 
 
 function proposed(f: ConsoleFixture): void {
   rewrite(f, (file) => {
-    const drafts = file.snapshot.issues.find((i) => i.number === 300)!.comments;
+    const drafts = file.issues.find((i) => i.number === 300)!.comments;
     for (const draft of drafts) draft.body = draft.body.replace('the draft', PROPOSAL);
   });
 }

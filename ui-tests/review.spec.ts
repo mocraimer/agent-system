@@ -520,6 +520,18 @@ test('a count sits on its flag’s corner, the stop-line stays in sight, and a c
           const count = flag.querySelector('.flag-count')!.getBoundingClientRect();
           return count.top < head.top && count.right > head.right && count.left < head.right;
         })), `the count is on the corner at ${width}px`).toBe(true);
+      // The letters stand in the middle of their line: the count may reach into the line, not into them.
+      expect.soft(await page.evaluate(() => [...document.querySelectorAll('#map .flag')].flatMap((flag) => {
+        const count = flag.querySelector('.flag-count.corner')?.getBoundingClientRect();
+        if (!count) return [];
+        return [...flag.querySelectorAll('.flag-head .flag-verb, .flag-head .flag-age')].filter((part) => {
+          const range = document.createRange();
+          range.selectNodeContents(part);
+          const words = range.getBoundingClientRect();
+          const capTop = words.top + words.height / 2 - 0.36 * parseFloat(getComputedStyle(part).fontSize);
+          return count.left < Math.min(words.right, part.getBoundingClientRect().right) && count.bottom > capTop + 1;
+        }).map((part) => part.textContent);
+      })), `the count covers no words at ${width}px`).toEqual([]);
       const [why, station] = await Promise.all(['#map .blocked-why', '#map [data-key="station-larkspur-fix"]'].map(async (mark) => (await page.locator(mark).boundingBox())!));
       expect.soft(Math.abs(why!.x + why!.width / 2 - station!.x - station!.width / 2), `why it is blocked is under its station at ${width}px`).toBeLessThanOrEqual(2);
     }
@@ -573,6 +585,20 @@ test('only the last success is shown, and no notice covers the open panel', asyn
       await page.route('**/console/actions', (route) => route.fulfill({ json: { ok: true, data: { did: 'invented' } } }));
       await page.locator('#panel .action-note [data-do="refresh"], #panel .refusal [data-do="refresh"]').first().click();
     }
+  });
+});
+
+test('a notice stays in sight on a phone however far the page is scrolled', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await consoleOn(page, async () => {
+    await page.route('**/console/actions', (route) => route.fulfill({ status: 409, json: { ok: false, error: { code: 'changed', message: 'INVENTED refusal' } } }));
+    await decide(page, '#301');
+    await action(page, 'apply-shaped').click();
+    await expect(page.locator('#notices [role="alert"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    expect(await page.evaluate(() => window.scrollY), 'the page scrolls').toBeGreaterThan(100);
+    await expect(page.locator('#notices [role="alert"]')).toBeInViewport({ ratio: 1 });
   });
 });
 

@@ -117,6 +117,7 @@ body.covered .rail, body.covered .band, body.covered .key-button { display: none
   main { flex: none; height: 620px; }
   main:has(.view:not([hidden])) { height: auto; }
   .view { flex: none; overflow: visible; }
+  .shelf { position: sticky; top: 0; z-index: 28; }
 }
 @media (max-width: 700px) {
   /* The page scrolls here; the views and the count stay. */
@@ -126,6 +127,7 @@ body.covered .rail, body.covered .band, body.covered .key-button { display: none
   .views button { padding: 0 7px; height: 44px; border-radius: 22px; font-size: 15px; }
   .waiting-oldest { display: none; }
   .view { flex: 1 0 auto; overflow: visible; }
+  .shelf { position: sticky; top: 52px; z-index: 28; }
   .waiting { gap: 6px; padding: 0 4px; height: 44px; font-size: 15px; }
   .waiting-words { display: none; }
   .theme { width: 40px; height: 44px; margin-right: -4px; }

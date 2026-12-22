@@ -109,8 +109,9 @@
 .large .flag-age { font-size: 15px; }
 .large .flag-title { font-size: 16px; line-height: 18px; }
 /* A count on a flag's corner, as on an app's icon. */
-.flag-count.corner { position: absolute; z-index: 1; top: -9px; right: -6px; min-width: 20px; padding: 0 4px; border: 2px solid var(--ground); border-radius: 10px; font-size: 13px; line-height: 16px; text-align: center; }
-.pinched .flag-head.tiny { padding: 0 1px 0 3px; }
+.flag-count.corner { position: absolute; z-index: 1; top: -11px; right: -8px; min-width: 20px; padding: 0 4px; border: 2px solid var(--ground); border-radius: 10px; font-size: 13px; line-height: 16px; text-align: center; }
+.flag-head.tiny:has(+ .corner) { justify-content: flex-end; height: 42px; padding-bottom: 2px; }
+.pinched .flag-head.tiny { padding-right: 1px; padding-left: 3px; }
 .pinched .flag-row { gap: 2px; }
 .pinched .flag-verb, .pinched .flag-age { font-size: 12px; }
 .flag.stack .flag-head, .row-flag.stack .flag-head { box-shadow: 3px -3px 0 var(--ground), 4px -4px 0 var(--you), 7px -7px 0 var(--ground), 8px -8px 0 var(--you-back); }
