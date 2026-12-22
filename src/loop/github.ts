@@ -315,7 +315,7 @@ export class GhStore implements Store {
 
   async issue(number: number): Promise<Issue | undefined> {
     try {
-      return toIssue(JSON.parse(await runGh([
+      return toIssue(JSON.parse(await this.read([
         'issue', 'view', String(number), '--repo', this.repo, '--json', ISSUE_FIELDS,
       ])) as Record<string, unknown>);
     } catch {
@@ -369,7 +369,7 @@ export class GhStore implements Store {
   async comments(number: number): Promise<Comment[]> {
     // GraphQL, because REST names only a comment's first author and never who edited it. One call a page of 100.
     const page = `comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt authorAssociation ${WRITER_FIELDS}}}`;
-    const out = await runGh([
+    const out = await this.read([
       'api', 'graphql', '--paginate', ...this.slugArgs(), '-F', `number=${number}`,
       '-f', `query=query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){... on Issue{${page}}... on PullRequest{${page}}}}}`,
       '--jq', '.data.repository.issueOrPullRequest.comments.nodes[]',
@@ -466,7 +466,7 @@ export class GhStore implements Store {
   /** `--head` matches the branch name in any fork too, so forks are dropped here, and a full page may hide the one asked about. */
   private async fromOwnHead(head: string, filters: string[]): Promise<PullRequest[]> {
     const LIMIT = 1000;
-    const raw = JSON.parse(await runGh([
+    const raw = JSON.parse(await this.read([
       'pr', 'list', '--repo', this.repo, '--head', head, ...filters, '--limit', String(LIMIT), '--json', PULL_FIELDS,
     ])) as Array<Record<string, unknown>>;
     if (raw.length >= LIMIT) throw new Error(`Read ${raw.length} pull requests from branches named ${head}, the --limit; this repository's own may be invisible.`);
