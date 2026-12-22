@@ -41,6 +41,16 @@ export function sandbox(operator: string | null = OPERATOR.id): Sandbox {
 }
 
 /**
+ * Make SIGKILL do nothing until the returned function is called, for a test of a stop
+ * that cannot be confirmed: no process can refuse the real signal.
+ */
+export function withoutSigkill(): () => void {
+  const real = process.kill;
+  process.kill = (pid, signal) => (signal === 'SIGKILL' ? true : real.call(process, pid, signal));
+  return () => { process.kill = real; };
+}
+
+/**
  * A `PATH` whose `pi` is a stand-in, for a test that runs the built CLI. Without it a
  * dispatch that admission happens to allow starts the machine's own Pi: a real model
  * run, on the operator's subscription, in this checkout. The default stand-in exits at

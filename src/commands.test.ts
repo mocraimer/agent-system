@@ -15,7 +15,7 @@ import { resolveSettings, snapshot, UnsupportedSettingError } from './adapters/t
 import { PiAdapter, PiEvidenceError, PiTeardownError, PI_CAPABILITIES, processGroupAbsent } from './adapters/pi.js';
 import { admit, listReservations } from './core/admission.js';
 import { submitJob } from './core/intake.js';
-import { AGENT_ACTOR, OPERATOR, sandbox } from './core/testkit.js';
+import { AGENT_ACTOR, OPERATOR, sandbox, withoutSigkill } from './core/testkit.js';
 import {
   createCoordinatorCommands, DISPATCH_REQUEST_FILE, policyView, recoverUnsettled, statusView,
 } from './commands.js';
@@ -1107,6 +1107,7 @@ describe('the shared command layer', () => {
     const s = sandbox();
     let pid: number | undefined;
     let stopped = false;
+    const allowSigkill = withoutSigkill();
     try {
       const skill = join(s.root, 'claude-plugins/manifest-dev/skills/auto/SKILL.md');
       mkdirSync(dirname(skill), { recursive: true });
@@ -1155,6 +1156,7 @@ describe('the shared command layer', () => {
       const live = await layer.recover('pi-local');
       assert.equal(live[0]?.outcome.kind, 'remote-uncertain');
       assert.equal(listReservations().find((r) => r.id === reservation)?.state, 'outstanding');
+      allowSigkill();
       process.kill(-pid, 'SIGKILL');
       stopped = true;
       for (let i = 0; i < 100; i++) {
@@ -1171,6 +1173,7 @@ describe('the shared command layer', () => {
       assert.equal(getRun(result.run!.id)?.delivery?.status, 'unverified');
       assert.equal(listReservations().find((r) => r.id === reservation)?.state, 'outstanding');
     } finally {
+      allowSigkill();
       const pidPath = join(s.root, 'pid');
       const cleanupPid = pid ?? (existsSync(pidPath) ? Number(readFileSync(pidPath, 'utf8')) : undefined);
       if (!stopped && cleanupPid !== undefined && Number.isSafeInteger(cleanupPid) && cleanupPid > 0) {

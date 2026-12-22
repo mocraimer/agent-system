@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { PiAdapter, PiTeardownError, processGroupAbsent } from './pi.js';
 import type { PiWaits } from './pi.js';
+import { withoutSigkill } from '../core/testkit.js';
 
 // How Pi fails to start, from recorded runs: Pi 1.10.0 with a model several
 // authenticated providers offer, and a Pi whose extension failed to load.
@@ -240,9 +241,13 @@ describe('the stop proof of an unacknowledged run equals the success path\'s', (
   it('keeps an unacknowledged run uncertain when its stop cannot be confirmed', { timeout: 10_000 }, async () => {
     const pi = stubPi({ kind: 'mute-prompt' }, { promptAckMs: 300 }, 200);
     const input = pi.input('prompt');
+    const allowSigkill = withoutSigkill();
     try {
       await assert.rejects(pi.adapter.dispatch(input), (err: unknown) => err instanceof PiTeardownError && !err.localProcessStopped);
-    } finally { process.kill(-pi.lastPid(), 'SIGKILL'); }
+    } finally {
+      allowSigkill();
+      process.kill(-pi.lastPid(), 'SIGKILL');
+    }
     const outcome = await pi.adapter.reconcile('session-fixture', input.evidenceDir);
     assert.equal(outcome.kind, 'remote-uncertain');
     assert.match(outcome.nextAction, /resolve-pi/);

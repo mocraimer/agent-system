@@ -360,7 +360,7 @@ export class PiAdapter implements RuntimeAdapter {
     const stopOnEvidenceFailure = async (): Promise<void> => {
       if (!evidenceError) return;
       proc.stdin.destroy();
-      const localProcessStopped = await waitForProcessExit(proc, this.teardownTimeoutMs);
+      const localProcessStopped = await stopGroup(proc, this.teardownTimeoutMs, this.teardownTimeoutMs);
       throw new PiEvidenceError(evidenceError.message, localProcessStopped, proc.pid, observedSessionId);
     };
     // Killing Pi with a pending RPC write can emit EPIPE after the write call returns.
@@ -410,9 +410,8 @@ export class PiAdapter implements RuntimeAdapter {
       proc.stdin.end();
       // A Pi that exited may have left a process of its group still writing why.
       if (exited) await waitFor(streamsDrained, LAST_WORDS_MS);
-      if (proc.pid !== undefined) killGroup(proc.pid);
-      else proc.kill();
-      const processStopped = await waitForProcessExit(proc, this.teardownTimeoutMs);
+      // Pi gets the whole teardown time to end on the first signal: it may be saving work.
+      const processStopped = await stopGroup(proc, this.teardownTimeoutMs, this.teardownTimeoutMs);
       // An 'exit' may precede the last pipe callback. Do not assert that the
       // evidence is complete until both readable streams report EOF.
       await waitFor(streamsDrained, this.teardownTimeoutMs);
@@ -888,15 +887,8 @@ async function probeCommands(bin: string, args: string[], answerMs: number, tear
   const exitCode = proc.exitCode;
   proc.stdin!.end();
   if (exited) await waitFor(() => drained, LAST_WORDS_MS);
-  if (proc.pid !== undefined) {
-    killGroup(proc.pid);
-    // A probe runs every pass and has no work to lose, so a Pi that ignores the
-    // first signal is killed rather than left behind once per pass.
-    if (!await waitForProcessExit(proc, Math.min(1_000, teardownMs))) {
-      killGroup(proc.pid, 'SIGKILL');
-      await waitForProcessExit(proc, teardownMs);
-    }
-  }
+  // A probe has no work to lose, so it does not wait long for the first signal.
+  await stopGroup(proc, Math.min(1_000, teardownMs), teardownMs);
   // The last chunk can land after the exit. A process outside the group can hold the pipe
   // open for good, so the wait is short.
   await waitFor(() => drained, LAST_WORDS_MS);
@@ -939,17 +931,30 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms).unref());
 }
 
+/**
+ * Stop Pi and its process group: SIGTERM, then SIGKILL for a group that is still there
+ * after `graceMs`. A Pi that ignores the first signal would otherwise be left running
+ * with nobody watching it. Returns whether the group is shown to be gone.
+ */
+async function stopGroup(proc: ChildProcess, graceMs: number, killedMs: number): Promise<boolean> {
+  if (proc.pid === undefined || groupStopped(proc)) return true;
+  killGroup(proc.pid);
+  if (await waitForProcessExit(proc, graceMs)) return true;
+  killGroup(proc.pid, 'SIGKILL');
+  return waitForProcessExit(proc, killedMs);
+}
+
+function groupStopped(proc: ChildProcess): boolean {
+  if (proc.exitCode === null && proc.signalCode === null) return false;
+  return proc.pid === undefined || processGroupAbsent(proc.pid);
+}
+
 function waitForProcessExit(proc: ChildProcess, timeoutMs: number): Promise<boolean> {
-  const stopped = (): boolean => {
-    if (proc.exitCode === null && proc.signalCode === null) return false;
-    if (proc.pid === undefined) return true;
-    return processGroupAbsent(proc.pid);
-  };
-  if (stopped()) return Promise.resolve(true);
+  if (groupStopped(proc)) return Promise.resolve(true);
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const timer = setInterval(() => {
-      const done = stopped();
+      const done = groupStopped(proc);
       if (done || Date.now() - startedAt >= timeoutMs) {
         clearInterval(timer);
         resolve(done);

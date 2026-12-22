@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
-import { sandbox } from '../core/testkit.js';
+import { sandbox, withoutSigkill } from '../core/testkit.js';
 import { admit } from '../core/admission.js';
 import type { Sandbox } from '../core/testkit.js';
 import { PI_WAITS, PiAdapter, PiEvidenceError, PiTeardownError, processGroupAbsent } from './pi.js';
@@ -343,6 +343,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
         { success: false, error: 'rejected' }, [], undefined, 'ignore-term', early === 'missing-skill',
       );
       let pid: number | undefined;
+      const allowSigkill = withoutSigkill();
       try {
         await assert.rejects(adapter.dispatch(input), (error: unknown) => {
           assert.ok(error instanceof PiTeardownError);
@@ -356,6 +357,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
         assert.doesNotMatch(log, /"type":"agentsys_local_process_stopped"/);
         assert.equal((await adapter.reconcile(input.sessionId, input.evidenceDir)).kind, 'remote-uncertain');
       } finally {
+        allowSigkill();
         stopFakePiGroup(pidFile);
       }
     });
@@ -412,9 +414,24 @@ describe('Pi prompt acknowledgement and settlement', () => {
     assert.equal(outcome.kind, 'completed');
   });
 
+  it('kills a Pi that ignores the first stop signal, and ends its run known', { timeout: 5_000 }, async () => {
+    const { adapter, input, pidFile } = fakePi({ success: true }, ['agent_settled'], undefined, 'hold-pipes');
+    const result = await adapter.dispatch(input);
+    assert.equal(result.outcome.kind, 'completed');
+    assert.equal(processGroupAbsent(Number(readFileSync(pidFile, 'utf8'))), true, 'no Pi is left behind');
+    assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'completed');
+  });
+
+  it('kills a Pi that ignores the stop after an evidence failure', { timeout: 5_000 }, async () => {
+    const { adapter, input, pidFile } = fakePi({ success: true }, [], 'stdout', 'hold-pipes');
+    await assert.rejects(adapter.dispatch(input), (err: unknown) => err instanceof PiEvidenceError && err.localProcessStopped);
+    assert.equal(processGroupAbsent(Number(readFileSync(pidFile, 'utf8'))), true);
+  });
+
   it('keeps a stubborn group uncertain until it is explicitly stopped', { timeout: 5_000 }, async () => {
     const { adapter, input, pidFile } = fakePi({ success: true }, ['agent_settled'], undefined, 'ignore-term');
     let pid: number | undefined;
+    const allowSigkill = withoutSigkill();
     try {
       await assert.rejects(adapter.dispatch(input), (error: unknown) => {
         assert.ok(error instanceof PiTeardownError);
@@ -431,6 +448,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
       assert.doesNotMatch(log, /"type":"agentsys_local_process_stopped"/);
       assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'remote-uncertain');
     } finally {
+      allowSigkill();
       stopFakePiGroup(pidFile);
     }
     await waitForGroupAbsent(pid);
@@ -442,6 +460,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
   it('does not infer drained evidence when a stubborn process keeps its pipes open', { timeout: 5_000 }, async () => {
     const { adapter, input, pidFile } = fakePi({ success: true }, ['agent_settled'], undefined, 'hold-pipes');
     let pid: number | undefined;
+    const allowSigkill = withoutSigkill();
     try {
       await assert.rejects(adapter.dispatch(input), (error: unknown) => {
         assert.ok(error instanceof PiTeardownError);
@@ -452,6 +471,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
       });
       assert.equal(pid, Number(readFileSync(pidFile, 'utf8')));
     } finally {
+      allowSigkill();
       stopFakePiGroup(pidFile);
     }
     await waitForGroupAbsent(pid);

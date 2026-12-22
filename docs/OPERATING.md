@@ -696,10 +696,11 @@ log records `agent_settled`, and a second attempt needs no command from you
 proof covers a process that Pi started outside its process group: it may still be
 running after either ending.
 
-Teardown or evidence-write failure remains `remote-uncertain` and holds the
-reservation. So does any new-form run whose log has no final stop marker, which
-includes runs left unacknowledged before this rule — even if the log records
-`agent_settled`, both pipes drained, and the original process group is absent.
+To stop a run, the coordinator signals Pi's process group and gives it 10 seconds, then
+kills whatever is left of the group. Teardown or evidence-write failure remains
+`remote-uncertain` and holds the reservation. So does any new-form run whose log has no
+final stop marker, which includes runs left unacknowledged before this rule — even if the
+log records `agent_settled`, both pipes drained, and the original process group is absent.
 Repeating `recover` cannot supply the missing marker. Quiesce the coordinator,
 inspect the run log, process group and escaped descendants, stop all remaining
 work, then use the operator attestation below to release the held reservation.
