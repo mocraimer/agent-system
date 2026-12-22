@@ -120,7 +120,7 @@ test('out-of-order Inspect results cannot replace a later decision or Steer', as
   try {
     await page.goto(url);
     await expect(page.locator('.decision-detail h2')).toBeVisible();
-    const oldDetail = await deferResponse(page, '**/api/console/inspect?ref=%23300');
+    const oldDetail = await deferResponse(page, '**/api/console/inspect?ref=%23300*');
     await page.locator('.decision-row[data-ref="#300"]').click();
     await oldDetail.requested;
     // The pending detail leaves the queue accessible on the newly rendered board.
@@ -338,11 +338,10 @@ test('loading, stale refusal, recovery, keyboard and reduced motion retain the d
     await page.emulateMedia({ reducedMotion: 'reduce' });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/console/view', async (route) => { await gate; await route.continue(); });
+    await page.route('**/api/console/view', async (route) => { await gate; await route.continue(); }, { times: 1 });
     await page.goto(url);
     await expect(page.locator('.loading')).toContainText('Loading');
     release();
-    await page.unroute('**/api/console/view');
     await page.getByRole('searchbox', { name: 'Find a decision' }).fill('300');
     await page.locator('.decision-row[data-ref="#300"]').focus();
     await page.keyboard.press('Enter');
