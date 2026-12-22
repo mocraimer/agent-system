@@ -103,7 +103,8 @@ matching new place.
 
 The page decides nothing about what a mark means: it draws what the server says
 (`src/console/live.ts`). It polls `GET /api/live` every 2 seconds while visible
-and every 15 when hidden, and a poll never replaces what you are looking at. When
+and every 15 when hidden, and four times a second for up to ten seconds after a start, until
+the first reads have ended. A poll never replaces what you are looking at. When
 the server cannot be reached, or has not answered a poll within ten seconds, the
 page says so, stops calling anything current, disables decisions and recovers by
 itself. An action is never cut off.

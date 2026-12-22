@@ -128,6 +128,23 @@ test('records still being read are drawn as being read, not as none', async ({ p
   }, { feed: { records } });
 });
 
+test('a start is asked about often until the first reads have ended, and then at the usual pace', async ({ page }) => {
+  await consoleOn(page, async () => {
+    const asked: number[] = [];
+    await page.route('**/api/live*', async (route) => {
+      asked.push(Date.now());
+      const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
+      // The first three answers come before the saved board is there.
+      if (asked.length <= 3) for (const project of picture.projects) { project.store.state = 'none'; project.records = 'reading'; delete project.waiting; }
+      await route.fulfill({ json: { ...picture, revision: `answer ${asked.length}` } });
+    });
+    await page.reload();
+    await expect.poll(() => asked.length, { timeout: 15_000 }).toBeGreaterThanOrEqual(5);
+    expect(asked[3]! - asked[0]!, 'the board follows its first read closely').toBeLessThan(2000);
+    expect(asked[4]! - asked[3]!, 'nothing is left to wait for').toBeGreaterThan(1500);
+  });
+});
+
 test('usage windows not read yet are drawn as being read, not as none', async ({ page }) => {
   await consoleOn(page, async () => {
     await page.route('**/api/live*', async (route) => {

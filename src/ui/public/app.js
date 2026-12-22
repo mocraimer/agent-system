@@ -239,6 +239,11 @@ let polling;
 let historyRead = 0;
 let historyRevision;
 
+/** After a start the first reads end at any moment: ask often until they have, but not for ever. */
+const OPENING = { everyMs: 250, times: 40 };
+let opening = OPENING.times;
+const beingRead = () => picture && (picture.windowsReading || picture.projects.some((p) => p.records === 'reading' || p.store.state === 'none'));
+
 async function readHistory() {
   const stale = Date.now() - historyRead;
   if (stale < 5000 || (stale < 60_000 && historyRevision === picture.revision)) return;
@@ -267,10 +272,11 @@ function poll() {
     } catch (error) {
       if (error.status === 401) return disconnected(error);
       failures++;
+      opening = OPENING.times;
     }
     polling = undefined;
     render();
-    const wait = failures ? Math.min(30_000, 1000 * 2 ** failures) : document.hidden ? 15_000 : 2000;
+    const wait = failures ? Math.min(30_000, 1000 * 2 ** failures) : document.hidden ? 15_000 : beingRead() && opening-- > 0 ? OPENING.everyMs : 2000;
     timer = window.setTimeout(poll, wait);
   })();
   return polling;
