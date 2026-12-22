@@ -1,7 +1,7 @@
 # ADR: A local, GitHub-backed console, and an improve stage that only proposes
 
 ## Status
-Accepted
+Accepted; narrowed by 20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read: it answers from what it holds and reads behind the answer, not on every refresh; a decision is still made on a new read
 
 ## Area
 Operator console

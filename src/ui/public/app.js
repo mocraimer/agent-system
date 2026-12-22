@@ -1,5 +1,5 @@
-/* global document, window, history, fetch, Node */
-const state = { csrf: null, operator: null, view: 'board', advanced: 'overview', data: null, console: null, inspectRef: null, decisionRef: null, decisionGroup: 'all', decisionSearch: '', decisionError: null, answerDraft: {} };
+/* global document, window, history, fetch, Node, Event */
+const state = { csrf: null, operator: null, view: 'board', advanced: 'overview', data: null, console: null, inspectRef: null, decisionRef: null, decisionGroup: 'all', decisionSearch: '', decisionError: null, answerDraft: {}, refusals: {}, busy: 0, rendering: false, fetched: undefined, seen: undefined, skipped: false, configured: true };
 const app = document.querySelector('#app');
 const sessionStatus = document.querySelector('#session-status');
 const toast = document.querySelector('#toast');
@@ -40,7 +40,15 @@ function showToast(message, error = false) {
 async function api(path, options = {}) {
   const headers = { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
   if (state.csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
-  const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
+  // A repaint would take the screen out from under an act in flight.
+  const writes = options.method && options.method !== 'GET';
+  if (writes) state.busy += 1;
+  let response;
+  try {
+    response = await fetch(path, { credentials: 'same-origin', ...options, headers });
+  } finally {
+    if (writes) state.busy -= 1;
+  }
   const payload = await response.json().catch(() => ({ ok: false, error: { message: `HTTP ${response.status}` } }));
   if (response.status === 401) {
     // Name the real cause: a bootstrap link that was already used or belongs to another server is not an expired session.
@@ -79,11 +87,16 @@ async function bootstrap() {
   sessionStatus.textContent = state.operator ? `Operator: ${state.operator}` : 'No operator configured; read-only setup required';
   // Without a target store there is no board; the coordinator's own views are what there is.
   try {
-    await api('/api/console/steer');
+    paintFreshness(await api('/api/console/live'));
   } catch (error) {
-    if (error.code === 'console-not-configured') state.view = 'advanced';
+    if (error.code === 'console-not-configured') {
+      state.view = 'advanced';
+      state.configured = false;
+    }
   }
-  await renderView();
+  const painted = renderView();
+  if (state.configured) schedulePoll(500);
+  await painted;
 }
 
 function panel(title, children = [], extra = {}) {
@@ -148,7 +161,7 @@ async function renderOverview(current) {
         card('Required checks', checks.length, checks.length ? 'Deferred checks remain untested.' : 'No acceptance checks are configured.'),
         card('Paid allowance remaining', `$${Number(data.ledger.remainingUsd).toFixed(4)}`, 'Unknown actuals retain their bounds.'),
       ]),
-      el('div', { class: 'actions' }, [el('button', { class: 'secondary', text: 'Refresh', onclick: renderView })]),
+      el('div', { class: 'actions' }, [el('button', { class: 'secondary', text: 'Refresh', onclick: () => renderView() })]),
     ]),
     panel('Runs', [runs.length ? runTable(runs) : empty('No runs recorded.')]),
     panel('Runtime readiness', [empty('Live runtime checks are not run on page load. Open Safety to refresh them explicitly.')]),
@@ -441,20 +454,146 @@ function paintState(view) {
   );
 }
 
-async function loadConsole(current) {
+/** What a request asks of the server: a Refresh waits for a read, a repaint reads nothing new, anything else reads behind the answer. */
+function refreshQuery(mode, first = '?') {
+  return mode.fresh ? `${first}refresh=wait` : mode.quiet ? `${first}refresh=none` : '';
+}
+
+async function loadConsole(current, mode) {
   try {
-    const view = await api('/api/console/view');
+    const view = await api(`/api/console/view${refreshQuery(mode)}`);
     if (!current()) return null;
     state.console = view;
+    state.fetched = view.board.freshness?.revision;
     paintState(view);
     return view;
   } catch (error) {
-    if (current()) {
+    if (current() && !mode.quiet) {
       state.console = null;
       paintState(null);
     }
     throw error;
   }
+}
+
+/* ---------------------------------------------------------- freshness, and repainting under the operator */
+
+const freshnessLine = document.querySelector('#freshness');
+
+function ago(seconds) {
+  if (seconds === undefined || seconds < 60) return 'just now';
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
+  return `${Math.round(seconds / 3600)} h ago`;
+}
+
+function paintFreshness(live) {
+  const parts = [live.readAt ? `${live.saved ? 'Saved snapshot, read' : 'Read'} ${ago(live.ageSeconds)}` : 'The store is not read yet'];
+  if (live.readingRecords) parts.push('reading local runs and scorecards');
+  if (live.refreshing) parts.push('refreshing');
+  else if (live.error) parts.push('the last refresh failed');
+  const text = parts.join(' · ');
+  if (freshnessLine.textContent !== text) freshnessLine.textContent = text;
+  freshnessLine.hidden = false;
+}
+
+let pollTimer;
+function schedulePoll(delay) {
+  window.clearTimeout(pollTimer);
+  pollTimer = window.setTimeout(poll, delay);
+}
+
+/** Ask the cheap endpoint whether anything moved, and repaint only then. */
+async function poll() {
+  let live;
+  try {
+    live = await api('/api/console/live');
+  } catch {
+    // What is on the screen may be old from here on; once the server answers, repaint.
+    freshnessLine.textContent = 'Not connected; this screen is not updating';
+    freshnessLine.hidden = false;
+    state.seen = undefined;
+    return schedulePoll(5000);
+  }
+  paintFreshness(live);
+  const behind = () => state.seen === undefined || live.revision > state.seen;
+  if (behind() && !state.rendering && !state.busy) {
+    await renderView({ quiet: true });
+    // A repaint that failed is not asked again until something else moves.
+    if (!state.skipped && behind()) state.seen = live.revision;
+  }
+  // Soon again while a read runs, or while a repaint is still owed.
+  schedulePoll(live.refreshing || live.readingRecords || behind() ? 1000 : 15000);
+}
+
+/** The controls and scrolled boxes under `app`, each named by what it is rather than by the node, which a repaint replaces. */
+function keyed() {
+  const count = new Map();
+  return [...app.querySelectorAll('input, textarea, select, button, a[href], summary, details, pre, [tabindex], .decision-list')].map((node) => {
+    const scope = node.closest('[data-key], [data-ref], [data-row], [data-run], [data-stage]')?.dataset || {};
+    const name = node.getAttribute('aria-label') ?? node.getAttribute('name') ?? node.getAttribute('placeholder') ?? node.dataset.action ?? (node.matches('button, a, summary') ? node.textContent : '');
+    const base = [scope.key ?? scope.ref ?? scope.row ?? scope.run ?? scope.stage ?? '', node.tagName, node.className, name].join('|');
+    count.set(base, (count.get(base) || 0) + 1);
+    return [`${base}|${count.get(base)}`, node];
+  });
+}
+
+/** What the operator has done to the screen: typed, chosen, focused, opened, scrolled. */
+function capture() {
+  const nodes = keyed();
+  const focused = nodes.find(([, node]) => node === document.activeElement);
+  return {
+    values: nodes.filter(([, node]) => node.dataset.dirty !== undefined).map(([key, node]) => [key, node.type === 'checkbox' ? node.checked : node.value]),
+    focus: focused?.[0],
+    selection: typeof focused?.[1].selectionStart === 'number' ? [focused[1].selectionStart, focused[1].selectionEnd] : null,
+    open: nodes.filter(([, node]) => node.open === true).map(([key]) => key),
+    scroll: nodes.filter(([, node]) => node.scrollTop > 0).map(([key, node]) => [key, node.scrollTop]),
+    y: window.scrollY,
+  };
+}
+
+function restore(kept) {
+  let nodes = new Map(keyed());
+  for (const [key, value] of kept.values) {
+    const node = nodes.get(key);
+    if (!node) continue;
+    if (node.type === 'checkbox') node.checked = value;
+    else node.value = value;
+    // The same events typing raises, so what depends on the value follows it.
+    node.dispatchEvent(new Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+  }
+  nodes = new Map(keyed());
+  for (const key of kept.open) if (nodes.has(key)) nodes.get(key).open = true;
+  for (const [key, top] of kept.scroll) if (nodes.has(key)) nodes.get(key).scrollTop = top;
+  const focused = nodes.get(kept.focus);
+  if (focused) {
+    focused.focus({ preventScroll: true });
+    if (kept.selection) focused.setSelectionRange(...kept.selection);
+  }
+  window.scrollTo(window.scrollX, kept.y);
+}
+
+for (const type of ['input', 'change']) app.addEventListener(type, (event) => { event.target.dataset.dirty = ''; }, true);
+
+/**
+ * Put a console view on the screen. A repaint the operator did not ask for keeps
+ * what they were doing, so the screen is built after that is noted: building may
+ * move a node out of the old one, which would blur it.
+ */
+function paint(current, mode, build) {
+  if (!current()) return;
+  if (mode.quiet && state.busy) {
+    state.skipped = true;
+    return;
+  }
+  const before = mode.quiet ? capture() : null;
+  app.replaceChildren(...build().filter(Boolean));
+  if (before) restore(before);
+  state.seen = state.fetched;
+}
+
+/** A node the operator may have worked in is carried across a repaint rather than rebuilt. */
+function kept(mode, key) {
+  return mode.quiet ? app.querySelector(`[data-key="${key}"]`) : null;
 }
 
 function notConfigured() {
@@ -472,7 +611,7 @@ function staleBanner(board) {
     board.snapshotAt
       ? `the latest GitHub read failed (${board.stale.error}). Showing the snapshot taken ${when(board.snapshotAt)}, ${age(board.stale.ageSeconds)}. No verdict is derived from it.`
       : `the GitHub read failed (${board.stale.error}) and there is no earlier snapshot to show.`,
-    el('button', { class: 'secondary', type: 'button', text: 'Refresh store', onclick: renderView }),
+    el('button', { class: 'secondary', type: 'button', text: 'Refresh store', onclick: () => renderView({ fresh: true }) }),
   ]);
 }
 
@@ -504,10 +643,11 @@ function decisionGroup(item) {
 function decisionItems(board) {
   return board.items.filter((item) => item.column === 'Needs you' || item.column === 'Ready to merge');
 }
-function decisionEvidence(data) {
+/** `past`: the evidence is what the operator last saw of an item that has since left the queue. */
+function decisionEvidence(data, past = false) {
   const nodes = (data.evidence || []).map((evidence) => el('section', { class: 'decision-document', 'aria-label': evidence.kind === 'review' ? 'Review and findings' : 'Current decision evidence' }, [
     el('h3', { text: evidence.kind === 'review' ? 'Review and findings' : evidence.kind === 'proposal' ? 'Proposed scope' : 'Assessment' }),
-    el('p', { class: 'small muted', text: `${evidence.current === true ? 'Current' : evidence.current === false ? 'Outdated · refresh before acting' : 'Currentness not confirmed'} · posted ${when(evidence.createdAt)}` }),
+    el('p', { class: 'small muted', text: `${past ? 'As you last saw it' : evidence.current === true ? (data.freshness?.saved ? 'Current in the saved snapshot' : 'Current') : evidence.current === false ? 'Outdated · refresh before acting' : 'Currentness not confirmed'} · posted ${when(evidence.createdAt)}` }),
     el('pre', { class: 'evidence-text', text: evidence.text }),
   ]));
   if (!nodes.length && data.review) nodes.push(el('section', { class: 'decision-document', 'aria-label': 'Review and findings' }, [
@@ -527,9 +667,12 @@ function selectDecision(ref) {
     document.querySelector('#decision-detail h2')?.focus({ preventScroll: true });
   });
 }
-function decisionDetail(data, board) {
+/** `gone`: the item left the queue while it was on screen; it stays readable and offers no action. */
+function decisionDetail(data, board, gone = false) {
   const { item } = data;
-  const section = el('section', { id: 'decision-detail', class: 'decision-detail', 'aria-label': 'Selected decision' });
+  const section = el('section', { id: 'decision-detail', class: 'decision-detail', 'aria-label': 'Selected decision', 'data-key': `detail:${item.ref}` });
+  section.shown = data;
+  const saved = Boolean(board.freshness?.saved || data.freshness?.saved);
   const title = el('h2', { tabindex: '-1', text: item.title });
   const back = el('button', { class: 'secondary back-to-queue', type: 'button', text: '← Back to queue', onclick: () => {
     document.querySelector('.decision-list [aria-current="true"]')?.focus();
@@ -537,24 +680,32 @@ function decisionDetail(data, board) {
   } });
   const meta = el('dl', { class: 'decision-meta' }, [
     el('div', {}, [el('dt', { text: 'Decision owner' }), el('dd', { text: item.column === 'Ready to merge' ? 'Merge stage' : 'Operator' })]),
-    el('div', {}, [el('dt', { text: 'Currentness' }), el('dd', { text: board.stale ? `Stale snapshot · ${age(board.stale.ageSeconds)}` : board.snapshotAt ? `Read ${when(board.snapshotAt)}` : 'Unknown' })]),
+    el('div', {}, [el('dt', { text: 'Currentness' }), el('dd', { text: gone ? 'As you last saw it' : board.stale ? `Stale snapshot · ${age(board.stale.ageSeconds)}` : saved ? `Saved snapshot · ${age(data.freshness.ageSeconds)}` : board.snapshotAt ? `Read ${when(board.snapshotAt)}` : 'Unknown' })]),
     el('div', {}, [el('dt', { text: 'Item age' }), el('dd', { text: data.itemAge ? `Opened ${when(data.itemAge)}${item.updatedAt ? ` · updated ${when(item.updatedAt)}` : ''}` : itemAge(item, board.snapshotAt) })]),
     el('div', {}, [el('dt', { text: 'Reference' }), el('dd', { text: item.ref })]),
   ]);
+  const now = gone ? board.items.find((i) => i.ref === item.ref) : undefined;
   const actionArea = el('footer', { class: 'decision-action' }, [
-    el('h3', { text: item.action === 'open' ? 'Next: human review on GitHub' : `Next: ${ACTION_LABEL[item.action] || 'review this decision'}` }),
-    el('p', { class: 'small', text: item.waitsFor || item.because }),
+    el('h3', { text: gone ? 'No longer waiting for you' : item.action === 'open' ? 'Next: human review on GitHub' : `Next: ${ACTION_LABEL[item.action] || 'review this decision'}` }),
+    el('p', { class: 'small', text: gone ? `${now ? `Now: ${now.because}. ` : ''}Pick another decision to continue.` : item.waitsFor || item.because }),
   ]);
-  if (state.decisionError) actionArea.append(el('div', { class: 'refusal', role: 'alert' }, [
+  // A refusal is said of the item it was given for, and of no other.
+  const refused = state.decisionError?.ref === item.ref ? state.decisionError.message : null;
+  const refusal = (message) => el('div', { class: 'refusal', role: 'alert' }, [
     el('strong', { text: 'Action refused · nothing changed' }),
-    el('p', { text: `${state.decisionError} Refresh the evidence and try again only if it is still current.` }),
-    el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: () => { state.decisionError = null; void renderView(); } }),
-  ]));
+    el('p', { text: `${message} Refresh the evidence and try again only if it is still current.` }),
+    el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: () => { state.decisionError = null; void renderView({ fresh: true }); } }),
+  ]);
+  if (refused) actionArea.append(refusal(refused));
   const requiredKind = item.action === 'apply-shaped' ? 'proposal' : item.action === 'apply-auto' ? 'assessment' : null;
   const missingEvidence = requiredKind && !(data.evidence || []).some((entry) => entry.kind === requiredKind && entry.text && entry.current === true);
-  if (board.stale || missingEvidence) actionArea.append(el('p', { class: 'refusal', text: board.stale ? 'Actions are unavailable while the store read is stale. Refresh after the connection recovers.' : item.action === 'apply-auto' ? 'Assessment evidence is unavailable. Refresh Inspect or read the current assessment before granting auto. You can still close as not planned.' : 'The current proposal is unavailable. Refresh to read it before deciding; closing as not planned remains available.' }));
+  const held = Boolean(board.stale) || saved;
+  if (!gone && (held || missingEvidence)) actionArea.append(el('p', { class: 'refusal', text: board.stale ? 'Actions are unavailable while the store read is stale. Refresh after the connection recovers.' : saved ? 'Actions are unavailable while this is a saved snapshot. They open once the store has been read.' : item.action === 'apply-auto' ? 'Assessment evidence is unavailable. Refresh Inspect or read the current assessment before granting auto. You can still close as not planned.' : 'The current proposal is unavailable. Refresh to read it before deciding; closing as not planned remains available.' }));
   const controls = el('div', { class: 'actions' });
-  if (item.action === 'open') controls.append(el('a', { class: 'secondary button-link', href: item.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open for human decision ↗' }));
+  if (gone) {
+    // What was typed stays where it can be read and copied.
+    if (state.answerDraft[item.ref]) actionArea.append(el('textarea', { 'aria-label': 'Your unsent answer', rows: '3', readonly: '' }, [state.answerDraft[item.ref]]));
+  } else if (item.action === 'open') controls.append(el('a', { class: 'secondary button-link', href: item.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open for human decision ↗' }));
   else if (item.action) {
     const answer = item.action === 'answer-escalation' ? el('textarea', { 'aria-label': 'Answer posted on the ticket', placeholder: 'Your answer, posted on the ticket', rows: '3' }) : null;
     if (answer) {
@@ -575,19 +726,20 @@ function decisionDetail(data, board) {
         state.decisionError = null;
         delete state.answerDraft[item.ref];
         showToast(`${item.ref}: ${result.data.did}`);
-        await renderView();
+        await renderView({ fresh: true });
       } catch (error) {
-        state.decisionError = error.message;
+        state.decisionError = { ref: item.ref, message: error.message };
+        // The operator may have moved on, and this pane with them.
+        if (state.decisionRef !== item.ref) showToast(`${item.ref}: ${error.message}`, true);
         controls.hidden = true;
         button.disabled = false;
-        const previous = actionArea.querySelector('.refusal[role="alert"]');
-        previous?.remove();
-        actionArea.insertBefore(el('div', { class: 'refusal', role: 'alert' }, [el('strong', { text: 'Action refused · nothing changed' }), el('p', { text: `${error.message} Refresh the evidence and try again only if it is still current.` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: () => { state.decisionError = null; void renderView(); } })]), controls);
+        actionArea.querySelector('.refusal[role="alert"]')?.remove();
+        actionArea.insertBefore(refusal(error.message), controls);
       }
     };
-    controls.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: act(item.action), ...(board.stale || missingEvidence ? { disabled: '' } : {}) }));
+    controls.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: act(item.action), ...(held || missingEvidence ? { disabled: '' } : {}) }));
     const alternative = ALTERNATIVE[item.action];
-    if (alternative) controls.append(el('button', { class: 'secondary', type: 'button', 'data-action': alternative, text: ACTION_LABEL[alternative], onclick: act(alternative), ...(board.stale ? { disabled: '' } : {}) }));
+    if (alternative) controls.append(el('button', { class: 'secondary', type: 'button', 'data-action': alternative, text: ACTION_LABEL[alternative], onclick: act(alternative), ...(held ? { disabled: '' } : {}) }));
   }
   controls.append(el('button', { class: 'secondary', type: 'button', text: 'Next decision →', onclick: () => {
     const items = decisionItems(board);
@@ -598,20 +750,38 @@ function decisionDetail(data, board) {
       selectDecision(next.ref);
     }
   } }));
-  if (state.decisionError) controls.hidden = true;
+  if (refused) controls.hidden = true;
   actionArea.append(controls);
-  section.append(el('header', { class: 'decision-detail-head' }, [back, el('span', { class: 'small muted', text: `${item.ref} · ${board.stale ? 'older evidence' : 'latest read'}` })]),
+  section.append(el('header', { class: 'decision-detail-head' }, [back, el('span', { class: 'small muted', text: `${item.ref} · ${gone ? 'as you last saw it' : board.stale ? 'older evidence' : saved ? 'saved read' : 'latest read'}` })]),
     el('p', { class: 'eyebrow', text: DECISION_GROUPS.find(([key]) => key === decisionGroup(item))?.[1] || 'Decision' }), title,
     el('p', { class: 'decision-because', text: item.because }), meta,
-    el('div', { class: 'decision-evidence' }, decisionEvidence(data)), actionArea);
+    el('div', { class: 'decision-evidence' }, decisionEvidence(data, gone)), actionArea);
   return section;
 }
-async function renderBoard(current) {
-  const view = await loadConsole(current);
+/** The selected decision's evidence, or why it cannot be shown; undefined when the screen has moved on. */
+async function decisionPane(current, ref, board, gone) {
+  if (gone) {
+    const data = app.querySelector(`[data-key="detail:${ref}"]`)?.shown;
+    return data ? decisionDetail(data, board, true) : el('section', { class: 'decision-detail pending', id: 'decision-detail', 'aria-label': 'Selected decision' }, [el('p', { text: `${ref} is no longer waiting for you. Pick another decision to continue.` })]);
+  }
+  try {
+    const data = await api(`/api/console/inspect?ref=${encodeURIComponent(ref)}&refresh=none`);
+    return current() && state.decisionRef === ref && data.item.ref === ref ? decisionDetail(data, board) : undefined;
+  } catch (error) {
+    if (!current() || state.decisionRef !== ref) return undefined;
+    return el('section', { class: 'decision-detail pending', id: 'decision-detail', 'aria-label': 'Selected decision' }, [el('p', { class: 'refusal', role: 'alert', text: `Evidence unavailable: ${error.message}. Refresh to retry; no action was taken.` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: () => renderView({ fresh: true }) })]);
+  }
+}
+
+async function renderBoard(current, mode) {
+  const view = await loadConsole(current, mode);
   if (!current()) return;
   const { board } = view;
   const decisions = decisionItems(board);
-  if (!decisions.some((item) => item.ref === state.decisionRef)) state.decisionRef = decisions[0]?.ref || null;
+  const listed = decisions.some((item) => item.ref === state.decisionRef);
+  // A repaint nobody asked for never puts another decision's buttons under the cursor.
+  const gone = !listed && mode.quiet && Boolean(state.decisionRef);
+  if (!listed && !gone) state.decisionRef = decisions[0]?.ref || null;
   const unknown = board.stale && !board.snapshotAt;
   const counts = Object.fromEntries(DECISION_GROUPS.map(([key]) => [key, key === 'all' ? decisions.length : decisions.filter((item) => decisionGroup(item) === key).length]));
   const heading = el('header', { class: 'workspace-heading' }, [
@@ -619,14 +789,14 @@ async function renderBoard(current) {
     el('div', { class: 'workspace-summary' }, [
       el('strong', { text: unknown ? '—' : String(board.counts['Needs you']) }),
       el('span', { text: unknown ? 'decisions unknown' : 'need your decision' }),
-      el('small', { text: unknown ? 'Merge readiness unknown · Store not yet read' : `${board.counts['Ready to merge']} ready for the merge stage · Store read ${when(board.snapshotAt)}` }),
+      el('small', { text: unknown ? 'Merge readiness unknown · Store not yet read' : `${board.counts['Ready to merge']} ready for the merge stage · ${board.freshness?.saved ? 'Saved snapshot from' : 'Store read'} ${when(board.snapshotAt)}` }),
     ]),
   ]);
-  if (!decisions.length) {
-    app.replaceChildren(...[staleBanner(board), pausedBanner(board), heading, panel(unknown ? 'Store unavailable' : 'No decisions waiting', [
+  if (!decisions.length && !gone) {
+    paint(current, mode, () => [staleBanner(board), pausedBanner(board), heading, panel(unknown ? 'Store unavailable' : 'No decisions waiting', [
       el('p', { text: unknown ? 'The store could not be read. Refresh to try again; no decision count is known.' : 'No decisions need you right now.' }),
-      el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: renderView }),
-    ])].filter(Boolean));
+      el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: () => renderView({ fresh: true }) }),
+    ])]);
     return;
   }
   const search = el('input', { type: 'search', placeholder: 'Title or issue number', 'aria-label': 'Find a decision', value: state.decisionSearch });
@@ -659,25 +829,24 @@ async function renderBoard(current) {
     `${activity.length} items outside the decision queue · `,
     el('button', { class: 'link', type: 'button', text: 'View activity', onclick: async () => { state.view = 'activity'; await renderView(); } }),
   ]) : null;
-  app.replaceChildren(...[staleBanner(board), pausedBanner(board), heading, layout, outside].filter(Boolean));
   const selectedRef = state.decisionRef;
-  if (selectedRef) {
-    try {
-      const data = await api(`/api/console/inspect?ref=${encodeURIComponent(selectedRef)}`);
-      if (current() && state.decisionRef === selectedRef && data.item.ref === selectedRef) layout.replaceChild(decisionDetail(data, board), layout.lastElementChild);
-    } catch (error) {
-      if (current() && state.decisionRef === selectedRef) layout.lastElementChild.replaceChildren(el('p', { class: 'refusal', role: 'alert', text: `Evidence unavailable: ${error.message}. Refresh to retry; no action was taken.` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: renderView }));
-    }
-  }
+  const screen = [staleBanner(board), pausedBanner(board), heading, layout, outside];
+  // A repaint changes the screen once, evidence and all; a visit shows the queue while the evidence loads.
+  if (!mode.quiet) paint(current, mode, () => screen);
+  const pane = selectedRef ? await decisionPane(current, selectedRef, board, gone) : undefined;
+  if (mode.quiet) {
+    if (pane) layout.replaceChild(pane, layout.lastElementChild);
+    paint(current, mode, () => screen);
+  } else if (pane) layout.replaceChild(pane, layout.lastElementChild);
 }
 
-async function renderActivity(current) {
-  const view = await loadConsole(current);
+async function renderActivity(current, mode) {
+  const view = await loadConsole(current, mode);
   if (!current()) return;
   const { board } = view;
   const items = board.items.filter((item) => !decisionItems(board).includes(item));
   const groups = ['Working', 'In review', 'not in play'];
-  app.replaceChildren(...[
+  paint(current, mode, () => [
     staleBanner(board),
     el('header', { class: 'workspace-heading' }, [el('div', {}, [el('p', { class: 'eyebrow', text: 'Operator workspace' }), el('h2', { text: 'Activity' }), el('p', { class: 'muted', text: 'Loop work and queued items, separate from decisions that need you.' })])]),
     el('section', { class: 'activity-list', 'aria-label': 'Loop and queued work' }, [
@@ -691,7 +860,7 @@ async function renderActivity(current) {
       ])),
       !items.length ? empty(board.stale && !board.snapshotAt ? 'Activity unknown until the store read recovers.' : 'No other work in this store.') : null,
     ]),
-  ].filter(Boolean));
+  ]);
 }
 
 function verdictFields(item) {
@@ -711,23 +880,31 @@ function verdictFields(item) {
   };
 }
 
-async function performAction(item, action, extra, row) {
+/** `expected` is the token of the row that was clicked: what the operator was looking at, not what is held now. */
+async function performAction(item, action, expected, extra, row) {
   row.classList.add('busy');
+  delete state.refusals[item.ref];
   try {
-    const inspected = await api(`/api/console/inspect?ref=${encodeURIComponent(item.ref)}`);
-    const result = await api('/api/console/actions', { method: 'POST', body: JSON.stringify({ ref: item.ref, action, expected: inspected.actionToken, ...extra }) });
+    const result = await api('/api/console/actions', { method: 'POST', body: JSON.stringify({ ref: item.ref, action, expected, ...extra }) });
     delete state.answerDraft[item.ref];
     showToast(`${item.ref}: ${result.data.did}${result.data.verdict ? ` · verdict ${result.data.verdict.verdict} recorded` : ''}`);
-    await renderView();
+    await renderView({ fresh: true });
   } catch (error) {
+    // Kept, so a repaint does not wipe the reason away.
+    state.refusals[item.ref] = error.message;
     row.classList.remove('busy');
-    const slot = row.querySelector('.refusal');
+    const slot = row.querySelector('.refusal[role="alert"]');
     slot.textContent = error.message;
     slot.hidden = false;
+    // The row may not be there after it is read again.
+    showToast(`${item.ref}: ${error.message}`, true);
+    await renderView({ quiet: true, fresh: true });
   }
 }
 
-function inboxRow(item, stale = false, missingAssessment = false) {
+/** `assessment` is what is known of the evidence an `apply-auto` grant needs: unknown until it has been read. */
+function inboxRow(item, held = false, assessment = undefined, expected = undefined) {
+  const missingAssessment = item.action === 'apply-auto' && assessment !== true;
   const row = el('li', { class: `inbox-row${item.column === 'Ready to merge' ? ' ready' : ''}`, 'data-ref': item.ref });
   const verdict = verdictFields(item);
   const answer = item.action === 'answer-escalation' ? el('textarea', { name: 'answer', placeholder: 'Your answer, posted on the ticket', rows: '3' }) : null;
@@ -739,51 +916,64 @@ function inboxRow(item, stale = false, missingAssessment = false) {
   if (item.action === 'open') {
     buttons.append(el('a', { class: 'secondary button-link', href: item.url, target: '_blank', rel: 'noreferrer', text: ACTION_LABEL.open }));
   } else {
-    buttons.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: () => performAction(item, item.action, {
+    buttons.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: () => performAction(item, item.action, expected, {
       ...(answer ? { text: state.answerDraft[item.ref] || answer.value } : {}), ...(verdict.read() ? { verdict: verdict.read() } : {}),
     }, row) }));
     const alt = ALTERNATIVE[item.action];
-    if (alt) buttons.append(el('button', { class: 'secondary', type: 'button', 'data-action': alt, text: ACTION_LABEL[alt], onclick: () => performAction(item, alt, verdict.read() ? { verdict: verdict.read() } : {}, row) }));
+    if (alt) buttons.append(el('button', { class: 'secondary', type: 'button', 'data-action': alt, text: ACTION_LABEL[alt], onclick: () => performAction(item, alt, expected, verdict.read() ? { verdict: verdict.read() } : {}, row) }));
   }
-  if (stale) for (const button of buttons.querySelectorAll('button[data-action]')) button.disabled = true;
+  if (held) for (const button of buttons.querySelectorAll('button[data-action]')) button.disabled = true;
   if (missingAssessment) buttons.querySelector('button[data-action="apply-auto"]').disabled = true;
   row.append(
     el('div', { class: 'inbox-main' }, [
       el('div', { class: 'inbox-title' }, [el('button', { class: 'link item-ref', type: 'button', text: item.ref, onclick: () => openInspect(item.ref) }), kindBadge(item), el('span', { text: ` ${item.title}` })]),
       el('p', { class: 'inbox-waits', text: `Waits for ${item.waitsFor}` }),
       el('p', { class: 'muted small', text: item.because }),
-      missingAssessment ? el('p', { class: 'refusal', text: 'Assessment evidence unavailable. Refresh or inspect the assessment before granting auto; closing as not planned remains available.' }) : null,
+      missingAssessment ? el('p', { class: 'refusal', text: assessment === undefined ? 'Reading the assessment…' : 'Assessment evidence unavailable. Refresh or inspect the assessment before granting auto; closing as not planned remains available.' }) : null,
       answer,
       verdict.node,
-      el('p', { class: 'refusal', role: 'alert', hidden: '' }),
+      el('p', { class: 'refusal', role: 'alert', text: state.refusals[item.ref] || '', ...(state.refusals[item.ref] ? {} : { hidden: '' }) }),
     ].filter(Boolean)),
     buttons,
   );
   return row;
 }
 
-async function renderInbox(current) {
-  const view = await loadConsole(current);
+async function renderInbox(current, mode) {
+  const view = await loadConsole(current, mode);
   if (!current()) return;
   const items = view.board.items.filter((i) => i.column === 'Needs you').sort((a, b) => rank(a) - rank(b));
   const ready = view.board.items.filter((i) => i.column === 'Ready to merge');
   const unknown = Boolean(view.board.stale) && !view.board.snapshotAt;
   const assessmentAvailable = new Map();
-  await Promise.all([...items, ...ready].filter((item) => item.action === 'apply-auto').map(async (item) => {
-    try {
-      const inspection = await api(`/api/console/inspect?ref=${encodeURIComponent(item.ref)}`);
-      assessmentAvailable.set(item.ref, inspection.evidence?.some((entry) => entry.kind === 'assessment' && entry.text && entry.current === true));
-    } catch { assessmentAvailable.set(item.ref, false); }
-  }));
-  if (!current()) return;
-  app.replaceChildren(...[
+  if (!mode.quiet) state.refusals = {};
+  // Without the records a ticket with a run in flight still looks like it waits on you.
+  const saved = Boolean(view.board.freshness?.saved);
+  const held = Boolean(view.board.stale) || saved || Boolean(view.board.freshness?.readingRecords);
+  const why = view.board.stale || !held ? null
+    : saved ? 'Actions are unavailable while this is a saved snapshot. They open once the store has been read.'
+      : 'Actions are unavailable until the local runs are read.';
+  const rows = (list) => list.map((item) => inboxRow(item, held, assessmentAvailable.get(item.ref), view.actionTokens?.[item.ref]));
+  const screen = () => [
     staleBanner(view.board),
-    el('div', { class: 'section-head' }, [el('h2', { text: unknown ? 'Needs you (unknown)' : `Needs you (${items.length})` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: renderView })]),
-    items.length ? el('ol', { class: 'inbox' }, items.map((item) => inboxRow(item, Boolean(view.board.stale), item.action === 'apply-auto' && !assessmentAvailable.get(item.ref))))
+    why ? el('p', { class: 'refusal', text: why }) : null,
+    el('div', { class: 'section-head' }, [el('h2', { text: unknown ? 'Needs you (unknown)' : `Needs you (${items.length})` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: () => renderView({ fresh: true }) })]),
+    items.length ? el('ol', { class: 'inbox' }, rows(items))
       : el('section', { class: 'panel quiet' }, [el('p', { text: unknown ? 'The store could not be read, so what waits on you is unknown. Refresh to try again.' : 'Inbox zero. Nothing waits on you.' })]),
     ready.length ? el('h2', { class: 'subhead', text: `Ready to merge (${ready.length}) — the loop merges these on its next pass` }) : null,
-    ready.length ? el('ol', { class: 'inbox' }, ready.map((item) => inboxRow(item, Boolean(view.board.stale), item.action === 'apply-auto' && !assessmentAvailable.get(item.ref)))) : null,
-  ].filter(Boolean));
+    ready.length ? el('ol', { class: 'inbox' }, rows(ready)) : null,
+  ];
+  // Checking an assessment reads GitHub, so a visit shows the inbox first and the grants follow.
+  const grants = [...items, ...ready].filter((item) => item.action === 'apply-auto');
+  const first = !mode.quiet && grants.length > 0;
+  if (first) paint(current, mode, screen);
+  await Promise.all(grants.map(async (item) => {
+    try {
+      const inspection = await api(`/api/console/inspect?ref=${encodeURIComponent(item.ref)}&refresh=none`);
+      assessmentAvailable.set(item.ref, inspection.evidence?.some((entry) => entry.kind === 'assessment' && entry.text && entry.current === true) === true);
+    } catch { assessmentAvailable.set(item.ref, false); }
+  }));
+  paint(current, first ? { ...mode, quiet: true } : mode, screen);
 }
 
 function policyTable(rows, kind, extraHead, inputs) {
@@ -795,7 +985,7 @@ function policyTable(rows, kind, extraHead, inputs) {
       try {
         const result = await api('/api/console/policy', { method: 'POST', body: JSON.stringify({ kind, ...fields.read() }) });
         showToast(`${result.data.opened ? 'Opened' : 'Updated'} PR #${result.data.pr} on ${result.data.branch}: ${result.data.live} → ${result.data.proposed}`);
-        await renderView();
+        await renderView({ fresh: true });
       } catch (error) {
         showToast(error.message, true);
         button.disabled = false;
@@ -812,15 +1002,17 @@ function policyTable(rows, kind, extraHead, inputs) {
   return table;
 }
 
-async function renderSteer(current) {
+async function renderSteer(current, mode) {
+  if (mode.quiet) await loadConsole(current, mode);
   let steer;
   try {
-    steer = await api('/api/console/steer');
+    steer = await api(`/api/console/steer${refreshQuery(mode)}`);
   } catch (error) {
     if (current() && error.code === 'console-not-configured') return app.replaceChildren(notConfigured());
     throw error;
   }
   if (!current()) return;
+  state.fetched = steer.freshness?.revision;
   const stopLines = policyTable(steer.policy.stopLines, 'stop-line', ['New value'], (row) => {
     const input = el('input', { type: 'number', min: '0', max: '20', value: /^\d+$/.test(row.live) ? row.live : '', 'aria-label': `New stop-line for ${row.key}` });
     return { cells: [el('td', {}, [input])], read: () => ({ label: row.key, value: Number(input.value) }) };
@@ -848,7 +1040,7 @@ async function renderSteer(current) {
         try {
           await api(`/api/console/stages/${stage}/${paused ? 'resume' : 'pause'}`, { method: 'POST', body: '{}' });
           showToast(`${stage} ${paused ? 'resumed' : 'paused'}; the next pass reads it`);
-          await renderView();
+          await renderView({ fresh: true });
         } catch (error) { showToast(error.message, true); }
       } }),
     ]);
@@ -862,7 +1054,7 @@ async function renderSteer(current) {
       try {
         const result = await api(`/api/console/runs/${run.id}/${running ? 'stop' : 'redispatch'}`, { method: 'POST', body: '{}' });
         showToast(running ? `Stopped ${run.id} (${result.data.taskId}), recorded as stopped by ${result.data.stoppedBy}` : `Redispatch of ${run.taskId} started (${result.id})`);
-        await renderView();
+        await renderView({ fresh: true });
       } catch (error) {
         showToast(error.message, true);
         button.disabled = false;
@@ -873,13 +1065,13 @@ async function renderSteer(current) {
     ]));
   }
 
-  app.replaceChildren(
+  paint(current, mode, () => [
     panel('Stop-lines', [el('p', { class: 'muted small', text: `Live from ${steer.policy.source}. A change opens a pull request against the base branch; the loop reads only merged policy.` }), stopLines]),
     panel('Stage tiers', [tiers]),
     panel('Loop limits', [limits]),
     panel('Stages', [stages]),
     panel('Runs', [steer.runs.length ? runs : empty('No loop runs recorded.')]),
-  );
+  ]);
 }
 
 function openInspect(ref) {
@@ -903,7 +1095,7 @@ function trustTable(trust) {
 }
 
 async function evidenceList(runId) {
-  const box = el('div', { class: 'evidence' }, [el('p', { class: 'muted small', text: `Run ${runId}` })]);
+  const box = el('div', { class: 'evidence', 'data-key': `run:${runId}` }, [el('p', { class: 'muted small', text: `Run ${runId}` })]);
   try {
     const files = await api(`/api/evidence/runs/${encodeURIComponent(runId)}`);
     const list = el('ul', { class: 'list' });
@@ -946,7 +1138,7 @@ function freezeForm(item) {
   fill();
   const words = el('textarea', { name: 'words', rows: '3', placeholder: 'What should have happened, in your words' });
   const result = el('div');
-  const form = el('form', { class: 'freeze' }, [
+  const form = el('form', { class: 'freeze', 'data-key': `freeze:${item.ref}` }, [
     el('div', { class: 'form-grid' }, [el('label', { text: 'Kind' }, [kind]), el('label', { text: 'Expected outcome' }, [expected])]),
     el('label', { text: 'The expectation, in your words' }, [words]),
     patternLabel,
@@ -971,23 +1163,25 @@ function freezeForm(item) {
   return form;
 }
 
-async function renderInspect(current) {
+async function renderInspect(current, mode) {
   const ref = state.inspectRef;
   if (!ref) {
-    const view = await loadConsole(current);
+    const view = await loadConsole(current, mode);
     if (!current()) return;
     const refInput = el('input', { name: 'ref', placeholder: 'PR #120 or #118', 'aria-label': 'Item to inspect' });
     const open = el('form', { class: 'inline-form' }, [refInput, el('button', { class: 'secondary', type: 'submit', text: 'Inspect' })]);
     open.addEventListener('submit', (event) => { event.preventDefault(); if (refInput.value.trim()) openInspect(refInput.value.trim()); });
-    app.replaceChildren(panel('Inspect', [
+    paint(current, mode, () => [panel('Inspect', [
       el('p', { class: 'muted', text: 'Pick an item on the Board or in the Inbox, choose one here, or name any item of the store — a merged pull request too.' }),
       open,
       el('ul', { class: 'off-list' }, view.board.items.map((i) => el('li', {}, [el('button', { class: 'link', type: 'button', text: i.ref, onclick: () => openInspect(i.ref) }), ` ${i.title} `, el('span', { class: 'muted', text: `· ${i.column}` })]))),
-    ]));
+    ])]);
     return;
   }
-  const data = await api(`/api/console/inspect?ref=${encodeURIComponent(ref)}`);
+  if (mode.quiet) await loadConsole(current, mode);
+  const data = await api(`/api/console/inspect?ref=${encodeURIComponent(ref)}${refreshQuery(mode, '&')}`);
   if (!current() || state.inspectRef !== ref) return;
+  state.fetched = data.freshness?.revision;
   const verdicts = (state.console?.board.verdicts || []).filter((v) => data.item.cards.includes(v.cardId));
   const cards = el('table', {}, [
     el('thead', {}, [el('tr', {}, ['Scorecard', 'Stage', 'Tier', 'Prompt', 'Status', 'Checks', 'Created'].map((h) => el('th', { text: h })))]),
@@ -1003,9 +1197,9 @@ async function renderInspect(current) {
     el('span', { class: `source ${v.source}`, text: v.source }), ` ${v.cardId} · ${v.verdict}${v.superseded ? ' · superseded, kept' : ''} — ${v.detail}`,
   ])));
   const trust = data.trust;
-  const runEvidence = data.run ? await evidenceList(data.run.id) : empty('No run recorded for this item.');
+  const runEvidence = data.run ? kept(mode, `run:${data.run.id}`) || await evidenceList(data.run.id) : empty('No run recorded for this item.');
   if (!current() || state.inspectRef !== ref) return;
-  app.replaceChildren(
+  paint(current, mode, () => [
     el('div', { class: 'section-head' }, [
       el('h2', { text: `${data.item.ref} ${data.item.title}` }),
       el('div', { class: 'actions' }, [el('a', { class: 'secondary button-link', href: data.item.url, target: '_blank', rel: 'noreferrer', text: 'Open on GitHub' }), el('button', { class: 'secondary', type: 'button', text: 'Inspect another', onclick: async () => { state.inspectRef = null; await renderView(); } })]),
@@ -1030,9 +1224,9 @@ async function renderInspect(current) {
     ]),
     panel('Freeze as case', [
       el('p', { class: 'muted small', text: 'Pins this item\'s inputs — head, base, ticket body hash, review marker, the prompt and tier behind the run — with the outcome you expect, into a new frozen suite version. A trial can then replay it against another prompt or tier.' }),
-      freezeForm(data.item),
+      kept(mode, `freeze:${data.item.ref}`) || freezeForm(data.item),
     ]),
-  );
+  ]);
 }
 
 /* ------------------------------------------------------------------ advanced: the earlier views, unchanged */
@@ -1049,23 +1243,41 @@ async function renderAdvanced(current) {
   }))));
 }
 
-async function renderView() {
+/**
+ * Draw the current view. `quiet` repaints what the server already holds, keeping
+ * the operator's place; `fresh` waits for a read made now.
+ */
+async function renderView({ quiet = false, fresh = false } = {}) {
   const generation = ++renderGeneration;
   const view = state.view;
   const current = () => generation === renderGeneration && state.view === view;
+  const mode = { quiet, fresh };
+  state.skipped = false;
+  // The Advanced views are the coordinator's own; only the header follows the store there.
+  if (quiet && view === 'advanced') {
+    await loadConsole(current, mode).catch(() => null);
+    return current();
+  }
   document.querySelectorAll('.nav .nav-button').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
-  app.replaceChildren(el('section', { class: 'panel loading' }, [el('p', { text: 'Loading…' })]));
+  // Waiting for a read takes the old screen down with it, so nothing on it can be acted on twice.
+  if (!quiet) app.replaceChildren(el('section', { class: 'panel loading' }, [el('p', { text: 'Loading…' })]));
+  // Anything the operator asked for may have started a read on the server: look soon.
+  if (!quiet && state.configured) schedulePoll(fresh ? 200 : 1000);
+  state.rendering = true;
   try {
-    if (view === 'board') await renderBoard(current);
-    if (view === 'inbox') await renderInbox(current);
-    if (view === 'activity') await renderActivity(current);
-    if (view === 'steer') await renderSteer(current);
-    if (view === 'inspect') await renderInspect(current);
+    if (view === 'board') await renderBoard(current, mode);
+    if (view === 'inbox') await renderInbox(current, mode);
+    if (view === 'activity') await renderActivity(current, mode);
+    if (view === 'steer') await renderSteer(current, mode);
+    if (view === 'inspect') await renderInspect(current, mode);
     if (view === 'advanced') await renderAdvanced(current);
   } catch (error) {
-    if (!current()) return false;
+    // A repaint that fails leaves the screen as it is; the freshness line says what the read did.
+    if (!current() || quiet) return current();
     if (error.code === 'console-not-configured') app.replaceChildren(notConfigured());
     else app.replaceChildren(panel('UI error', [el('p', { class: 'muted', text: error.message })]));
+  } finally {
+    if (generation === renderGeneration) state.rendering = false;
   }
   return current();
 }

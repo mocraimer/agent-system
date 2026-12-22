@@ -704,7 +704,7 @@ describe('reading GitHub into facts', () => {
     };
     const snap = await new GhSnapshotSource('o/r', gql).read({ issues: [], pulls: [900, 901, 902] });
     assert.deepEqual(snap.referencedPulls.map((p) => p.number), [901]);
-    assert.equal(queries.filter((q) => q.includes('p901:')).length, 3, 'asked again until no missing number was left');
+    assert.equal(queries.filter((q) => q.includes('p901:')).length, 4, 'asked again until no missing number was left, then once for its full fields');
     await assert.rejects(new GhSnapshotSource('o/r', () => Promise.reject(new Error('HTTP 502'))).read({ issues: [], pulls: [] }), /HTTP 502/);
   });
 

@@ -151,6 +151,8 @@ body { min-width: 0; }
 .nav-button { border-radius: .35rem; font-weight: 650; }
 .nav-button:hover, .nav-button.active { background: #eaf2e9; color: var(--accent); }
 .nav-count { background: var(--accent); }
+.header-meta { text-align: right; }
+.freshness { margin: .2rem 0 0; font-size: .78rem; color: var(--muted); }
 .content { max-width: 1540px; padding: clamp(1rem, 2.5vw, 2.5rem); }
 .panel, .card { box-shadow: none; border-radius: .5rem; }
 .primary { background: var(--accent); }

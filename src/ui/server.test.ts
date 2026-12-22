@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type {
   CoordinatorCommands, DispatchTaskInput, EvaluationView, EvidenceView, JobsView, ReadinessView, StatusRun, StatusView, UsageView,
 } from '../commands.js';
@@ -119,6 +120,32 @@ function mutationInit(sessionInfo: { cookie: string; csrf: string }, body: unkno
     body: JSON.stringify(body),
   };
 }
+
+describe('closing the server', () => {
+  it('ends a connection that is still asking, so a page left open does not hold the process', async () => {
+    await start();
+    const socket = connect(handle!.port, '127.0.0.1');
+    await once(socket, 'connect');
+    let answered = '';
+    socket.on('data', (chunk: Buffer) => { answered += chunk.toString(); });
+    const head = `GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:${handle!.port}\r\n`;
+    socket.write(`${head}\r\n`);
+    await once(socket, 'data');
+    answered = '';
+    // The page's next request, half sent, is one the close has to wait for.
+    socket.write(head);
+    await sleep(100);
+    // The client never ends the connection itself; the server has to.
+    const done = Promise.all([handle!.close(), once(socket, 'end')]);
+    handle = undefined;
+    socket.write('\r\n');
+    const ended = await Promise.race([done.then(() => true), sleep(2_000, false)]);
+    socket.destroy();
+    assert.match(answered, /^HTTP\/1\.1 401/);
+    assert.match(answered, /Connection: close/i);
+    assert.equal(ended, true);
+  });
+});
 
 describe('loopback UI authentication', () => {
   // Holds the decision in docs/adr/20260918-local-console-and-proposing-improve.md.
@@ -239,11 +266,15 @@ describe('bounded evidence access', () => {
 
 describe('console routes act only through the console command layer', () => {
   let consoleCalls: Array<[string, string, unknown]> = [];
+  let consoleReads: Array<[string, string | undefined]> = [];
   const board = { repo: 'owner/repo', state: { name: 'Nothing to do', because: 'idle' }, items: [], counts: {}, verdicts: [], paused: {} };
+  const freshness = { revision: 3, refreshing: true, saved: true, readAt: '2026-09-18T12:00:00Z', ageSeconds: 60 };
   const fakeConsole = (): ConsoleCommands => ({
-    view: async () => ({ board, policy: { source: 's', stopLines: [], tiers: [], limits: [], ladder: [] } }) as never,
-    inspect: async (ref: string) => ({ item: { ref } }) as never,
-    steer: async () => ({ policy: {}, paused: {}, stages: [], runs: [] }) as never,
+    start: () => { consoleCalls.push(['start', '', undefined]); },
+    freshness: () => freshness,
+    view: async (options) => { consoleReads.push(['view', options?.refresh]); return { board, policy: { source: 's', stopLines: [], tiers: [], limits: [], ladder: [] } } as never; },
+    inspect: async (ref: string, options) => { consoleReads.push([ref, options?.refresh]); return { item: { ref } } as never; },
+    steer: async (options) => { consoleReads.push(['steer', options?.refresh]); return { policy: {}, paused: {}, stages: [], runs: [] } as never; },
     act: async (actor, input) => { consoleCalls.push(['act', actor.id, input]); return { ref: input.ref, action: input.action, did: 'done', buildIdentity: { loaded: null, onDisk: null, selectedCoordinator: null, loadedMatchesDisk: null, loadedMatchesSelected: null } }; },
     propose: async (actor, change) => { consoleCalls.push(['propose', actor.id, change]); return { branch: 'b', pr: 1, commit: 'c', opened: true, live: '4', proposed: '5' }; },
     pause: (actor, stage, paused) => { consoleCalls.push(['pause', actor.id, { stage, paused }]); return {}; },
@@ -254,8 +285,23 @@ describe('console routes act only through the console command layer', () => {
 
   async function startConsole(withConsole = true): Promise<void> {
     consoleCalls = [];
+    consoleReads = [];
     handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, ...(withConsole ? { console: fakeConsole() } : {}) });
+    // The server began the first read before any browser arrived.
+    assert.deepEqual(consoleCalls.splice(0).map(([name]) => name), withConsole ? ['start'] : []);
   }
+
+  it('serves freshness without reading, and passes the browser only the choice of how fresh an answer must be', async () => {
+    await startConsole();
+    assert.equal((await request('/api/console/live')).status, 401);
+    const current = await session();
+    const get = (path: string) => request(path, { headers: { Cookie: current.cookie } });
+    assert.deepEqual(await (await get('/api/console/live')).json(), freshness);
+    assert.deepEqual(consoleReads, []);
+    for (const path of ['/api/console/view', '/api/console/view?refresh=wait', '/api/console/steer?refresh=none', '/api/console/inspect?ref=%2312&refresh=none']) assert.equal((await get(path)).status, 200, path);
+    assert.deepEqual(consoleReads, [['view', undefined], ['view', 'wait'], ['steer', 'none'], ['#12', 'none']]);
+    assert.equal((await get('/api/console/view?refresh=never')).status, 422);
+  });
 
   const WRITES: Array<[string, unknown]> = [
     ['/api/console/actions', { ref: '#12', action: 'apply-shaped', expected: 'a'.repeat(64) }],
@@ -270,7 +316,7 @@ describe('console routes act only through the console command layer', () => {
 
   it('refuses every console route without a session, and every console write without the CSRF token', async () => {
     await startConsole();
-    for (const path of ['/api/console/view', '/api/console/steer', '/api/console/inspect?ref=%2312']) {
+    for (const path of ['/api/console/view', '/api/console/steer', '/api/console/inspect?ref=%2312', '/api/console/live']) {
       assert.equal((await request(path)).status, 401, path);
     }
     const current = await session();
@@ -349,7 +395,7 @@ describe('console routes act only through the console command layer', () => {
       console: createConsoleCommands({ target: await consoleTarget(repo, store), store, git: repo, coordinator: fakeCommands(),
         mergeStage: async () => ({ produced: false, summary: 'not ready' }) }) });
     const current = await session();
-    const inspect = async () => (await (await request('/api/console/inspect?ref=%2312', { headers: { Cookie: current.cookie } })).json()) as { actionToken: string; evidence: Array<{ text: string; current: boolean }> };
+    const inspect = async () => (await (await request('/api/console/inspect?ref=%2312&refresh=wait', { headers: { Cookie: current.cookie } })).json()) as { actionToken: string; evidence: Array<{ text: string; current: boolean }> };
     const first = await inspect();
     assert.match(first.evidence[0]!.text, /the draft/);
     assert.equal(first.evidence[0]!.current, true);

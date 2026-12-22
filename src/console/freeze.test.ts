@@ -19,6 +19,9 @@ import { FileStore } from './file-store.js';
 import { consoleTarget } from './service.js';
 import { fixtureTargetRepo, issue, pull, review, RULES, snapshot, writeStoreFile } from './testkit.js';
 
+/** These tests change the store under the console, so each read asks for one made after that. */
+const FRESH = { refresh: 'wait' as const };
+
 let box: Sandbox;
 let dir: string;
 beforeEach(() => { box = sandbox(); writeFloor(FIXTURE_FLOOR); dir = mkdtempSync(join(tmpdir(), 'console-freeze-')); });
@@ -50,7 +53,7 @@ describe('Freeze as case from Inspect', () => {
       loop: { stage: 'review', item: 'PR #659', workType: 'untyped' },
     } as RunRecord;
     saveRun(attempt);
-    const inspected = await c.inspect('PR #659');
+    const inspected = await c.inspect('PR #659', FRESH);
     assert.equal(inspected.attempts[0]?.id, attempt.id);
     assert.equal(inspected.run?.delivery?.status, 'unverified');
     assert.equal(inspected.run?.build?.digest, 'a'.repeat(64));

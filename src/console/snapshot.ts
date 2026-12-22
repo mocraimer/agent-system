@@ -1,11 +1,14 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { digest } from '../core/store.js';
 import { runGh, WRITER_FIELDS, writers } from '../loop/github.js';
 import { actorLogin } from '../loop/actor.js';
 import { HISTORY_FIELDS, textHistory } from '../loop/grant.js';
 import type { Comment } from '../loop/github.js';
 import { loopAccountNamed } from '../loop/markers.js';
 import type { LoopAccount } from '../loop/markers.js';
+import { readClosed, retryingOnce } from './closed.js';
+import type { Gql } from './closed.js';
 
 /**
  * What the console knows about the target store, read from GitHub in one go.
@@ -108,11 +111,13 @@ export interface StoreSnapshot {
   /** Closed issues and merged or closed pull requests the coordinator's records name. */
   referencedIssues: IssueFact[];
   referencedPulls: PullFact[];
+  /** A digest of the field selections this was read with; only a read with the same ones may reuse its items. */
+  fields?: string;
 }
 
-/** A read of the store, with the numbers of closed items worth reading too. */
+/** A read of the store, with the numbers of closed items worth reading too and the last good read, to reuse from. */
 export interface SnapshotSource {
-  read(referenced: { issues: number[]; pulls: number[] }): Promise<StoreSnapshot>;
+  read(referenced: { issues: number[]; pulls: number[] }, previous?: StoreSnapshot): Promise<StoreSnapshot>;
 }
 
 /* ------------------------------------------------------------------ GitHub */
@@ -191,76 +196,49 @@ export function toPullFact(raw: Raw): PullFact {
   };
 }
 
-type Gql = (query: string, variables: Record<string, string>) => Promise<Raw>;
+/** How long the console waits for one answer from GitHub before it calls the read failed. */
+export const GH_READ_LIMIT_MS = 60_000;
 
-const ghGraphql: Gql = async (query, variables) => {
+/** A query through `gh`, stopped after `limitMs`. */
+export const ghGraphql = (limitMs: number): Gql => async (query, variables) => {
   const args = ['api', 'graphql', '-f', `query=${query}`];
   for (const [k, v] of Object.entries(variables)) args.push('-F', `${k}=${v}`);
-  const parsed = JSON.parse(await runGh(args)) as { data?: Raw; errors?: Array<{ message?: string }> };
+  const parsed = JSON.parse(await runGh(args, undefined, limitMs)) as { data?: Raw; errors?: Array<{ message?: string }> };
   if (parsed.errors?.length) throw new Error(`GitHub GraphQL: ${parsed.errors.map((e) => e.message).join('; ')}`);
   return parsed.data ?? {};
 };
 
-/** Reads the store through the operator's `gh` login: paged open items, then the named closed ones in one query. */
+/** Reads the store through the operator's `gh` login: paged open items, then the named closed ones. */
 export class GhSnapshotSource implements SnapshotSource {
-  constructor(readonly repo: string, private readonly gql: Gql = ghGraphql, private readonly now: () => Date = () => new Date()) {}
+  private readonly query: Gql = retryingOnce((query, variables) => this.gql(query, variables));
 
-  async read(referenced: { issues: number[]; pulls: number[] }): Promise<StoreSnapshot> {
+  constructor(readonly repo: string, private readonly gql: Gql = ghGraphql(GH_READ_LIMIT_MS), private readonly now: () => Date = () => new Date()) {}
+
+  async read(referenced: { issues: number[]; pulls: number[] }, previous?: StoreSnapshot): Promise<StoreSnapshot> {
     const [owner, name] = this.repo.split('/') as [string, string];
-    const viewer = await this.gql('query { viewer { login } }', {});
+    const [viewer, issues, pulls] = await Promise.all([
+      this.query('query { viewer { login } }', {}),
+      this.paged('issues', ISSUE_FIELDS, owner, name),
+      this.paged('pullRequests', PULL_FIELDS, owner, name),
+    ]);
     const account = (viewer['viewer'] as { login?: unknown } | undefined)?.login;
-    const issues = await this.paged('issues', ISSUE_FIELDS, owner, name);
-    const pulls = await this.paged('pullRequests', PULL_FIELDS, owner, name);
     const openIssues = new Set(issues.map((i) => Number(i['number'])));
     const openPulls = new Set(pulls.map((p) => Number(p['number'])));
-    let wantIssues = [...new Set(referenced.issues)].filter((n) => !openIssues.has(n) && !openPulls.has(n));
-    let wantPulls = [...new Set(referenced.pulls)].filter((n) => !openPulls.has(n));
-    // One aliased query for every closed item a record names, and for the closed
-    // pull requests from each open ticket's `ticket/<n>` branch — a claimed ticket
-    // whose pull request merged is waiting on a person to close it. An issue number
-    // that is really a pull request comes back null from `issue(number:)` and is dropped.
-    const query = (): string => {
-      const parts = [
-        ...wantIssues.map((n) => `i${n}: issue(number: ${n}) { ${ISSUE_FIELDS} }`),
-        ...wantPulls.map((n) => `p${n}: pullRequest(number: ${n}) { ${PULL_FIELDS} }`),
-        ...[...openIssues].map((n) => `t${n}: pullRequests(headRefName: "ticket/${n}", states: [MERGED, CLOSED], last: 5) { nodes { ${PULL_FIELDS} } }`),
-      ];
-      return parts.length === 0 ? '' : `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join('\n')} } }`;
-    };
-    // A number a record names that GitHub has no such item for — a deleted issue,
-    // a pull request number that was an issue — fails the whole query, and the error
-    // names only some of them. Drop those named and ask again, until none is left;
-    // any other error is a failed read.
-    let data: Raw = {};
-    for (;;) {
-      try {
-        data = query() ? await this.gql(query(), { owner, name }) : {};
-        break;
-      } catch (err) {
-        const missing = (kind: string): Set<number> => new Set([...String(err instanceof Error ? err.message : err)
-          .matchAll(new RegExp(`Could not resolve to an? ${kind} with the number of (\\d+)`, 'g'))].map((m) => Number(m[1])));
-        const gonePulls = missing('PullRequest');
-        const goneIssues = missing('Issue');
-        const before = wantPulls.length + wantIssues.length;
-        wantPulls = wantPulls.filter((n) => !gonePulls.has(n));
-        wantIssues = wantIssues.filter((n) => !goneIssues.has(n));
-        if (wantPulls.length + wantIssues.length === before) throw err;
-      }
-    }
-    const repo = (data['repository'] ?? {}) as Record<string, Raw | null>;
-    const refIssues = wantIssues.map((n) => repo[`i${n}`]).filter((r): r is Raw => r != null).map(toIssueFact);
-    const refPulls = [
-      ...wantPulls.map((n) => repo[`p${n}`]).filter((r): r is Raw => r != null),
-      ...[...openIssues].flatMap((n) => nodes(repo[`t${n}`])),
-    ].map(toPullFact).filter((p, i, all) => all.findIndex((q) => q.number === p.number) === i);
+    const fields = digest(ISSUE_FIELDS + PULL_FIELDS);
+    const closed = await readClosed(this.query, { owner, name }, {
+      issues: [...new Set(referenced.issues)].filter((n) => !openIssues.has(n) && !openPulls.has(n)),
+      pulls: [...new Set(referenced.pulls)].filter((n) => !openPulls.has(n)),
+      branches: [...openIssues],
+    }, previous?.repo === this.repo && previous.fields === fields ? previous : undefined,
+    { fields: ISSUE_FIELDS, fact: toIssueFact }, { fields: PULL_FIELDS, fact: toPullFact });
     return {
       repo: this.repo,
       takenAt: this.now().toISOString(),
       ...(typeof account === 'string' && account !== '' ? { account: loopAccountNamed(account) } : {}),
       issues: issues.map(toIssueFact),
       pulls: pulls.map(toPullFact),
-      referencedIssues: refIssues,
-      referencedPulls: refPulls,
+      ...closed,
+      fields,
     };
   }
 
@@ -272,7 +250,7 @@ export class GhSnapshotSource implements SnapshotSource {
       const after = cursor ? ', after: $cursor' : '';
       const query = `query($owner: String!, $name: String!${cursor ? ', $cursor: String!' : ''}) { repository(owner: $owner, name: $name) {
         ${field}(states: OPEN, first: ${field === 'issues' ? 50 : 30}${after}) { pageInfo { hasNextPage endCursor } nodes { ${fields} } } } }`;
-      const data = await this.gql(query, { owner, name, ...(cursor ? { cursor } : {}) });
+      const data = await this.query(query, { owner, name, ...(cursor ? { cursor } : {}) });
       const conn = ((data['repository'] as Raw | undefined)?.[field] ?? {}) as { pageInfo?: { hasNextPage?: boolean; endCursor?: string }; nodes?: Raw[] };
       out.push(...(conn.nodes ?? []).filter((n) => n !== null));
       if (!conn.pageInfo?.hasNextPage || !conn.pageInfo.endCursor) return out;
@@ -300,7 +278,7 @@ export class LastGoodSnapshot {
 
   async refresh(referenced: { issues: number[]; pulls: number[] }): Promise<SnapshotRead> {
     try {
-      const snapshot = await this.source.read(referenced);
+      const snapshot = await this.source.read(referenced, this.last());
       mkdirSync(dirname(this.path), { recursive: true });
       writeFileSync(`${this.path}.tmp`, JSON.stringify(snapshot), 'utf8');
       renameSync(`${this.path}.tmp`, this.path);

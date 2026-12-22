@@ -127,7 +127,7 @@ export function attemptEvidencePins(run: RunRecord): Record<string, string> {
   return pins;
 }
 
-const runsDir = (): string => join(stateRoot(), 'runs');
+export const runsDir = (): string => join(stateRoot(), 'runs');
 
 export function listRuns(): RunRecord[] {
   return listRecords<RunRecord>('run', runsDir());

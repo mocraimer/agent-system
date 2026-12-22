@@ -210,6 +210,7 @@ export interface Scorecard {
 }
 
 const dir = (): string => join(stateRoot(), 'scorecards');
+export { dir as scorecardsDir };
 
 export function listScorecards(): Scorecard[] {
   return listRecords<Scorecard>('scorecard', dir());
