@@ -10,7 +10,7 @@ import type { Sandbox } from '../core/testkit.js';
 import { getScorecard, saveScorecard } from '../eval/scorecard.js';
 import { GitRepo } from '../loop/git.js';
 import { NEEDS_HUMAN_LABEL } from '../loop/labels.js';
-import { renderFaultMarker, renderReviewMarker, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
+import { renderFaultMarker, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import type { ActResult } from '../loop/types.js';
 import { assessmentGrantsTicket, createConsoleCommands } from './commands.js';
