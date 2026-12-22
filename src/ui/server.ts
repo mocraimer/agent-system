@@ -4,6 +4,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
+import type { Socket } from 'node:net';
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 
 import {
@@ -122,6 +123,10 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     });
   });
 
+  // A browser opens spare connections ahead of need. Node waits for one that never sent a request, so closing drops them itself.
+  const unused = new Set<Socket>();
+  server.on('connection', (socket) => { unused.add(socket); socket.once('close', () => unused.delete(socket)); });
+  server.on('request', (req) => unused.delete(req.socket));
   server.listen({ host: HOST, port });
   await once(server, 'listening');
   const address = server.address();
@@ -138,6 +143,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       for (const session of sessions.values()) sessions.delete(session.id);
       await new Promise<void>((resolveClose, reject) => {
         server.close((err) => err ? reject(err) : resolveClose());
+        for (const socket of unused) socket.destroy();
       });
     },
   };

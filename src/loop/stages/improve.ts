@@ -112,7 +112,7 @@ const templateOf = (stage: string): PromptStage | undefined => {
 
 function weeklyBound(policy: LoopPolicy, stage: string, runtime: string, model: string, effort: string): number | null {
   if (stage === 'review') {
-    return policy.reviewLadder.find((t) => t.runtime === runtime && t.model === model && t.effort === effort)?.weeklyPercent ?? null;
+    return [...policy.reviewLadder, ...policy.effortBands].find((t) => t.runtime === runtime && t.model === model && t.effort === effort)?.weeklyPercent ?? null;
   }
   return stageRow(policy, stage, runtime, model, effort)?.weeklyPercent ?? null;
 }

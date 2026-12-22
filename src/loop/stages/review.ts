@@ -12,7 +12,7 @@ import {
 } from '../markers.js';
 import type { LoopAccount, LoopText } from '../markers.js';
 import type { Family, LoopPolicy, ReviewTier } from '../policy.js';
-import { familyOf, optionalNumericLimit, reviewTiersFor, rung, tierLabel } from '../policy.js';
+import { atSize, familyOf, optionalNumericLimit, reviewTiersFor, rung, sizeLeavesOut, sizeMatters, tierLabel } from '../policy.js';
 import { reviewPrompt } from '../prompts.js';
 import { renderReviewComment, reviewNext, reviewSummary } from '../review-comment.js';
 import { newResultToken, parseReviewResult } from '../review-result.js';
@@ -179,6 +179,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
   const pulls = ctx.pulls.filter((p) => p.baseRefName === ctx.base).sort((a, b) => a.number - b.number);
   const outside = outsideReviewRules(ctx.policy);
   const recovering = new Set<string>();
+  const tiersOf = new Map<string, ReviewTier[]>();
   await eachPull(plan, pulls, async (pr) => {
     const ref = `PR #${pr.number}`;
     const stopLine = await stopLineOfPull(ctx, pr);
@@ -217,13 +218,16 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
       }
     }
 
+    const reviewed = newest && markerAt(newest, head) && !needsFreshReview ? newest : undefined;
+    if (reviewed?.independent) { skip(`reviewed at head (findings=${reviewed.findings})`); return; }
+
     const { family, basis } = await authorFamily(ctx, pr);
-    const tiers = independentFirst(reviewTiersFor(ctx.policy, family), family);
+    const { tiers, sizing } = await tiersFor(ctx, pr, family);
+    tiersOf.set(ref, tiers);
     const taskBase = `loop-review-pr${pr.number}-${short(head)}`;
 
     let notIndependent: ({ reason: string; causes: BlockCause[] } & HeldBy) | undefined;
-    if (newest && markerAt(newest, head) && !needsFreshReview) {
-      if (newest.independent) { skip(`reviewed at head (findings=${newest.findings})`); return; }
+    if (reviewed) {
       // Reviewed at head, but not independently. That stands only while no
       // independent tier is reachable; once one is, the review is redone by it.
       const reachable = await firstReachable(ctx, tiers.filter((t) => independentOf(t, family)), taskBase);
@@ -233,11 +237,11 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
       // forbids. A review from before independence was recorded states nothing.
       const reviewComment = [...comments].reverse().find((c) => parseReviewMarkers(c).length > 0);
       const byLoop = reviewComment !== undefined && ctx.commands.wroteComment(reviewComment.id);
-      if (newest.stated && !byLoop) {
+      if (reviewed.stated && !byLoop) {
         plan.faults.push({
           stage: 'review', kind: 'breach', subject: ref,
           detail: 'the newest review at head is marked independent=no and was not the loop\'s fallback',
-          evidence: `marker sha=${newest.sha} independent=no reviewer=${newest.reviewer ?? 'unnamed'}; author family ${family} (${basis}); comment ${reviewComment?.id ?? 'unknown'}`,
+          evidence: `marker sha=${reviewed.sha} independent=no reviewer=${reviewed.reviewer ?? 'unnamed'}; author family ${family} (${basis}); comment ${reviewComment?.id ?? 'unknown'}`,
         });
       }
       if (!reachable.tier) {
@@ -308,7 +312,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
     const item: Item = {
       ref,
       stopLine,
-      decision: { kind: 'dispatch', detail: `${newest ? `last reviewed at ${short(newest.sha)}` : 'never reviewed'}; author ${family} (${basis})${unadopted ? `; ${unadopted}` : ''}` },
+      decision: { kind: 'dispatch', detail: `${newest ? `last reviewed at ${short(newest.sha)}` : 'never reviewed'}; author ${family} (${basis})${sizing}${unadopted ? `; ${unadopted}` : ''}` },
     };
     item.act = () => reviewOne(ctx, pr, family, tiers, taskBase, stopLine.workType, stopLine.rung, priorContext);
     plan.items.push(item);
@@ -321,13 +325,31 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
       const pr = pulls.find((p) => `PR #${p.number}` === item.ref)!;
       const { family } = await authorFamily(ctx, pr);
       const taskBase = `loop-review-pr${pr.number}-${short(pr.headRefOid)}`;
-      const reachable = await firstReachable(ctx, independentFirst(reviewTiersFor(ctx.policy, family), family), taskBase);
+      const reachable = await firstReachable(ctx, tiersOf.get(item.ref)!, taskBase);
       item.decision = reachable.tier
         ? { kind: 'dispatch', detail: `${item.decision.detail}; would review on ${tierLabel(reachable.tier)}, independent=${independentOf(reachable.tier, family) ? 'yes' : 'no'}` }
         : { kind: 'blocked', reason: `tier unavailable: ${reachable.reasons.join('; ')}`, causes: reachable.causes, ...reachable.held };
     }
   }
   return plan;
+}
+
+/**
+ * The tiers that may review this pull request, independent ones first, each at the effort its size
+ * calls for. When the size cannot be read, the ladder's own rows stand.
+ */
+async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family): Promise<{ tiers: ReviewTier[]; sizing: string }> {
+  const tiers = independentFirst(reviewTiersFor(ctx.policy, family), family);
+  if (!sizeMatters(ctx.policy, tiers)) return { tiers, sizing: '' };
+  try {
+    await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`]);
+    const size = await ctx.repo.changeSize(`origin/${ctx.base}`, pr.headRefOid, sizeLeavesOut(ctx.policy));
+    return { tiers: atSize(ctx.policy, tiers, size), sizing: `; changes ${size.lines === Infinity ? 'a binary file and so an unknown number of' : size.lines} lines in ${size.files} files` };
+  } catch (err) {
+    const why = (err instanceof Error ? err.message : String(err)).split('\n')[0]!;
+    ctx.log(`review: PR #${pr.number}: its size could not be read (${why}), so the review ladder's own effort stands`);
+    return { tiers, sizing: '; size unreadable' };
+  }
 }
 
 async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; reasons: string[]; causes: BlockCause[]; held: HeldBy }> {

@@ -63,6 +63,19 @@ export interface ReviewTier extends Tier {
   order: number;
 }
 
+/** How much a pull request changes, without the paths the store configuration leaves out. */
+export interface ReviewSize {
+  /** Lines added plus lines removed; Infinity with a binary file, whose lines git does not count. */
+  lines: number;
+  files: number;
+}
+
+/** One row of "Review effort by size": the effort a model reviews a pull request up to this size at. */
+export interface EffortBand extends Tier {
+  /** The largest size this row takes; Infinity for `any`. */
+  upTo: ReviewSize;
+}
+
 export interface LoopPolicy {
   /** Where it was read from: path and the commit it was read at. */
   source: string;
@@ -75,6 +88,8 @@ export interface LoopPolicy {
   /** Every option a stage may run on, one row per runtime, in table order. */
   stageTiers: Map<string, Tier[]>;
   reviewLadder: ReviewTier[];
+  /** Smallest size first for each model; empty when the store configuration has no such table. */
+  effortBands: EffortBand[];
   limits: Map<string, Sourced<string>>;
   protocol: Protocol;
 }
@@ -242,6 +257,22 @@ function parse(text: string, source: string): LoopPolicy {
     return { author, order: int(order, row, 'Order'), ...tier(rest, row) };
   }).sort((a, b) => (a.author === b.author ? a.order - b.order : a.author.localeCompare(b.author)));
 
+  const effortBands: EffortBand[] = [];
+  for (const row of optionalTableUnder(lines, 'Review effort by size', path)) {
+    const [rt, model, effort, upToLines, upToFiles, ...bounds] = row.cells;
+    const upTo = (cell: string | undefined, what: string): number => (cell === 'any' ? Infinity : int(cell, row, what));
+    const band: EffortBand = {
+      ...tier([rt ?? '', model ?? '', effort ?? '', ...bounds], row),
+      upTo: { lines: upTo(upToLines, 'Up to lines'), files: upTo(upToFiles, 'Up to files') },
+    };
+    if (!reviewLadder.some((t) => sameModel(t, band))) throw new PolicyError(`No Review ladder row runs ${band.model} on ${band.runtime}, in ${row.line}`);
+    const before = effortBands.findLast((b) => sameModel(b, band));
+    if (before && (band.upTo.lines < before.upTo.lines || band.upTo.files < before.upTo.files)) {
+      throw new PolicyError(`A model's rows go from the smallest size to the largest, but ${row.line} comes after ${before.line}`);
+    }
+    effortBands.push(band);
+  }
+
   const limits = new Map<string, Sourced<string>>();
   for (const row of tableUnder(lines, 'Loop limits', path)) {
     limits.set(row.cells[0] ?? '', { value: row.cells[1] ?? '', line: row.line });
@@ -259,7 +290,7 @@ function parse(text: string, source: string): LoopPolicy {
     throw new PolicyError(`"${SHAPE_GRANTS_ROW}" is ${grants.value}, but the Stage tiers table has no shape-review rows to review a proposal on, in ${grants.line}`);
   }
 
-  return { source, rungs, typeStopLines, defaultStopLine, effortStopLines, stageTiers, reviewLadder, limits, protocol: protocol(lines, path) };
+  return { source, rungs, typeStopLines, defaultStopLine, effortStopLines, stageTiers, reviewLadder, effortBands, limits, protocol: protocol(lines, path) };
 }
 
 /**
@@ -395,4 +426,29 @@ export function reviewTiersFor(policy: LoopPolicy, author: Family): ReviewTier[]
   const tiers = policy.reviewLadder.filter((t) => t.author === author);
   if (tiers.length === 0) throw new PolicyError(`${STORE_CONFIG_PATH} "Review ladder" has no rows for ${author}-authored work.`);
   return tiers;
+}
+
+const sameModel = (a: Tier, b: Tier): boolean => a.runtime === b.runtime && a.model === b.model;
+
+/** Whether the size of a pull request changes the effort any of these tiers runs at. */
+export function sizeMatters(policy: LoopPolicy, tiers: readonly ReviewTier[]): boolean {
+  return tiers.some((t) => policy.effortBands.some((b) => sameModel(b, t)));
+}
+
+/**
+ * The tiers at the effort and bounds "Review effort by size" gives a pull request of this size: the
+ * first row of the tier's model that takes it. A tier whose model has no such row keeps its own.
+ */
+export function atSize(policy: LoopPolicy, tiers: readonly ReviewTier[], size: ReviewSize): ReviewTier[] {
+  return tiers.map((t) => {
+    const band = policy.effortBands.find((b) => sameModel(b, t) && size.lines <= b.upTo.lines && size.files <= b.upTo.files);
+    if (!band) return t;
+    const { effort, fiveHourPercent, weeklyPercent, line } = band;
+    return { ...t, effort, fiveHourPercent, weeklyPercent, line };
+  });
+}
+
+/** The paths that do not count towards a pull request's size, as git glob patterns, from the Loop limits row "review size leaves out". */
+export function sizeLeavesOut(policy: LoopPolicy): string[] {
+  return (policy.limits.get('review size leaves out')?.value ?? '').split(',').map((g) => g.trim().replace(/^`|`$/g, '')).filter(Boolean);
 }

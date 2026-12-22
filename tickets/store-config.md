@@ -131,24 +131,24 @@ An effort listed here overrides the type table for every ticket in that effort.
 What each stage runs on, and the usage bound admission holds back for one run of it. A stage lists
 one option per model family, a `claude-local` row and a `pi-local` row, and the loop chooses between
 them on every pass by the room left in each subscription's weekly window. The bounds are
-operator-set, not measured, and the same subscriptions serve the operator's product, so these match
-that repository's. There are no rows for the improve stage: it runs nowhere here. The `shape-review` rows are the shape
+operator-set, and the same subscriptions serve the operator's product, so these match that
+repository's, where the `pi-local` five-hour bounds come from usage read before and after its runs. There are no rows for the improve stage: it runs nowhere here. The `shape-review` rows are the shape
 stage's review of its own proposal, run under the same grant on the family that did not draft it.
 
 | Stage | Runtime | Model | Effort | Five-hour % | Weekly % |
 |---|---|---|---|---|---|
 | shape | claude-local | claude-opus-5-6 | xhigh | 6 | 2 |
-| shape | pi-local | gpt-6.1-sol | max | 0 | 2 |
+| shape | pi-local | gpt-6.1-sol | max | 35 | 2 |
 | assess | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
-| assess | pi-local | gpt-6.1-terra | high | 0 | 1 |
+| assess | pi-local | gpt-6.1-terra | high | 4 | 1 |
 | sweep | claude-local | claude-sonnet-5-6 | high | 10 | 3 |
-| sweep | pi-local | gpt-6.1-terra | high | 0 | 3 |
+| sweep | pi-local | gpt-6.1-terra | high | 15 | 3 |
 | fix | claude-local | claude-sonnet-5-6 | high | 6 | 2 |
-| fix | pi-local | gpt-6.1-terra | high | 0 | 2 |
+| fix | pi-local | gpt-6.1-terra | high | 15 | 2 |
 | check | claude-local | claude-sonnet-5-6 | high | 2 | 1 |
-| check | pi-local | gpt-6.1-terra | high | 0 | 1 |
+| check | pi-local | gpt-6.1-terra | high | 4 | 1 |
 | shape-review | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
-| shape-review | pi-local | gpt-6.1-sol | high | 0 | 1 |
+| shape-review | pi-local | gpt-6.1-sol | high | 35 | 1 |
 
 ### Loop limits
 
@@ -164,6 +164,7 @@ stage's review of its own proposal, run under the same grant on the family that 
 | shape grants | auto |
 | reviews per outside pull request | 3 |
 | outside pull request quiet minutes | 30 |
+| review size leaves out | `**/package-lock.json`, `verification/evidence/**` |
 
 ## Every pull request is reviewed before a person reads it
 
@@ -178,13 +179,26 @@ is the `claude` family, `pi-local` the `pi` family.
 
 | Author | Order | Runtime | Model | Effort | Five-hour % | Weekly % |
 |---|---|---|---|---|---|---|
-| claude | 1 | pi-local | gpt-6.1-sol | max | 0 | 3 |
-| claude | 2 | pi-local | gpt-6-luna | max | 0 | 2 |
+| claude | 1 | pi-local | gpt-6.1-sol | max | 47 | 8 |
+| claude | 2 | pi-local | gpt-6-luna | max | 11 | 2 |
 | claude | 3 | claude-local | claude-opus-5-6 | high | 4 | 1 |
 | pi | 1 | claude-local | claude-opus-5-6 | high | 4 | 1 |
 
 A same-family review runs only when no independent tier was reachable in that pass, is recorded
 `independent=no`, and does not reach rung 3.
+
+### Review effort by size
+
+A `gpt-6.1-sol` review runs at the effort of the first row that takes the pull request's size, held to
+that row's bounds. Its ladder row stands only when the size cannot be read. No review has run at these
+three efforts yet, so the bounds are provisional: the middle cost of `max` reviews of that size, and
+no more than the ladder row's. Measure them again after the first runs.
+
+| Runtime | Model | Effort | Up to lines | Up to files | Five-hour % | Weekly % |
+|---|---|---|---|---|---|---|
+| pi-local | gpt-6.1-sol | low | 150 | 5 | 38 | 6 |
+| pi-local | gpt-6.1-sol | medium | 1000 | 20 | 47 | 8 |
+| pi-local | gpt-6.1-sol | high | any | any | 47 | 8 |
 
 ## What makes a ticket grantable
 

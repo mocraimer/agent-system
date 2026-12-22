@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -141,6 +143,42 @@ describe('loopback UI authentication', () => {
     assert.equal(missing.status, 403);
     const crossOrigin = await request('/api/approvals', { method: 'POST', headers: { Cookie: current.cookie, Origin: 'https://evil.example', 'X-CSRF-Token': current.csrf, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal(crossOrigin.status, 403);
+  });
+});
+
+describe('closing the UI server', () => {
+  /** Closes it, and hands `afterEach` nothing to wait for should that hang. */
+  const closing = (): Promise<string> => {
+    const closed = handle!.close().then(() => 'closed');
+    handle = undefined;
+    return Promise.race([closed, new Promise<string>((resolve) => { setTimeout(resolve, 5_000, 'still open').unref(); })]);
+  };
+
+  it('does not wait for a connection a browser opened and never used', async () => {
+    await start();
+    const spare = connect(handle!.port, '127.0.0.1');
+    try {
+      await once(spare, 'connect');
+      await request('/'); // The server has seen both connections once it answers this one.
+      assert.equal(await closing(), 'closed');
+    } finally {
+      spare.destroy();
+    }
+  });
+
+  it('lets a request it is working on finish', async () => {
+    let answer = (): void => undefined;
+    let asked = (): void => undefined;
+    const working = new Promise<void>((resolve) => { asked = resolve; });
+    const usage = (): Promise<UsageView> => new Promise((resolve) => { answer = () => resolve({ generatedAt: 'later', runtimes: [] }); asked(); });
+    handle = await startUiServer({ repoRoots: [state], commands: { ...fakeCommands(), usage }, staticFiles: STATIC });
+    const { cookie } = await session();
+    const response = request('/api/runtimes/usage', { headers: { Cookie: cookie, Connection: 'close' } });
+    await working;
+    const closed = closing();
+    answer();
+    assert.equal((await response).status, 200);
+    assert.equal(await closed, 'closed');
   });
 });
 
