@@ -210,6 +210,8 @@ export interface ProjectInput {
   repo: string;
   store: StoreFreshness;
   records: ProjectPicture['records'];
+  recordsError?: string;
+  damaged?: string[];
   board?: Board;
   policy?: LoopPolicy;
   /** This repository's runs recorded as running or remote-uncertain. */
@@ -315,6 +317,8 @@ export function projectPicture(input: ProjectInput): ProjectPicture {
     repo: input.repo,
     store: input.store,
     records: input.records,
+    ...(input.recordsError !== undefined ? { recordsError: input.recordsError } : {}),
+    ...(input.damaged ? { damaged: input.damaged } : {}),
     loop: loopPicture(input),
     ...(stopAfter ? { stopAfter } : {}),
     stations,

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { thisMachine } from '../core/proc.js';
 import { saveRun } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
@@ -249,5 +251,81 @@ describe('the live picture is kept in memory', () => {
     const improve = await feed.improve();
     assert.deepEqual(improve.projects[0]!.stages.map((s) => [s.stage, s.variants[0]!.marks.map((m) => m.run)]), [['shape', ['run_live']]]);
     assert.deepEqual(improve.projects[0]!.proposals.map((o) => o.ref), ['PR #41']);
+  });
+});
+
+/** A fixture checkout of `repo` and its store, holding one proposal that waits on a person. */
+function world(repo = REPO): { repoPath: string; storeFile: string } {
+  const root = mkdtempSync(join(dir, 'w-'));
+  const { path } = fixtureTargetRepo(root, fixtureStoreConfig(), repo);
+  const storeFile = join(root, 'store.json');
+  writeStoreFile(storeFile, snapshot({ repo, issues: [issue(12, { body: 'b', comments: [proposal('b')] })] }));
+  return { repoPath: path, storeFile };
+}
+
+/** A process that is certainly gone, on this machine. */
+const gone = (): { host: string; pid: number } => ({ host: thisMachine().host, pid: spawnSync('true').pid });
+
+describe('one record that cannot be read', () => {
+  const runsShown = (p: LivePicture['projects'][number]): Array<[string, string]> =>
+    p.stations.flatMap((s) => s.runs.map((r): [string, string] => [r.id, r.state]));
+
+  it('is left out and named, and everything else is read and drawn as before', async () => {
+    saveRun(running('run_live'));
+    const [found] = await findProjects([world()], async () => []);
+    const feed = open({ projects: [new WorkerProject(found!, consoleRecords)], watchMs: 20, armed: async () => [] });
+    const project = (): LivePicture['projects'][number] => (feed.live() as LivePicture).projects[0]!;
+    await until(project, (p) => p.records === 'ready' && p.store.state === 'fresh' && runsShown(p).length === 1);
+
+    mkdirSync(join(box.root, 'scorecards'), { recursive: true });
+    const cut = join(box.root, 'scorecards', 'card_broken.json');
+    writeFileSync(cut, '{"id":');
+    await until(project, (p) => p.damaged?.join() === cut, 5000);
+    // A run written after the bad file still shows, and the board is still read.
+    saveRun(running('run_next'));
+    const after = await until(project, (p) => runsShown(p).length === 2, 5000);
+    await feed.acted('larkspur');
+    assert.deepEqual([after.records, after.recordsError, project().store.state], ['ready', undefined, 'fresh']);
+    rmSync(cut);
+    await until(project, (p) => p.damaged === undefined, 5000);
+  });
+
+  it('is named only on the project it belongs to, where it tells', async () => {
+    const other = { ...noting([]), id: 'heron', name: 'heron', repo: 'example-org/heron' };
+    mkdirSync(join(box.root, 'runs'), { recursive: true });
+    const theirs = join(box.root, 'runs', 'run_theirs.json');
+    writeFileSync(theirs, JSON.stringify({ id: 'run_theirs', repo: 'example-org/heron' }));
+    const unowned = join(box.root, 'runs', 'run_cut.json');
+    writeFileSync(unowned, '{');
+    const feed = open({ projects: [noting([]), other], watchMs: 20, armed: async () => [] });
+    const damaged = await until(() => (feed.live() as LivePicture).projects.map((p) => p.damaged), (d) => d[1]?.length === 2, 5000);
+    assert.deepEqual(damaged, [[unowned], [unowned, theirs]]);
+  });
+
+  it('says the records failed when none can be read, and keeps the last good ones without calling a run lost', async () => {
+    saveRun(running('run_live', { dispatchOwner: gone() }));
+    let broken = false;
+    const records = async (): Promise<Records> => {
+      if (broken) throw new Error('EACCES: permission denied, scandir');
+      return consoleRecords();
+    };
+    const [found] = await findProjects([world()], async () => []);
+    const project = new WorkerProject(found!, records);
+    const feed = open({ projects: [project], records, watchMs: 20, armed: async () => [] });
+    const shown = (): LivePicture['projects'][number] => (feed.live() as LivePicture).projects[0]!;
+    await until(shown, (p) => p.records === 'ready' && p.store.state === 'fresh' && runsShown(p)[0]?.[1] === 'lost');
+
+    broken = true;
+    const failed = await until(shown, (p) => p.records === 'failed', 5000);
+    assert.equal(failed.recordsError, 'EACCES: permission denied, scandir');
+    await feed.acted('larkspur');
+    const read = shown();
+    assert.deepEqual([read.records, read.store.state, read.store.error], ['failed', 'fresh', undefined]);
+    assert.deepEqual(runsShown(read), [['run_live', 'working']]);
+    assert.equal(read.waiting?.count, 1);
+    await assert.rejects(project.console.act(OPERATOR, { ref: '#12', action: 'apply-shaped', expected: 'a'.repeat(64) }), /no action was taken/);
+
+    broken = false;
+    await until(shown, (p) => p.records === 'ready' && runsShown(p)[0]?.[1] === 'lost', 5000);
   });
 });

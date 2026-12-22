@@ -44,7 +44,7 @@ export function coordinatorFacts(slug: string, records: Records = { runs: listRu
   const scorecards = records.scorecards.filter((c) => c.repo === slug);
   const linked = new Set(scorecards.flatMap((c) => c.runIds));
   return {
-    runsInFlight: runsInFlight(records.runs.filter((r) => r.repo === slug || (r.repo === undefined && linked.has(r.id)))),
+    runsInFlight: runsInFlight(records.runs.filter((r) => r.repo === slug || (r.repo === undefined && linked.has(r.id))), records.stale),
     scorecards,
     ...(lastPass ? { lastPass } : {}),
     paused: readPauses(slug),

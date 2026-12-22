@@ -97,6 +97,7 @@ export function recordsFor(records: Records, repo: string): Records {
   return {
     runs: records.runs.filter((r) => r.repo === repo || r.repo === undefined),
     scorecards: records.scorecards.filter((c) => c.repo === repo || c.runIds.some((id) => loose.has(id))),
+    ...(records.stale ? { stale: records.stale } : {}),
   };
 }
 

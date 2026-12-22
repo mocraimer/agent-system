@@ -87,10 +87,10 @@ export interface RunInFlight {
   lost?: true;
 }
 
-/** The runs recorded as running, each marked where its dispatcher is gone. */
-export function runsInFlight(runs: RunRecord[]): RunInFlight[] {
+/** The runs recorded as running, each marked where its dispatcher is gone; not one of `stale`, of which only an old read is held. */
+export function runsInFlight(runs: RunRecord[], stale: string[] = []): RunInFlight[] {
   return runs.filter((r) => r.status === 'running')
-    .map((r) => ({ runId: r.id, taskId: r.taskId, runtime: r.runtime, startedAt: r.startedAt, ...(lostDispatcher(r) ? { lost: true as const } : {}) }));
+    .map((r) => ({ runId: r.id, taskId: r.taskId, runtime: r.runtime, startedAt: r.startedAt, ...(!stale.includes(r.id) && lostDispatcher(r) ? { lost: true as const } : {}) }));
 }
 
 /** The coordinator's side of the facts. */

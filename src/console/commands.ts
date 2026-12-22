@@ -286,6 +286,19 @@ type Inputs = BoardInputs & { proposals: Proposal[] };
 export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
   const { target } = deps;
   const readAll = deps.records ?? consoleRecords;
+  /**
+   * For what is only shown: a failed read of the records costs neither the store read nor the board,
+   * which go on the last good one, its runs marked old. An answer a person acts on uses `readAll`.
+   */
+  let lastGood: Records = { runs: [], scorecards: [] };
+  const lastKnown = (): Records => ({ ...lastGood, stale: lastGood.runs.map((r) => r.id) });
+  const readShown = async (): Promise<Records> => {
+    try {
+      return lastGood = await readAll();
+    } catch {
+      return lastKnown();
+    }
+  };
   const live = liveReads(deps);
   /** Items asked about, so a later read still carries the closed ones among them. */
   const asked = { issues: new Set<number>(), pulls: new Set<number>() };
@@ -295,7 +308,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return inputs && { ...inputs, proposals: await proposalsOf(target, inputs.read, false) };
     },
     async load() {
-      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] }, readAll);
+      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] }, readShown);
       return { ...inputs, proposals: await proposalsOf(target, inputs.read, !inputs.read.stale) };
     },
   });
@@ -405,10 +418,12 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       if (!held) return { freshness: freshness(), proposals: [] };
       // The board goes without the records until their first read ends, which moves the revision.
       const reading = readRecords();
-      if (recordsFailed) await reading;
+      if (recordsFailed) await reading.catch(() => undefined);
       else void reading.catch(() => undefined);
-      const known = recordsRead;
-      const { board, policy } = boardOf(target, held.inputs, known ? await readAll() : { runs: [], scorecards: [] }, held.freshness.saved);
+      const records = recordsRead ? await readShown() : lastKnown();
+      // A read that fell back hands out another object than the one it keeps.
+      const known = recordsRead && records === lastGood;
+      const { board, policy } = boardOf(target, held.inputs, records, held.freshness.saved);
       return {
         freshness: { ...held.freshness, ...(known ? {} : { readingRecords: true }) },
         board,

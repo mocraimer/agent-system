@@ -104,8 +104,9 @@ export class Feed {
 
   /** The records and the usage windows have been read, and so has every project that can be. */
   private opened(): boolean {
-    return this.recordsReady && this.headroomReady && this.held.every((h) => h.project.failure() !== undefined
-      || (h.freshness !== undefined && !h.freshness.refreshing && !h.freshness.readingRecords));
+    const failed = this.recordsError !== undefined;
+    return (this.recordsReady || failed) && this.headroomReady && this.held.every((h) => h.project.failure() !== undefined
+      || (h.freshness !== undefined && !h.freshness.refreshing && (failed || !h.freshness.readingRecords)));
   }
 
   async close(): Promise<void> {
@@ -153,7 +154,7 @@ export class Feed {
     const from = to - hours * 3_600_000;
     const projects = await Promise.all(this.held.filter((h) => h.project.repo).map(async ({ project }) => ({
       id: project.id,
-      runs: this.runsOf(project.repo).map((run) => ({ run, lost: lostDispatcher(run) })),
+      runs: this.runsOf(project.repo).map((run) => ({ run, lost: this.lost(run) })),
       stopped: this.stopped(project.repo),
       passes: await passesSince(loopDir(project.repo), project.repo, from),
     })));
@@ -163,7 +164,7 @@ export class Feed {
   async improve(): Promise<ImprovePicture> {
     await this.readRecords();
     const runs = new Map(this.records.runs.map((r) => [r.id, r]));
-    const lost = new Set(this.records.runs.filter((r) => lostDispatcher(r)).map((r) => r.id));
+    const lost = new Set(this.records.runs.filter((r) => this.lost(r)).map((r) => r.id));
     return improvePicture(this.held.filter((h) => h.project.repo).map(({ project, facts }) => {
       const paused = readPauses(project.repo)['improve'];
       const lastAt = readState(project.repo).lastImprove;
@@ -197,7 +198,7 @@ export class Feed {
     }
     const heard = run.runtime === 'pi-local' ? (this.tails.get(run.id) ?? new EventTail(eventsFile(run))).read() : undefined;
     return runDetail(
-      { run, lost: lostDispatcher(run), ...(heard ? { heard } : {}) },
+      { run, lost: this.lost(run), ...(heard ? { heard } : {}) },
       {
         titles: new Map(held.facts?.board?.items.map((i) => [i.ref, i.title]) ?? []),
         usual: this.usualOf(held.project.repo),
@@ -264,13 +265,16 @@ export class Feed {
     }
   }
 
+  /** Whether the run's dispatcher is gone, which only what was read just now can say. */
+  private lost(run: RunRecord): boolean {
+    return this.recordsError === undefined && !this.records.stale?.includes(run.id) && lostDispatcher(run);
+  }
+
   private async readRecords(): Promise<void> {
     try {
       const next = await this.options.records();
-      if (!this.recordsReady || !same(next.runs, this.records.runs) || !same(next.scorecards, this.records.scorecards)) {
-        this.records = next;
-        this.usual.clear();
-      }
+      if (!this.recordsReady || !same(next.runs, this.records.runs) || !same(next.scorecards, this.records.scorecards)) this.usual.clear();
+      this.records = next;
       this.recordsReady = true;
       this.recordsError = undefined;
     } catch (err) {
@@ -289,7 +293,7 @@ export class Feed {
       const now = this.options.now().getTime();
       const due = now - this.polled < this.options.watchedMs && !freshness.refreshing && now - held.lastStore >= this.options.storeMs;
       const key = JSON.stringify([
-        freshness.revision, this.recordsReady, this.records.runs.length, this.records.scorecards.length,
+        freshness.revision, this.recordsReady, this.recordsError !== undefined, this.records.runs.length, this.records.scorecards.length,
         ...['state.json', 'paused.json', 'current.json'].map((f) => fileStamp(join(loopDir(project.repo), f))),
         this.runsOf(project.repo).map((r) => r.status).join(),
       ]);
@@ -344,12 +348,22 @@ export class Feed {
     };
   }
 
+  private recordsOf(held: Held): Pick<ProjectPicture, 'records' | 'recordsError' | 'damaged'> {
+    const damaged = (this.records.damaged ?? [])
+      .filter((d) => d.repo === undefined || d.repo === held.project.repo).map((d) => d.path).slice(0, 5);
+    return {
+      ...(this.recordsError !== undefined ? { records: 'failed', recordsError: this.recordsError }
+        // A board built before its project had the records says so itself.
+        : { records: this.recordsReady && !held.freshness?.readingRecords ? 'ready' : 'reading' }),
+      ...(damaged.length > 0 ? { damaged } : {}),
+    };
+  }
+
   private pictureOf(held: Held, running: Set<string>, now: Date): ProjectPicture {
     const { project, facts } = held;
     const base = {
       id: project.id, name: project.name, repo: project.repo, store: this.storeOf(held),
-      // A board built before its project had the records says so itself.
-      records: this.recordsReady && !held.freshness?.readingRecords ? 'ready' as const : 'reading' as const,
+      ...this.recordsOf(held),
       ...(facts?.board ? { board: facts.board } : {}),
       ...(facts?.policy ? { policy: facts.policy } : {}),
       now,
@@ -360,11 +374,11 @@ export class Feed {
       const runs: RunFact[] = this.runsOf(project.repo)
         .filter((r) => r.status === 'running' || r.status === 'remote-uncertain')
         .map((run) => {
-          if (run.runtime !== 'pi-local' || run.status !== 'running') return { run, lost: lostDispatcher(run) };
+          if (run.runtime !== 'pi-local' || run.status !== 'running') return { run, lost: this.lost(run) };
           let tail = this.tails.get(run.id);
           if (!tail) this.tails.set(run.id, tail = new EventTail(eventsFile(run)));
           running.add(run.id);
-          return { run, lost: lostDispatcher(run), heard: tail.read() };
+          return { run, lost: this.lost(run), heard: tail.read() };
         });
       const state = readState(project.repo);
       const armed = this.armedFor(project);
