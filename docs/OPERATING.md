@@ -1386,8 +1386,8 @@ with nothing to run on it. For Pi that is one start with no prompt: a few second
 model usage. The fault counts as gone only in a pass where the runtime answered, or once
 the store configuration no longer names it.
 
-Everything the loop posts to GitHub shows your home directory as `~`. The local pass log
-keeps full paths.
+Every comment, title and description the loop writes on GitHub shows your home directory as `~`.
+The local pass log keeps full paths.
 
 A stall's subject is the stage and one cause, for example `review stage — the review run on pi-local failed: …`.
 A stage stalled by two causes at once opens one issue for each. The cause leaves out what changes
