@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { actorLogin, runGh, WRITER_FIELDS, writers } from '../loop/github.js';
+import { runGh, WRITER_FIELDS, writers } from '../loop/github.js';
+import { actorLogin } from '../loop/actor.js';
+import { HISTORY_FIELDS, textHistory } from '../loop/grant.js';
 import type { Comment } from '../loop/github.js';
 import { loopAccountNamed } from '../loop/markers.js';
 import type { LoopAccount } from '../loop/markers.js';
@@ -51,6 +53,13 @@ export interface IssueFact {
   closes: CloseEvent[];
   /** Edits to the body, oldest first. */
   edits: BodyEdit[];
+  /** Changes to the title, oldest first; absent from a snapshot saved before they were read. */
+  renames?: BodyEdit[];
+  /** Changes to the body up to this time may be missing from `edits`. */
+  editsMissingTo?: string;
+  /** Who opened the ticket, and whether they are a collaborator; absent from a snapshot saved before they were read. */
+  openedBy?: string;
+  openedByCollaborator?: boolean;
   comments: Comment[];
 }
 
@@ -109,19 +118,11 @@ export interface SnapshotSource {
 /* ------------------------------------------------------------------ GitHub */
 
 const ISSUE_FIELDS = `
-  number title body state createdAt updatedAt
-  author { __typename login }
+  number title body state updatedAt
+  ${WRITER_FIELDS}
   labels(first: 50) { nodes { name } }
   assignees(first: 10) { nodes { login } }
-  timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT]) {
-    nodes {
-      __typename
-      ... on LabeledEvent { createdAt actor { login } label { name } }
-      ... on UnlabeledEvent { createdAt actor { login } label { name } }
-      ... on ClosedEvent { createdAt actor { login } stateReason }
-    }
-  }
-  userContentEdits(last: 30) { nodes { editedAt editor { __typename login } } }
+  ${HISTORY_FIELDS}
   comments(last: 60) { nodes { databaseId body createdAt ${WRITER_FIELDS} } }`;
 
 const PULL_FIELDS = `
@@ -140,19 +141,9 @@ function toComments(v: unknown): Comment[] {
 }
 
 export function toIssueFact(raw: Raw): IssueFact {
-  const events: LabelEvent[] = [];
-  const closes: CloseEvent[] = [];
-  for (const e of nodes(raw['timelineItems'])) {
-    const at = String(e['createdAt'] ?? '');
-    if (e['__typename'] === 'ClosedEvent') closes.push({ actor: login(e['actor']), at, reason: String(e['stateReason'] ?? '') });
-    else events.push({
-      type: e['__typename'] === 'LabeledEvent' ? 'labeled' : 'unlabeled',
-      label: String((e['label'] as { name?: string } | null)?.name ?? ''),
-      actor: login(e['actor']),
-      at,
-    });
-  }
-  const edits = nodes(raw['userContentEdits']).map((e) => ({ at: String(e['editedAt'] ?? ''), editor: login(e['editor']) })).sort((a, b) => a.at.localeCompare(b.at));
+  const history = textHistory(raw);
+  const closes: CloseEvent[] = nodes(raw['timelineItems']).filter((e) => e['__typename'] === 'ClosedEvent')
+    .map((e) => ({ actor: login(e['actor']), at: String(e['createdAt'] ?? ''), reason: String(e['stateReason'] ?? '') }));
   return {
     number: Number(raw['number']),
     title: String(raw['title'] ?? ''),
@@ -161,12 +152,10 @@ export function toIssueFact(raw: Raw): IssueFact {
     assignees: nodes(raw['assignees']).map((a) => login(a)),
     body: String(raw['body'] ?? ''),
     ...(raw['author'] ? { author: login(raw['author']) } : {}),
-    ...(typeof raw['createdAt'] === 'string' ? { createdAt: raw['createdAt'] } : {}),
     ...(typeof raw['updatedAt'] === 'string' ? { updatedAt: raw['updatedAt'] } : {}),
-    events,
+    ...history,
     closes,
-    edits,
-    ...(edits.length > 0 ? { editedBy: edits.at(-1)!.editor } : {}),
+    ...(raw['lastEditedAt'] ? { editedBy: actorLogin(raw['editor']) } : {}),
     comments: toComments(raw['comments']),
   };
 }

@@ -24,6 +24,8 @@ import type { StageName } from './types.js';
  * Anyone can open a pull request from a fork whose branch is called `ticket/20`. It is an outside
  * pull request: the loop does not fix or merge it, does not take ticket 20's labels for it, and does
  * not count ticket 20 as worked because of it.
+ *
+ * Holds the decision in docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
  */
 
 let box: Sandbox;

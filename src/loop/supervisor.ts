@@ -1,3 +1,4 @@
+import { GRANT_AGAIN } from './grant.js';
 import { createHash } from 'node:crypto';
 import { STATUS_MARKER, carries, fenced, loopComment, loopText, loopTexts, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { LoopAccount, LoopComment } from './markers.js';
@@ -127,7 +128,7 @@ export function stageReport(plan: StagePlan): StageReport {
       ...causesOf(item),
     })),
     notes: plan.notes,
-    ...(plan.unplanned ? { unread: plan.unplanned.map((n) => `PR #${n}`) } : {}),
+    ...(plan.unplanned || plan.unread ? { unread: [...(plan.unplanned ?? []).map((n) => `PR #${n}`), ...(plan.unread ?? [])] } : {}),
   };
 }
 
@@ -435,6 +436,7 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
   const waitingOn = (stage: StageName, match: RegExp): string[] => report.stages
     .filter((s) => s.stage === stage)
     .flatMap((s) => s.items.filter((i) => i.decision === 'skip' && match.test(i.reason)).map((i) => i.ref));
+  const changed = report.stages.filter((s) => s.stage === 'sweep').flatMap((s) => s.items.filter((i) => i.decision === 'skip' && i.reason.endsWith(GRANT_AGAIN)));
   const faults = Object.values(state.faults).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen)).slice(0, 3);
   const noGrant = [...new Set((state.missingGrants ?? []).map((g) => `${g.stage} on ${g.runtime}`))].sort();
   return loopComment({ opening: [STATUS_MARKER], text: [
@@ -452,6 +454,8 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     `- Proposals awaiting \`shaped\`: ${list(waitingOn('shape', /^proposal current/))}`,
     `- Shape questions awaiting a person's answer: ${list(waitingOn('shape', /^waiting on a person's answer/))}`,
     `- Assessments awaiting \`auto\` decisions: ${list(waitingOn('assess', /^assessment current/))}`,
+    `- Tickets changed after \`auto\` was applied: ${list(changed.map((i) => i.ref))}`,
+    ...changed.map((i) => `  - ${i.ref}: ${i.reason}`),
     `- Reviewed pull requests awaiting a human decision: ${list(waitingOn('merge', /stop-line|person merges|HUMAN/))}`,
     `- Merged tickets to check and close: ${list(waitingOn('close', /^merged/))}`,
     `- Stages with no grant (stage on runtime): ${list(noGrant)}`,

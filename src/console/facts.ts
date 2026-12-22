@@ -1,11 +1,12 @@
 import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import type { Scorecard } from '../eval/scorecard.js';
+import { grantStanding } from '../loop/grant.js';
 import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopTexts, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER, shapeFingerprint, ticketOf } from '../loop/markers.js';
 import type { LoopWords } from '../loop/markers.js';
-import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
+import { ACCEPT_FINDINGS_LABEL, AUTO_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
-import { resolveStopLine } from '../loop/policy.js';
+import { resolveStopLine, shapeGrants } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
 import type { IssueFact, PullFact, SnapshotRead } from './snapshot.js';
 import type { VerdictRecord } from './verdicts.js';
@@ -136,10 +137,11 @@ function withLostRun(input: BoardInput, kind: 'issue' | 'pull', n: number, place
   const lost = mine.find((r) => r.lost);
   if (!lost || mine.some((r) => !r.lost)) return placed;
   const because = `run ${lost.runId} (${lost.taskId}) on ${lost.runtime} since ${lost.startedAt} is still recorded as running, but the process that started it is gone`;
-  if (placed.column === 'Needs you' || placed.column === 'Ready to merge') return { ...placed, because: `${placed.because}; ${because}` };
+  const settle = `\`agentsys ${lost.runtime === 'pi-local' ? 'resolve-pi' : 'recover'}\` settles it`;
+  if (placed.column === 'Needs you' || placed.column === 'Ready to merge') return { ...placed, because: `${placed.because}; ${because}; once it has stopped, ${settle}` };
   return {
     column: 'Needs you', action: 'open', because,
-    waitsFor: `a person to confirm that run ${lost.runId} stopped; then \`agentsys ${lost.runtime === 'pi-local' ? 'resolve-pi' : 'recover'}\` settles it`,
+    waitsFor: `a person to confirm that run ${lost.runId} stopped; then ${settle}`,
   };
 }
 
@@ -168,6 +170,11 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
   }
   if (labels.includes('HUMAN')) return { column: 'not in play', because: 'label HUMAN: left to a person, outside the loop' };
 
+  const inEffort = labels.some((l) => l.startsWith('effort:'));
+  // The tickets the sweep takes: where the shape stage grants, those in no effort too.
+  const standing = labels.includes(AUTO_LABEL) && (inEffort || shapeGrants(input.policy) !== 'none') ? grantStanding(issue, account) : undefined;
+  const ungranted = standing && !standing.ok ? needs('a new grant: `auto` does not cover the ticket as it is now', 'open', standing.reason) : undefined;
+
   const comments = loopTexts(issue.comments, account);
   const claim = comments.filter((c) => isClaimText(c, rules)).pop();
   if (claim) {
@@ -177,14 +184,15 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
     if (merged) {
       return needs('closing: its pull request merged', 'close-completed', `claimed; pull request #${merged.number} merged${merged.mergedBy ? ` by ${merged.mergedBy}` : ''}${merged.mergedAt ? ` ${merged.mergedAt}` : ''}`);
     }
+    if (ungranted) return ungranted;
     return { column: 'Working', because: `claimed by the loop (comment ${claim.id}, ${claim.createdAt}); no run in flight — the next pass recovers it` };
   }
 
+  if (ungranted) return ungranted;
   if (labels.includes(NEEDS_HUMAN_LABEL)) {
     const asked = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).pop();
     return needs(`answers to the shape review's questions, then \`${NEEDS_HUMAN_LABEL}\` removed`, 'open', asked ? `questions in comment ${asked.id}, ${asked.createdAt}` : `carries ${NEEDS_HUMAN_LABEL}`);
   }
-  const inEffort = labels.some((l) => l.startsWith('effort:'));
   if (labels.includes('shaped')) {
     if (labels.includes('auto')) return { column: 'not in play', because: 'granted `auto`; queued for the sweep' };
     const shaped = [...issue.events].reverse().find((e) => e.type === 'labeled' && e.label === 'shaped');

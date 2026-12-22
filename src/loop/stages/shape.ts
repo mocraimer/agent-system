@@ -281,6 +281,17 @@ async function collaboratorsOnly(ctx: PassContext, issue: number): Promise<boole
 const proposalComment = (header: string[], state: ShapeState | undefined, text: string): LoopComment =>
   loopComment({ opening: [...header, ...(state ? [renderShapeState(state)] : [])], text: `\n${text}\n` });
 
+/**
+ * The draft that `shaped` accepted, for the run that works the ticket: the loop account's own proposal,
+ * while its fingerprint is the granted body's. The stage never rewrites the proposal of a ticket labelled
+ * `shaped`, so what the label accepted is what the run gets. Without the label nobody accepted it.
+ */
+export function acceptedShape(ticket: { body: string; labels: string[] }, comments: ReadonlyArray<LoopText<Comment>>, rules: PassContext['rules']): string | undefined {
+  const proposal = ticket.labels.includes(SHAPED_LABEL) ? comments.findLast((c) => carries(c, rules.SHAPE_MARKER)) : undefined;
+  if (!proposal || shapeFingerprint(proposal, rules) !== rules.issueBodyHash(ticket.body)) return undefined;
+  return draftOf(wholeBody(proposal)) || undefined;
+}
+
 /** The draft part of a proposal comment: after the header, before any review the loop appended. */
 function draftOf(body: string): string {
   const text = body.replace(/\r\n/g, '\n');

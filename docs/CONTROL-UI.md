@@ -180,12 +180,12 @@ The browser tests use temporary state and never call a provider or GitHub.
 `ui-tests/console.spec.ts` starts the real `agentsys ui --repo … --store-file …`
 against a fixture repository and store, checks each view, and checks the board's
 counts against the fact model. It also writes `board-populated.png`, `inbox.png`,
-`board-needs-human.png`, `board-nothing-to-do.png` and `board-stale.png` to
+`board-needs-human.png`, `board-nothing-to-do.png`, `board-stale.png` and `changed-after-grant.png` to
 `test-results/console-screens/` at 1280×800. To regenerate the screenshots in `docs/console-screens/`:
 
 ```bash
 npm run test:ui
-cp test-results/console-screens/{board-populated,inbox,board-needs-human,board-nothing-to-do,board-stale}.png docs/console-screens/
+cp test-results/console-screens/{board-populated,inbox,board-needs-human,board-nothing-to-do,board-stale,changed-after-grant}.png docs/console-screens/
 ```
 
 `ui-tests/console-journey.spec.ts` performs every inbox action and the merge through

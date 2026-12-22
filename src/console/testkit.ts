@@ -16,7 +16,8 @@ import type { IssueFact, PullFact, StoreSnapshot } from './snapshot.js';
 export const RULES = fixtureRules();
 
 export function issue(n: number, over: Partial<IssueFact> = {}): IssueFact {
-  return { number: n, title: `ticket ${n}`, state: 'OPEN', labels: [], assignees: [], body: `body of ${n}`, events: [], closes: [], edits: [], comments: [], ...over };
+  return { number: n, title: `ticket ${n}`, state: 'OPEN', labels: [], assignees: [], body: `body of ${n}`, closes: [], edits: [], renames: [], comments: [],
+    events: over.labels?.includes('auto') ? [{ type: 'labeled', label: 'auto', actor: 'octocat', at: '2026-09-10T12:00:00Z' }] : [], ...over };
 }
 
 export function pull(n: number, over: Partial<PullFact> = {}): PullFact {

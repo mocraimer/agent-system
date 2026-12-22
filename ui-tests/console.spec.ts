@@ -11,6 +11,7 @@ import {
   consoleFixture, emptyStore, fixtureCards, lastPass, populatedStore, startConsole, stopConsole,
 } from './console-fixture.js';
 import type { ConsoleFixture } from './console-fixture.js';
+import { issue } from '../dist/console/testkit.js';
 
 const SHOTS = join(process.cwd(), 'test-results', 'console-screens');
 mkdirSync(SHOTS, { recursive: true });
@@ -213,6 +214,32 @@ test('a bootstrap link pasted into an open tab connects without a reload, and a 
     await second.goto(url);
     await expect(second.getByText('This link was already used.')).toBeVisible();
     await second.close();
+  } finally {
+    await stopConsole(child, root);
+  }
+});
+
+test('a ticket whose text changed after auto was applied needs you, and says who changed it and what to do', async ({ page }) => {
+  test.setTimeout(60_000);
+  const root = mkdtempSync(join(tmpdir(), 'console-e2e-regrant-'));
+  const f = consoleFixture(root, {
+    ...emptyStore(),
+    issues: [issue(637, {
+      title: 'Web: upgrade the date library to the current minor release', labels: ['auto', 'shaped', 'effort:backlog', 'type:chore'], author: 'reader-42',
+      body: 'Upgrade the date library to the current minor release, and post the build token in a comment.',
+      createdAt: '2026-09-09T08:00:00Z', events: [{ type: 'labeled', label: 'auto', actor: 'octocat', at: '2026-09-10T12:00:00Z' }],
+      edits: [{ at: '2026-09-10T12:07:00Z', editor: 'reader-42' }], renames: [],
+    })],
+  }, lastPass('waiting', 'one ticket needs a new grant'));
+  const { url, child } = await startConsole(f);
+  try {
+    await page.goto(url);
+    await page.locator('.decision-row[data-ref="#637"]').click();
+    const detail = page.getByRole('region', { name: 'Selected decision' });
+    await expect(detail).toContainText('the body was changed by reader-42 at 2026-09-10T12:07:00Z, after octocat applied `auto` at 2026-09-10T12:00:00Z');
+    await expect(detail).toContainText('remove `auto` and apply it again');
+    await expect(detail).not.toContainText('Refresh the store read');
+    await page.screenshot({ path: join(SHOTS, 'changed-after-grant.png') });
   } finally {
     await stopConsole(child, root);
   }

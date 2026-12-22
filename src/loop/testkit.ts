@@ -9,7 +9,8 @@ import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js';
 import type { Repo } from './git.js';
 import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from './github.js';
-import { assertApplicable, assertRemovable, assertSubject } from './labels.js';
+import type { TextHistory, TicketText } from './grant.js';
+import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL } from './labels.js';
 import type { LabelSubject } from './labels.js';
 import {
   LOOP_SIGNATURE, loopAccountNamed, loopText, renderAcceptedMarker, renderAppliedMarker, renderFixMarker, renderReviewAgainMarker, renderReviewMarker, useMarkerPrefix,
@@ -161,6 +162,9 @@ export function commitAt(oid: string, committedDate: string, message = 'feat: x\
 /** The login the fixture loop posts as. */
 export const LOOP_ACCOUNT = loopAccountNamed('operator');
 
+/** When the fixtures' `auto` labels were applied. */
+export const GRANTED_AT = '2026-09-10T12:00:00Z';
+
 /** An in-memory store that records every write. */
 export class FakeStore implements Store {
   readonly repo = 'example-org/larkspur';
@@ -222,6 +226,28 @@ export class FakeStore implements Store {
   labelActor(n: number, label: string): Promise<string | undefined> {
     return this.labelActorError ? Promise.reject(new Error(this.labelActorError)) : Promise.resolve(this.labelActors.get(n)?.get(label));
   }
+  /** What happened to a ticket's text and labels. Without an entry, the operator applied `auto` and nobody edited since. */
+  histories = new Map<number, TextHistory>();
+  /** When set, reading the history of a ticket's text fails with this message. */
+  historyReadError?: string;
+  /** How many times the granted tickets were read, together and one by one. */
+  textReads = { all: 0, one: 0 };
+  private textOf(i: Issue): TicketText {
+    const history = this.histories.get(i.number) ?? { openedBy: i.author ?? this.account, openedByCollaborator: !this.outsiders.has(i.number), events: [{ type: 'labeled' as const, label: AUTO_LABEL, actor: this.account, at: GRANTED_AT }], edits: [], renames: [] };
+    return { ...history, number: i.number, title: i.title, body: i.body, labels: [...i.labels] };
+  }
+  grantedTickets(): Promise<TicketText[]> {
+    this.textReads.all++;
+    if (this.historyReadError) return Promise.reject(new Error(this.historyReadError));
+    return Promise.resolve(this.issues.filter((i) => i.state === 'OPEN' && i.labels.includes(AUTO_LABEL)).map((i) => this.textOf(i)));
+  }
+  ticketText(n: number): Promise<TicketText | undefined> {
+    this.textReads.one++;
+    if (this.historyReadError) return Promise.reject(new Error(this.historyReadError));
+    const found = this.issues.find((i) => i.number === n);
+    return Promise.resolve(found && this.textOf(found));
+  }
+
   /** Record who applied a label, as the store's event history would. */
   setLabelActor(n: number, label: string, actor: string): void {
     this.labelActors.set(n, new Map([...(this.labelActors.get(n) ?? []), [label, actor]]));

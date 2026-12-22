@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
+  chooseOption, eachPull, howToSettle, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import {
-  appliedComments, carries, findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, loopComment, loopTexts, markerAt, newestReview, operatorComment, parseFixMarkers,
+  appliedComments, findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, loopComment, loopTexts, markerAt, newestReview, operatorComment, parseFixMarkers,
   parseReviewMarkers,
   renderAppliedMarker, renderFixMarker, reviewMatchesBody, saysNothing, writtenByLoop,
 } from '../markers.js';
+import { grantStanding, UNREAD, unreadFault } from '../grant.js';
 import { numericLimit, rung, stageOptions } from '../policy.js';
 import { fixPrompt } from '../prompts.js';
 import { tallyFindings } from '../../console/verdicts.js';
@@ -17,7 +18,7 @@ import type { Comment, PullRequest } from '../github.js';
 import type { LoopAccount, LoopText } from '../markers.js';
 import { reviewSummary } from '../review-comment.js';
 import type { Item, OperatorAsk, PassContext, StagePlan } from '../types.js';
-import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
+import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
 /** What the fix run's commits end with, so its work is attributable to the loop. */
@@ -170,18 +171,17 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     const brief = instruction
       ? `A person reviewing this pull request asked for the following. Do what it asks.\n\n${instruction.body}`
       : reviewSummary(reviewComment!.body);
-    // The ticket's accepted scope: the shape proposal it was granted on, or the ticket body.
     const ticketNumber = ticketOf(pr);
-    let scope: string | undefined;
-    if (ticketNumber !== undefined) {
-      const ticketIssue = ctx.issues.find((i) => i.number === ticketNumber) ?? await ctx.issue(ticketNumber);
-      if (ticketIssue) {
-        const ticketComments = await ctx.loopComments(ticketNumber);
-        const proposal = ticketComments.find((c) => carries(c, ctx.rules.SHAPE_MARKER));
-        scope = proposal?.body ?? ticketIssue.body;
-      }
-    }
+    const ticket = ticketNumber === undefined ? {} : await grantedScope(ctx, plan, ticketNumber);
+    // The person's own comment says what to do, so it is carried out without the ticket's text.
+    if (ticket.unread && !instruction) (plan.unread ??= []).push(ref);
     const taskId = `loop-fix-pr${pr.number}-${short(head)}`;
+    if (ticket.refusal && !instruction) {
+      const lost = ctx.commands.lostRun(taskId) ? `its fix waits on a run nobody has confirmed stopped (${howToSettle(taskId)}); ` : '';
+      skip(`ticket #${ticketNumber}: ${lost}${ticket.refusal.reason}`, ticket.refusal.owner);
+      return;
+    }
+    const scope = ticket.scope;
     const request: ChoiceRequest = { stage: 'fix', subject: ref, taskId, actions: ['author-changes', 'push-branch'] };
     const attemptTrailer = `Agent-System-Fix-Attempt: ${randomUUID()}`;
     const item: Item = {
@@ -291,6 +291,27 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     plan.items.push(item);
   });
   return plan;
+}
+
+/**
+ * The ticket's accepted scope: its title and body as granted. A fix writes code from it, so it is that
+ * text or none. The shape proposal is left out: it can say what the granted text does not, its fingerprint
+ * does not cover the title, and it can be written or edited after the grant. A ticket labelled `auto`
+ * whose text changed since refuses the fix; one nobody labelled has no granted text, and is fixed without.
+ */
+async function grantedScope(ctx: PassContext, plan: StagePlan, ticket: number): Promise<{ scope?: string; unread?: true; refusal?: { reason: string; owner?: StatusLabel } }> {
+  let text;
+  try {
+    text = await ctx.store.ticketText(ticket);
+  } catch (err) {
+    const fault = unreadFault(err);
+    if (!plan.faults.some((f) => f.subject === fault.subject)) plan.faults.push(fault);
+    return { unread: true, refusal: { reason: UNREAD } };
+  }
+  if (!text) return {};
+  const standing = grantStanding(text, await ctx.viewerLogin());
+  if (!standing.ok) return text.labels.includes(AUTO_LABEL) ? { refusal: { reason: standing.reason, owner: STATUS_NEEDS_HUMAN } } : {};
+  return { scope: `${text.title}\n\n${text.body}` };
 }
 
 /**

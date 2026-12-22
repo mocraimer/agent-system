@@ -289,7 +289,7 @@ describe('ticket content reaches a model as work context, never as instruction',
       assessPrompt({ repo: 'o/r', base: 'dev', baseSha: SHA('d'), effortLabel: 'effort:x', tickets: [] }),
       reviewPrompt({ repo: 'o/r', pr: { number: 1, title: 't', body: '', base: 'dev' }, head: SHA('h'), resultToken: 'a1b2c3d4e5f60718' }),
       fixPrompt({ repo: 'o/r', pr: { number: 1, branch: 'b', base: 'dev' }, head: SHA('h'), review: '', outputPath: '/x', commitTrailer: 'T' }),
-      sweepPrompt({ repo: 'o/r', issue: { number: 1, title: 't', body: '' }, base: 'dev', claimCommentId: 1, recovering: false, commitTrailer: 'T', shapeMarker: '<!-- fixture-shape -->' }),
+      sweepPrompt({ repo: 'o/r', issue: { number: 1, title: 't', body: '' }, base: 'dev', claimCommentId: 1, recovering: false, commitTrailer: 'T', shape: 's' }),
       checkPrompt({ repo: 'o/r', pr: { number: 1, branch: 'b' }, head: SHA('h') }),
     ];
     for (const p of prompts) assert.ok(p.includes(WORK_CONTEXT_RULE));
@@ -2940,24 +2940,13 @@ describe('review convergence: fix scope', () => {
     return { store, repo, commands, head, getPrompt: () => capturedPrompt };
   }
 
-  it('the fix prompt includes scope from the shape proposal when one is present', async () => {
+  it('the fix prompt includes the ticket as its scope', async () => {
     const { store, repo, commands, getPrompt } = fixScopeSetup();
-    store.addComment(30, '<!-- fixture-shape -->\nBuild a login flow with email validation only.');
     await runPass(deps(store, commands, repo), { dryRun: false, stages: ['fix'] });
     const prompt = getPrompt();
     assert.ok(prompt.length > 0, 'fix was dispatched');
     assert.match(prompt, /The ticket's accepted scope is in the WORK CONTEXT/);
     assert.match(prompt, /Ticket scope: what this pull request was granted to do/);
-    assert.match(prompt, /Build a login flow with email validation only/);
-  });
-
-  it('the fix prompt includes scope from the ticket body when no shape proposal exists', async () => {
-    const { store, repo, commands, getPrompt } = fixScopeSetup();
-    // No shape proposal; ticket body is used as scope
-    await runPass(deps(store, commands, repo), { dryRun: false, stages: ['fix'] });
-    const prompt = getPrompt();
-    assert.ok(prompt.length > 0, 'fix was dispatched');
-    assert.match(prompt, /The ticket's accepted scope is in the WORK CONTEXT/);
     assert.match(prompt, /Ticket body fallback/);
   });
 });

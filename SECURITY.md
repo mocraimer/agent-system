@@ -26,12 +26,21 @@ what you ran, what happened, and what you expected.
   review, a merge, a label or a close is a security issue. Text posted with that account's own login is
   trusted, so guard the login like a merge right.
 
+- What was granted. `auto` covers the title and body as they stood when it was applied, and counts for
+  nothing when the ticket's own author applied it without being a collaborator, as an issue template can
+  add it. If anyone but the account that applied it or the loop's own changes either afterwards, or GitHub does not say who did, the loop
+  neither starts nor resumes work on the ticket, and sends no fix built on its text, until `auto` is
+  removed and applied again (`src/loop/grant.ts`). A way to have a writing run work from text changed
+  after the grant is a security issue.
+
 Known and accepted, so not a new report:
 
 - Anyone who can open an issue can start a shape run on it, up to the store configuration's limit per pass.
   The run drafts a proposal, in a worktree that is thrown away.
-- An issue's author can edit its body after a person labelled it `auto`, and the sweep works from the new
-  text. Read the body again before you merge the pull request.
+- A grant covers the ticket as GitHub had it when `auto` was applied, so an edit made just before the click,
+  on a page you had not reloaded, is granted with it. What a link in the ticket leads to is not checked.
+- A run also reads the live ticket and its comments through its own tools. It is told to work the granted
+  text and take no scope from anything that differs, but that is an instruction to a model, not a control.
 - A commit's `Co-Authored-By` line says which model family wrote it, and so which one reviews it. Whoever
   pushes the commit writes that line, and its date, which the wait before an outside review reads.
 - Whoever can resolve a review thread can take a finding out of the count the loop checks after a run that

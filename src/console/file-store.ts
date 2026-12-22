@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import type { TicketText } from '../loop/grant.js';
 import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from '../loop/github.js';
-import { assertApplicable, assertRemovable, assertSubject } from '../loop/labels.js';
+import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL } from '../loop/labels.js';
 import type { LabelSubject } from '../loop/labels.js';
 import { loopAccountNamed } from '../loop/markers.js';
 import type { LoopAccount } from '../loop/markers.js';
@@ -79,6 +80,8 @@ export class FileStore implements Store, SnapshotSource {
     const found = this.allIssues(this.load()).find((i) => i.number === n);
     return Promise.resolve(found ? FileStore.toIssue(found) : undefined);
   }
+  grantedTickets(): Promise<TicketText[]> { return Promise.resolve(this.load().issues.filter((i) => i.labels.includes(AUTO_LABEL))); }
+  ticketText(n: number): Promise<TicketText | undefined> { return Promise.resolve(this.allIssues(this.load()).find((i) => i.number === n)); }
   async issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> { return (await this.issue(n))?.state as 'OPEN' | 'CLOSED' | undefined ?? 'UNKNOWN'; }
   /** Fixture issues are the operator's own. */
   openedByCollaborator(): Promise<boolean> { return Promise.resolve(true); }

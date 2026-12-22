@@ -195,6 +195,15 @@ describe('every open ticket and pull request lands in exactly one column for a s
     }
   });
 
+  it('an item already in Needs you names a lost run too, with the command that settles it', () => {
+    const edited = issue(1, { labels: ['auto', 'effort:x'], comments: [claim()], renames: [], openedBy: 'outsider', openedByCollaborator: false,
+      events: [{ type: 'labeled', label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] });
+    const item = placed(board(snapshot({ issues: [edited] }), { coordinator: coordinator({ runsInFlight: [{ runId: 'run_a', taskId: 'loop-sweep-1', runtime: 'pi-local', startedAt: 't', lost: true }] }) }), '#1');
+    assert.equal(item.column, 'Needs you');
+    assert.match(item.waitsFor ?? '', /^a new grant/);
+    assert.match(item.because, /changed by outsider.*remove `auto` and apply it again.*run run_a .*the process that started it is gone.*agentsys resolve-pi/);
+  });
+
   it('a claimed ticket with an open pull request defers to the pull request, so the work is listed once', () => {
     const b = board(snapshot({ issues: [issue(5, { comments: [claim()] })], pulls: [pull(105)] }));
     assert.equal(placed(b, '#5').column, 'not in play');
@@ -677,7 +686,8 @@ describe('reading GitHub into facts', () => {
     assert.equal(read({ lastEditedAt: 'T', editor: null })?.editedBy, '');
     assert.equal(read({ author: { __typename: 'Bot', login: 'x' } })?.author, 'x[bot]', 'an app is not the account of the same name');
     assert.equal(toIssueFact({ number: 1, author: user('x') }).editedBy, undefined);
-    assert.equal(toIssueFact({ number: 1, author: user('x'), userContentEdits: { nodes: [{ editedAt: 'T2', editor: user('y') }, { editedAt: 'T1', editor: user('x') }] } }).editedBy, 'y');
+    assert.equal(toIssueFact({ number: 1, author: user('x'), lastEditedAt: 'T', editor: user('y') }).editedBy, 'y');
+    assert.equal(toIssueFact({ number: 1, author: user('x'), lastEditedAt: 'T', editor: null }).editedBy, '');
   });
 
   it('maps the GraphQL issue and pull shapes, including label events, closes and body edits', () => {

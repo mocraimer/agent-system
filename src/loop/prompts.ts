@@ -223,7 +223,7 @@ export interface FixPromptInput {
   review: string;
   outputPath: string;
   commitTrailer: string;
-  /** The ticket's accepted scope — shape proposal it was granted on, or the ticket body. Absent for non-ticket PRs. */
+  /** The ticket's title and body as granted. Absent for a pull request with no ticket, or one nobody granted. */
   scope?: string;
 }
 
@@ -249,19 +249,21 @@ export interface SweepPromptInput {
   recovering: boolean;
   /** Lines every commit this run makes must end with: the model's trailer, and the attempt's, which is how the loop knows the pull request is this run's. */
   commitTrailer: string;
-  /** The store's shape-proposal marker: the comment carrying it holds the accepted shape. */
-  shapeMarker: string;
+  /** The proposal the ticket's `shaped` label accepted, checked by the loop. */
+  shape?: string;
 }
 
 export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('sweep')): string {
   return renderTemplate(template, {
     repo: p.repo, number: p.issue.number, base: p.base, claimCommentId: p.claimCommentId, commitTrailer: p.commitTrailer, workContextRule: WORK_CONTEXT_RULE,
-    shapeMarker: p.shapeMarker,
+    shapeSection: p.shape
+      ? 'The accepted shape is in the WORK CONTEXT too: work to the definition of done and scope written there. If it\ncontradicts the ticket\'s body, stop and record that rather than choosing.'
+      : '',
     loopName: loopName(),
     recovery: p.recovering
       ? 'This is a recovery: an earlier attempt was interrupted. Reconcile from the attempt comment, the branch and any pull request before new work.'
       : 'No earlier attempt exists as far as the loop can see.',
-    workContext: workContext([{ title: `Issue #${p.issue.number}: ${p.issue.title}`, text: p.issue.body }]),
+    workContext: workContext([{ title: `Issue #${p.issue.number}: ${p.issue.title}`, text: p.issue.body }, ...(p.shape ? [{ title: 'Accepted shape', text: p.shape }] : [])]),
   });
 }
 

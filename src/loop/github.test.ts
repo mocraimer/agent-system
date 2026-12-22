@@ -387,6 +387,54 @@ describe('who wrote what the loop reads', () => {
   });
 });
 
+// Holds the decision in docs/adr/20261222-a-grant-covers-the-text-the-person-read.md.
+describe('who changed a ticket since it was granted', () => {
+  let dir: string;
+  let originalPath: string | undefined;
+  const args = (): string => (JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')) as string[]).join(' ');
+  const answer = (stdout: string, error = '') => writeFileSync(join(dir, 'bin', 'gh'),
+    `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(join(dir, 'args.json'))}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(error)}); process.exitCode = ${error ? 1 : 0};\n`, { mode: 0o700 });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-granted-'));
+    mkdirSync(join(dir, 'bin'));
+    originalPath = process.env['PATH'];
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+  });
+  afterEach(() => {
+    if (originalPath === undefined) delete process.env['PATH']; else process.env['PATH'] = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const raw = { number: 20, title: 't', body: 'b', labels: { nodes: [{ name: 'auto' }] }, createdAt: 'T1', lastEditedAt: 'T3',
+    authorAssociation: 'MEMBER', author: { __typename: 'User', login: 'octocat' },
+    userContentEdits: { pageInfo: { hasNextPage: false }, nodes: [{ editedAt: 'T3', editor: null }] },
+    timelineItems: { nodes: [{ __typename: 'LabeledEvent', createdAt: 'T2', actor: { __typename: 'User', login: 'octocat' }, label: { name: 'auto' } }] } };
+  const read = { number: 20, title: 't', body: 'b', labels: ['auto'], createdAt: 'T1', openedBy: 'octocat', openedByCollaborator: true, renames: [], edits: [{ at: 'T3', editor: 'ghost' }],
+    events: [{ type: 'labeled', label: 'auto', actor: 'octocat', at: 'T2' }] };
+
+  it('reads the text and the history of every granted ticket in one paged query, with the newest edits first', async () => {
+    answer(`${JSON.stringify(raw)}\n${JSON.stringify({ ...raw, number: 21 })}\n`);
+    assert.deepEqual(await new GhStore('owner/repo').grantedTickets(), [read, { ...read, number: 21 }]);
+    assert.match(args(), /^api graphql --paginate .*label=auto .*states:OPEN,labels:\[\$label\]/);
+    assert.match(args(), /userContentEdits\(first: 50\)/, 'GitHub lists edits newest first, so the last ones are the oldest');
+    assert.match(args(), /authorAssociation author \{ __typename login \}/);
+    assert.match(args(), /timelineItems\(last: 100, .*RENAMED_TITLE_EVENT/);
+    answer('', 'HTTP 502');
+    await assert.rejects(new GhStore('owner/repo').grantedTickets(), /HTTP 502/);
+  });
+
+  it('reads one ticket, tells a missing one from a failed read, and never takes an empty answer for unchanged', async () => {
+    answer(JSON.stringify(raw));
+    assert.deepEqual(await new GhStore('owner/repo').ticketText(20), read);
+    answer('', 'gh: Could not resolve to an Issue with the number of 20.');
+    assert.equal(await new GhStore('owner/repo').ticketText(20), undefined);
+    answer('', 'HTTP 502');
+    await assert.rejects(new GhStore('owner/repo').ticketText(20), /HTTP 502/);
+    answer('null');
+    await assert.rejects(new GhStore('owner/repo').ticketText(20), /without issue #20/);
+  });
+});
+
+// Holds the decision in docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
 describe('which pull requests come from this repository', () => {
   let dir: string;
   let originalPath: string | undefined;

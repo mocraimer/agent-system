@@ -24,6 +24,8 @@ import type { StageName } from './types.js';
  * The loop's own account also repeats what others wrote: a review quotes the description it read, a
  * fix reply quotes a finding, an operator quotes the comment they answer. A copied marker is not the
  * loop's record, so it must decide nothing, whichever account posted the copy.
+ *
+ * Holds the decision in docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
  */
 
 let box: Sandbox;

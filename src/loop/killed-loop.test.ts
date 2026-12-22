@@ -255,3 +255,64 @@ it('a sweep the loop was killed during is left for a person by name, and the nex
   assert.ok(t.fake.dispatched.length > 0);
   assert.equal(listRuns().find((r) => r.id === 'run_sweep')?.status, 'running');
 });
+
+describe('a run left by a killed loop, on a ticket whose text changed after its grant', () => {
+  const edited = { createdAt: '2026-09-10T01:00:00Z', openedBy: 'outsider', openedByCollaborator: false, renames: [],
+    events: [{ type: 'labeled' as const, label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] };
+  const again = { ...edited, events: [...edited.events, { type: 'labeled' as const, label: 'auto', actor: 'maintainer', at: '2026-09-10T14:00:00Z' }] };
+
+  it('names both for a sweep, in the pass report and the loop\'s status comment, and starts nothing until both are answered', async () => {
+    const t = setup(2);
+    t.store.pulls = [];
+    t.store.addComment(20, '<!-- fixture-claim -->\nClaimed by: fixture-loop');
+    t.store.histories.set(20, edited);
+    put('run_sweep', 1, { taskId: 'loop-sweep-20', workClass: 'loop-sweep', loop: { stage: 'sweep', item: '#20', workType: 'type:bug', stopLine: 3 }, dispatchOwner: gone() });
+    const reason = async () => { const i = (await t.pass(['sweep'])).stages[0]!.items.find((x) => x.ref === '#20')!; return i.decision === 'skip' ? i.reason : i.decision; };
+    const status = () => (t.store.commentsBy.get(1) ?? []).at(-1)!.body;
+    const run = /agentsys status --task loop-sweep-20.*agentsys resolve-pi/;
+    const grant = /the body was changed by outsider at 2026-09-10T13.*remove `auto` and apply it again/;
+    for (const said of [await reason(), status()]) { assert.match(said, run); assert.match(said, grant); }
+
+    t.store.histories.set(20, again);
+    assert.match(await reason(), run);
+    assert.doesNotMatch(await reason(), grant);
+
+    t.store.histories.set(20, edited);
+    resolvePi('run_sweep');
+    assert.match(await reason(), grant);
+    assert.doesNotMatch(await reason(), run);
+    assert.equal(t.fake.dispatched.length, 0);
+    t.store.histories.set(20, again);
+    await t.pass(['sweep']);
+    assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), ['loop-sweep-20']);
+  });
+
+  it('tells the pull request what to do about the grant, and about the fix run too while that is unsettled', async (c) => {
+    const t = setup(2, 'claude', 4);
+    t.store.histories.set(20, edited);
+    t.store.addComment(20, signedReviewMarker({ sha: HEAD, findings: 2, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update('').digest('hex') }));
+    await t.pass();
+    const grant = /ticket #20.*the body was changed by outsider at 2026-09-10T13:00:00Z, after maintainer applied `auto`.*remove `auto` and apply it again/s;
+    assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+    assert.match(t.visible(), grant);
+    assert.doesNotMatch(t.visible(), /agentsys/);
+
+    const taskId = `loop-fix-pr20-${HEAD.slice(0, 8)}`;
+    put('run_fix', 1, { taskId, workClass: 'loop-fix', loop: { stage: 'fix', item: 'PR #20', workType: 'type:bug', stopLine: 4, head: HEAD, round: 1 }, dispatchOwner: gone() });
+    await t.pass();
+    assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+    assert.match(t.visible(), grant);
+    assert.match(t.visible(), new RegExp(`agentsys status --task ${taskId}.*agentsys resolve-pi`, 's'));
+    assert.match(t.visible(), /The run named above is yours to settle as well/);
+    c.diagnostic(`withheld fix beside a killed one\n${t.visible()}`);
+
+    resolvePi('run_fix');
+    await t.pass();
+    assert.match(t.visible(), grant);
+    assert.doesNotMatch(t.visible(), /agentsys/, 'settling the run rewrites the comment');
+    t.store.histories.set(20, { ...edited, edits: [{ editor: 'someone-else', at: '2026-09-10T15:00:00Z' }] });
+    await t.pass();
+    assert.match(t.visible(), /changed by someone-else at 2026-09-10T15/, 'and so does another change');
+    assert.equal(t.fake.dispatched.length, 0);
+  });
+});

@@ -5,7 +5,7 @@ import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import { writeFloor } from '../core/floor.js';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
-import { isCollaborator } from './github.js';
+import { isCollaborator } from './actor.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, SHAPED_LABEL } from './labels.js';
 import { parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER } from './markers.js';
 import { runPass } from './pass.js';
@@ -69,6 +69,25 @@ describe('the shape stage, when the store lets it grant', () => {
     assert.match(t.proposal().body, /## Shape review — gpt-review·high, independent/);
     await t.pass();
     assert.equal(t.commands.dispatched.length, 2, 'a shaped ticket is not shaped again');
+  });
+
+  it('grants with an `auto` the sweep takes, for the text it reviewed and no later one', async () => {
+    const at = (hour: number): string => `2026-09-10T${hour}:00:00Z`;
+    for (const [edits, taken] of [[[], 1], [[{ editor: 'stranger', at: at(13) }], 0]] as const) {
+      const t = setup('auto', () => CLEAN_SIMPLE);
+      Object.assign(t.store.issues.find((i) => i.number === 9)!, { author: 'maintainer' });
+      await t.pass();
+      const applied = t.store.writes.filter((w) => w.kind === 'add-label' && w.target === 9).length;
+      assert.equal(applied, 2, 'the loop applied both labels');
+      t.store.histories.set(9, { openedBy: 'maintainer', openedByCollaborator: true, events: [{ type: 'labeled', label: AUTO_LABEL, actor: 'operator', at: at(12) }], edits, renames: [] });
+      const before = t.commands.dispatched.length;
+      t.d.repo = new FakeRepo(fixtureStoreConfig({ defaultRung: 4, stageRows: [...SHAPE_ONLY, ...REVIEW_ROWS, '| sweep | claude-local | model-sweep | low | 1 | 1 |'], limitRows: ['| shape grants | auto |'] }) + GRANT_SECTION);
+      const report = await runPass(t.d, { dryRun: false, stages: ['sweep'] });
+      const swept = t.commands.dispatched.slice(before);
+      assert.equal(swept.length, taken);
+      if (taken) assert.match(swept[0]!.prompt, /--- Accepted shape ---\n## Shape\nDo the thing/);
+      else assert.match(report.stages[0]!.items.find((i) => i.ref === '#9')!.reason, /changed by stranger .*after operator applied `auto`/);
+    }
   });
 
   it('applies shaped alone when the review finds the work not simple enough', async () => {

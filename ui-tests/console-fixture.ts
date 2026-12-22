@@ -63,7 +63,7 @@ export function populatedStore(): StoreSnapshot {
     issue(623, { title: 'Write down which branch each surface ships from', labels: ['shaped', 'effort:backlog', 'type:docs'], events: [{ type: 'labeled', label: 'shaped', actor: OPERATOR, at: '2026-09-08T04:18:35Z' }] }),
     issue(636, { title: 'api pins an older markdown parser than the web app', labels: ['auto', 'shaped', 'effort:backlog'], comments: [claim()] }),
     issue(640, { title: 'Launch: the reading list, collections and the extension', labels: ['effort', 'effort:backlog'] }),
-    issue(652, { title: 'Escalated: run-ticket could not reproduce the failing sync test', labels: ['escalated', 'shaped', 'auto', 'effort:backlog'], events: [{ type: 'labeled', label: 'escalated', actor: OPERATOR, at: '2026-09-17T09:12:00Z' }] }),
+    issue(652, { title: 'Escalated: run-ticket could not reproduce the failing sync test', labels: ['escalated', 'shaped', 'auto', 'effort:backlog'], events: [{ type: 'labeled', label: 'auto', actor: OPERATOR, at: '2026-09-16T09:12:00Z' }, { type: 'labeled', label: 'escalated', actor: OPERATOR, at: '2026-09-17T09:12:00Z' }] }),
     issue(660, { title: 'Hand-held migration of the sync queue', labels: ['shaped'], assignees: ['someone-else'] }),
     issue(690, { author: 'octocat', title: '[loop] sweep stalled: sweep stage', body: `${renderFaultMarker('ab'.repeat(16))}\nThe sweep stage waited two passes.` }),
     issue(671, { title: 'Collections: drag an article between two collections' }),

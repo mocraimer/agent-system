@@ -77,8 +77,8 @@ condition on top, not a replacement.
 - Text typed under the operator's own login still counts, whoever typed it, when it puts a marker where the
   loop puts its own.
 - The loop reads fault issues from a list that names no editor, so a teammate's edit of one still counts.
-- What the loop reads as work rather than as its own record is not covered: an issue's author can change its
-  body after `auto` was granted, and the sweep works from the new text.
+- What the loop reads as work rather than as its own record is not covered here. What an issue's author
+  changes after `auto` was granted is 20261222-a-grant-covers-the-text-the-person-read.
 
 ## Enforced by
 The type `LoopText` in `src/loop/markers.ts`, which only `loopText` and `loopTexts` make and every marker
@@ -97,4 +97,5 @@ those only the reading rule holds.
 
 ## Source
 - Session: hardening run over the loop, 2026-12-21
-- Related: See also 20260918-local-console-and-proposing-improve, 20261106-pull-request-status-is-one-editable-comment
+- Related: See also 20260918-local-console-and-proposing-improve, 20261106-pull-request-status-is-one-editable-comment,
+  20261222-a-grant-covers-the-text-the-person-read

@@ -341,6 +341,16 @@ describe('console actions go through the command layer', () => {
     assert.deepEqual(w.writes().map((entry) => [entry.kind, entry.target, entry.detail]), [['add-labels', 1, 'auto']]);
   });
 
+  it('does not grant a ticket whose title changed while the click was being carried out', async () => {
+    const w = await world();
+    await assessed(w, '#1: ready to grant');
+    const inspect = await w.c.inspect('#1');
+    const live = w.store.issue.bind(w.store);
+    w.store.issue = async (n) => { const found = await live(n); return found && { ...found, title: 'another title' }; };
+    await assert.rejects(w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! }), /changed or cannot be read/);
+    assert.deepEqual(w.writes(), []);
+  });
+
   it('refuses when a different candidate changes the queue after Inspect', async () => {
     const w = await world();
     await assessed(w, '#1: ready for auto');

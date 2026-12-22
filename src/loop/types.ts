@@ -161,6 +161,8 @@ export interface StagePlan {
   faults: Fault[];
   /** Pull requests the stage failed on before it could say anything about them. */
   unplanned?: number[];
+  /** Items the stage held back because it could not read something about them, by ref. */
+  unread?: string[];
 }
 
 /** The coordinator paths a pass uses, injectable so a test drives them with fakes. */

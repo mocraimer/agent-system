@@ -13,6 +13,8 @@ import ts from 'typescript';
  * destructuring, and any parameter named `body`. It does not follow a body into a function that
  * calls it something else, or through a data structure, so it finds the usual ways to write such
  * a check and not every way.
+ *
+ * Holds the decision in docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
  */
 interface BodySearch { line: number; code: string; within: string }
 

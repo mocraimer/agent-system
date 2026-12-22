@@ -568,7 +568,7 @@ async function confirmLiveItem(deps: ConsoleDeps, item: BoardItem, read: BoardRe
     if (item.kind === 'issue') {
       const was = snapshot.issues.find((i) => i.number === item.number);
       const now = await deps.store.issue(item.number);
-      if (!was || !now || now.state.toUpperCase() !== 'OPEN' || now.body !== was.body ||
+      if (!was || !now || now.state.toUpperCase() !== 'OPEN' || now.title !== was.title || now.body !== was.body ||
           JSON.stringify(now.labels) !== JSON.stringify(was.labels) || JSON.stringify(now.assignees) !== JSON.stringify(was.assignees)) throw new Error('the ticket changed');
       // The snapshot may include only GitHub's most recent comments. Every comment
       // it did include must still be present and unchanged when this click writes.

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { GRANT_AGAIN } from './grant.js';
 import type { PullRequest, Store } from './github.js';
 import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
 import type { Situation } from './labels.js';
@@ -43,7 +44,7 @@ const SHORT: Record<string, string> = {
   'review-held-unsettled': 'one reviewer waits on a run still to be settled and no other can start',
   'review-held': 'one reviewer is used up and no other can start',
 };
-const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : 'another reason');
+const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : cause.startsWith('grant-') ? '`auto` does not cover the ticket as it is' : 'another reason');
 
 /** What a person can do about findings the fix stage will not take further. */
 const DECIDE = 'Needs you: read the review, then push a fix, or write what you want in a comment and add `apply-comment`, or add `accept-findings` to accept what stands.';
@@ -59,6 +60,14 @@ export function causeOf(s: Situation): Cause {
   // A run a person has to settle is a cause of its own, so settling it rewrites the comment.
   const unsettled = /nobody has confirmed stopped|still to be settled/.test(reason);
   const settle = 'The loop tries again on a later pass. The run named above is yours to settle.';
+  if (reason.endsWith(GRANT_AGAIN)) {
+    // Whole, never trimmed: the end is what the person has to do. Keyed on who and when, so another change rewrites it.
+    return {
+      cause: `grant-${createHash('sha256').update(reason).digest('hex').slice(0, 10)}`,
+      why: `The ${stage} stage works from the ticket's granted text, and that grant does not stand — ${reason.slice(0, -GRANT_AGAIN.length).trimEnd()}`,
+      next: `Needs you: ${GRANT_AGAIN}.${unsettled ? ' The run named above is yours to settle as well.' : ''}`,
+    };
+  }
   if (/^no review can start at /.test(reason)) {
     return {
       cause: unsettled ? 'review-held-unsettled' : 'review-held',

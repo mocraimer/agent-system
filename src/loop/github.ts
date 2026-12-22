@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
-import { assertApplicable, assertRemovable, assertSubject, labelDefinition } from './labels.js';
+import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL, labelDefinition } from './labels.js';
 import type { LabelSubject } from './labels.js';
 import { loopAccountNamed } from './markers.js';
+import { actorLogin, isCollaborator } from './actor.js';
+import { HISTORY_FIELDS, textHistory } from './grant.js';
+import type { TicketText } from './grant.js';
 import type { LoopAccount, LoopComment } from './markers.js';
 
 /**
@@ -41,11 +44,6 @@ export interface Comment {
    * (GitHub's `author_association`). Absent where the store cannot tell, which counts as not trusted.
    */
   trusted?: boolean;
-}
-
-/** GitHub's `author_association` values for people with standing in the repository. */
-export function isCollaborator(association: string): boolean {
-  return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association.trim());
 }
 
 export interface ReviewThreadComment {
@@ -117,6 +115,10 @@ export interface StoreReader {
    */
   listOpenIssues(): Promise<Issue[]>;
   issue(number: number): Promise<Issue | undefined>;
+  /** Every open ticket labelled `auto`, with the history of its text and labels, in one paged read. */
+  grantedTickets(): Promise<TicketText[]>;
+  /** One ticket's text, labels and history as they are now, in one read; undefined when there is no such issue, and an error when it cannot be read. */
+  ticketText(number: number): Promise<TicketText | undefined>;
   issueState(number: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'>;
   comments(number: number): Promise<Comment[]>;
   /**
@@ -241,6 +243,15 @@ function toIssue(raw: Record<string, unknown>): Issue {
   };
 }
 
+const TEXT_FIELDS = `number title body labels(first: 100) { nodes { name } } ${HISTORY_FIELDS}`;
+
+function toTicketText(raw: Record<string, unknown>): TicketText {
+  return {
+    ...textHistory(raw), number: Number(raw['number']), title: String(raw['title'] ?? ''), body: String(raw['body'] ?? ''),
+    labels: labelNames((raw['labels'] as { nodes?: unknown } | null)?.nodes),
+  };
+}
+
 function toPull(raw: Record<string, unknown>): PullRequest {
   return {
     number: Number(raw['number']),
@@ -261,12 +272,6 @@ function toPull(raw: Record<string, unknown>): PullRequest {
 
 /** Who wrote a comment and who last edited it, as GraphQL gives them. */
 export const WRITER_FIELDS = 'author { __typename login } editor { __typename login } lastEditedAt';
-
-/** An actor's login. GraphQL leaves off an app's `[bot]`, without which it reads as the account of the same name. */
-export function actorLogin(actor: unknown): string {
-  const { __typename: type, login } = (actor ?? {}) as { __typename?: unknown; login?: unknown };
-  return typeof login !== 'string' || login === '' ? '' : type === 'Bot' && !login.endsWith('[bot]') ? `${login}[bot]` : login;
-}
 
 export function writers(raw: Record<string, unknown>): { author?: string; editedBy?: string } {
   const author = actorLogin(raw['author']);
@@ -303,6 +308,38 @@ export class GhStore implements Store {
     }
   }
 
+  /** `gh issue list` gives no history, and asking for it on every open issue would cost more than on the few that are granted. */
+  async grantedTickets(): Promise<TicketText[]> {
+    const out = await runGh([
+      'api', 'graphql', '--paginate', ...this.slugArgs(), '-f', `label=${AUTO_LABEL}`,
+      '-f', `query=query($owner:String!,$name:String!,$label:String!,$endCursor:String){repository(owner:$owner,name:$name){issues(first:50,after:$endCursor,states:OPEN,labels:[$label]){pageInfo{hasNextPage endCursor}nodes{${TEXT_FIELDS}}}}}`,
+      '--jq', '.data.repository.issues.nodes[]',
+    ]);
+    return jsonLines(out).map((raw) => toTicketText(raw as Record<string, unknown>));
+  }
+
+  async ticketText(number: number): Promise<TicketText | undefined> {
+    let out: string;
+    try {
+      out = await runGh([
+        'api', 'graphql', ...this.slugArgs(), '-F', `number=${number}`,
+        '-f', `query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){${TEXT_FIELDS}}}}`,
+        '--jq', '.data.repository.issue',
+      ]);
+    } catch (err) {
+      if (/Could not resolve to an Issue with the number/.test(err instanceof Error ? err.message : String(err))) return undefined;
+      throw err;
+    }
+    const raw = JSON.parse(out) as Record<string, unknown> | null;
+    if (!raw) throw new Error(`GitHub answered without issue #${number}.`);
+    return toTicketText(raw);
+  }
+
+  private slugArgs(): string[] {
+    const [owner, name] = this.repo.split('/', 2);
+    return ['-f', `owner=${owner}`, '-f', `name=${name}`];
+  }
+
   async issueState(number: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> {
     const found = await this.issue(number);
     if (!found) return 'UNKNOWN';
@@ -315,11 +352,10 @@ export class GhStore implements Store {
   }
 
   async comments(number: number): Promise<Comment[]> {
-    const [owner, name] = this.repo.split('/', 2);
     // GraphQL, because REST names only a comment's first author and never who edited it. One call a page of 100.
     const page = `comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt authorAssociation ${WRITER_FIELDS}}}`;
     const out = await runGh([
-      'api', 'graphql', '--paginate', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`,
+      'api', 'graphql', '--paginate', ...this.slugArgs(), '-F', `number=${number}`,
       '-f', `query=query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){... on Issue{${page}}... on PullRequest{${page}}}}}`,
       '--jq', '.data.repository.issueOrPullRequest.comments.nodes[]',
     ]);
@@ -641,6 +677,8 @@ export class ReadOnlyStore implements Store {
   get repo(): string { return this.inner.repo; }
   listOpenIssues(): Promise<Issue[]> { return this.inner.listOpenIssues(); }
   issue(n: number): Promise<Issue | undefined> { return this.inner.issue(n); }
+  grantedTickets(): Promise<TicketText[]> { return this.inner.grantedTickets(); }
+  ticketText(n: number): Promise<TicketText | undefined> { return this.inner.ticketText(n); }
   issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> { return this.inner.issueState(n); }
   comments(n: number): Promise<Comment[]> { return this.inner.comments(n); }
   openedByCollaborator(n: number): Promise<boolean> { return this.inner.openedByCollaborator(n); }
