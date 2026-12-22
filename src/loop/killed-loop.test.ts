@@ -193,9 +193,14 @@ describe('a review the loop was killed during waits for a person, not for itself
   it('settles a local Claude run left from before a reboot, with no person', { skip: noBootId }, async () => {
     const t = setup(2, 'gpt');
     put('run_claude', 1, { dispatchOwner: beforeReboot() }, 'claude-local');
+    // The session's own number belongs to an unrelated live process now as well.
+    mkdirSync(join(box.root, 'claude-local'), { recursive: true });
+    writeFileSync(join(box.root, 'claude-local', 'session-run_claude.json'), JSON.stringify(beforeReboot()));
     await t.pass();
     assert.notEqual(getRun('run_claude')!.status, 'running');
     assert.equal(getRun('run_claude')!.dispatchOwner, undefined);
+    assert.equal(listReservations().find((r) => r.id === 'res_run_claude')!.state, 'released');
+    assert.doesNotMatch(t.label().join(), new RegExp(STATUS_NEEDS_HUMAN));
     assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
     assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
   });

@@ -6,7 +6,8 @@ import { promisify } from 'node:util';
 import type { ActionId } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
 import type { SkillEvidence } from '../core/run.js';
-import { alive, killGroup } from '../core/proc.js';
+import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
+import type { Machine } from '../core/proc.js';
 import { stateRoot } from '../core/store.js';
 import type { UsageResult } from '../core/usage.js';
 import { CLAUDE_WEB_CAPABILITIES, ClaudeWebAdapter } from './claude-web.js';
@@ -63,6 +64,9 @@ interface ClaudeResult {
 
 /** Where a live local session's process id is kept, so recovery can ask whether it still runs. */
 const sessionsDir = (): string => join(stateRoot(), 'claude-local');
+
+/** What is kept of a session while its process runs. An older build recorded no host or boot. */
+interface SessionFile extends Partial<Machine> { pid?: number; evidenceDir?: string }
 
 /**
  * Claude Code on this machine, run with `claude -p`.
@@ -286,7 +290,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
       proc.on('exit', (code, signal) => finish({ code, signal }));
       if (proc.pid !== undefined) {
         mkdirSync(sessionsDir(), { recursive: true });
-        writeFileSync(pidFile, JSON.stringify({ pid: proc.pid, runId: input.runId, evidenceDir: input.evidenceDir }), 'utf8');
+        writeFileSync(pidFile, JSON.stringify({ ...thisMachine(), pid: proc.pid, runId: input.runId, evidenceDir: input.evidenceDir }), 'utf8');
         const pid = proc.pid;
         timer = setTimeout(() => {
           timedOut = true;
@@ -297,16 +301,19 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
     });
   }
 
-  /** Stop a running session's whole process group, found by the pid recorded under its id. */
+  /**
+   * Stop a running session's whole process group, found by the pid recorded under its id. One recorded
+   * in another boot, under any host name, is never signalled: that number is a stranger's now.
+   */
   stop(sessionId: string): Promise<boolean> {
-    let pid: number | undefined;
+    let session: SessionFile | null;
     try {
-      pid = (JSON.parse(readFileSync(join(sessionsDir(), `${sessionId}.json`), 'utf8')) as { pid?: number }).pid;
+      session = JSON.parse(readFileSync(join(sessionsDir(), `${sessionId}.json`), 'utf8')) as SessionFile | null;
     } catch {
       return Promise.resolve(false);
     }
-    if (pid === undefined || !alive(pid)) return Promise.resolve(false);
-    killGroup(pid);
+    if (session?.pid === undefined || otherBoot(session) || !alive(session.pid)) return Promise.resolve(false);
+    killGroup(session.pid);
     return Promise.resolve(true);
   }
 
@@ -314,20 +321,23 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
    * Say whether a session whose result was never recorded is still running.
    *
    * A local session has one place to look: the process recorded under its id. A
-   * live one is still working; a gone one ended, and its output file says how.
+   * live one is still working; a gone one, or one this host ran in an earlier boot,
+   * ended, and its output file says how.
    */
   reconcile(sessionId: string, evidenceDir?: string): Promise<Outcome> {
     const pidFile = join(sessionsDir(), `${sessionId}.json`);
-    let record: { pid?: number; evidenceDir?: string } | undefined;
+    const here = thisMachine();
+    let record: SessionFile | undefined;
     try {
-      record = JSON.parse(readFileSync(pidFile, 'utf8')) as { pid?: number; evidenceDir?: string };
+      record = JSON.parse(readFileSync(pidFile, 'utf8')) as SessionFile;
     } catch {
       // Absent, or cut short by a crash mid-write: either way it can say nothing, and
       // a file left behind would answer the same way on every later call.
       rmSync(pidFile, { force: true });
       record = undefined;
     }
-    if (record?.pid !== undefined && alive(record.pid)) {
+    const rebooted = record?.host === here.host && otherBoot(record, here);
+    if (record?.pid !== undefined && !rebooted && alive(record.pid)) {
       return Promise.resolve({
         kind: 'remote-uncertain',
         summary: `Local Claude session ${sessionId} is still running as process ${record.pid}.`,

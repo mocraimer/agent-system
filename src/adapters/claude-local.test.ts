@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { thisMachine } from '../core/proc.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import { createCoordinatorCommands } from '../commands.js';
 import { ClaudeWebAdapter } from './claude-web.js';
@@ -309,7 +313,6 @@ describe('claude-local recovery', () => {
     const { adapter, input } = fakeClaude({});
     const dir = join(box.root, 'claude-local');
     const evidence = join(input.repoPath, 'lost-run');
-    const { mkdirSync } = await import('node:fs');
     mkdirSync(dir, { recursive: true });
     mkdirSync(evidence, { recursive: true });
     writeFileSync(join(evidence, 'claude-local-stdout.json'), success);
@@ -323,7 +326,6 @@ describe('claude-local recovery', () => {
   it('uses the run evidence directory after its PID marker is gone', async () => {
     const { adapter, input } = fakeClaude({});
     const evidence = join(input.repoPath, 'finished-run');
-    const { mkdirSync } = await import('node:fs');
     mkdirSync(evidence, { recursive: true });
     writeFileSync(join(evidence, 'claude-local-stdout.json'), success);
     const outcome = await adapter.reconcile('finished', evidence);
@@ -333,7 +335,6 @@ describe('claude-local recovery', () => {
   it('does not treat incomplete stdout as a successful local result', async () => {
     const { adapter, input } = fakeClaude({});
     const evidence = join(input.repoPath, 'incomplete-run');
-    const { mkdirSync } = await import('node:fs');
     mkdirSync(evidence, { recursive: true });
     writeFileSync(join(evidence, 'claude-local-stdout.json'), '{}');
     const outcome = await adapter.reconcile('incomplete', evidence);
@@ -343,12 +344,86 @@ describe('claude-local recovery', () => {
   it('keeps a session whose process is alive uncertain', async () => {
     const { adapter } = fakeClaude({});
     const dir = join(box.root, 'claude-local');
-    const { mkdirSync } = await import('node:fs');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'live.json'), JSON.stringify({ pid: process.pid }));
     const outcome = await adapter.reconcile('live');
     assert.equal(outcome.kind, 'remote-uncertain');
     assert.match(outcome.summary, /still running/);
+  });
+
+  const EARLIER = '22222222-2222-4222-8222-222222222222';
+  const noBootId = thisMachine().boot === undefined && 'this host has no boot id';
+  /** A session file naming a process that lives now, with a finished run's evidence beside it. */
+  function session(id: string, pid: number, machine: { host?: string; boot?: string }): string {
+    const evidenceDir = join(box.root, 'evidence', id);
+    mkdirSync(evidenceDir, { recursive: true });
+    mkdirSync(join(box.root, 'claude-local'), { recursive: true });
+    writeFileSync(join(evidenceDir, 'claude-local-stdout.json'), success);
+    const file = join(box.root, 'claude-local', `${id}.json`);
+    writeFileSync(file, JSON.stringify({ pid, evidenceDir, ...machine }));
+    return file;
+  }
+  /** A process leading its own group, as a session's does, and as a stranger's may after a reboot. */
+  async function withGroupLeader(use: (pid: number, ended: () => boolean, exit: Promise<unknown>) => Promise<void>): Promise<void> {
+    const proc = spawn(process.execPath, ['-e', "console.log('up'); setInterval(() => {}, 1000)"], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const exit = once(proc, 'exit');
+    try {
+      await once(proc.stdout, 'data');
+      await use(proc.pid!, () => proc.exitCode !== null || proc.signalCode !== null, exit);
+    } finally {
+      proc.kill('SIGKILL');
+      await exit;
+    }
+  }
+
+  it('records which boot a session\'s process belongs to', async () => {
+    const { adapter, input } = fakeClaude({ stdout: success, sleepMs: 700 });
+    const running = adapter.dispatch({ ...input, sessionId: 'mine' });
+    const file = join(box.root, 'claude-local', 'mine.json');
+    while (!existsSync(file) || readFileSync(file, 'utf8') === '') await delay(5);
+    const { host, boot } = JSON.parse(readFileSync(file, 'utf8')) as { host?: string; boot?: string };
+    assert.deepEqual({ host, ...(boot !== undefined ? { boot } : {}) }, thisMachine());
+    await running;
+  });
+
+  it('settles a session from an earlier boot, though another process has its number', { skip: noBootId }, async () => {
+    const { adapter } = fakeClaude({});
+    const file = session('rebooted', process.pid, { host: hostname(), boot: EARLIER });
+    assert.equal((await adapter.reconcile('rebooted')).kind, 'completed');
+    assert.equal(existsSync(file), false);
+  });
+
+  it('keeps a session of this boot, or one that names no boot, uncertain while its process lives', async () => {
+    const { adapter } = fakeClaude({});
+    for (const machine of [thisMachine(), {}, { host: 'another-host', boot: EARLIER }]) {
+      const file = session('live', process.pid, machine);
+      assert.equal((await adapter.reconcile('live')).kind, 'remote-uncertain');
+      assert.equal(existsSync(file), true);
+    }
+  });
+
+  it('stop signals nothing for a session from an earlier boot, whatever the host was called then', { skip: noBootId }, async () => {
+    const { adapter } = fakeClaude({});
+    await withGroupLeader(async (pid, ended, exit) => {
+      for (const host of [hostname(), 'the-name-before']) {
+        session('rebooted', pid, { host, boot: EARLIER });
+        assert.equal(await adapter.stop('rebooted'), false);
+      }
+      await Promise.race([exit, delay(300)]);
+      assert.equal(ended(), false, 'the stranger with that number is left alone');
+    });
+  });
+
+  it('stop still ends a session of this boot, and one that names no boot', async () => {
+    const { adapter } = fakeClaude({});
+    for (const machine of [thisMachine(), {}]) {
+      await withGroupLeader(async (pid, ended, exit) => {
+        session('live', pid, machine);
+        assert.equal(await adapter.stop('live'), true);
+        await Promise.race([exit, delay(5_000)]);
+        assert.equal(ended(), true, 'its process group was signalled');
+      });
+    }
   });
 
   it('settles a session nobody recorded as failed, so it cannot block forever', async () => {
