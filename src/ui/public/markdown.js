@@ -2,16 +2,23 @@
  * A small Markdown reader for store text. It builds elements and text nodes only:
  * whatever a comment holds, no markup of its own reaches the page.
  */
+/* global URL */
 import { h } from './draw.js';
 
-// Every span is bounded, so a comment full of unclosed marks cannot stall the page.
-const INLINE = /(`+)([\s\S]{0,1000}?[^`])\1(?!`)|\[([^[\]\n]{0,300})\]\(\s{0,8}<?((?:[^()\s>]|\([^()\s>]{0,200}\)){1,2000})>?(?:\s{1,8}"[^"\n]{0,200}")?\s{0,8}\)|<(https?:\/\/[^>\s]{1,2000})>|(https?:\/\/[^\s<>()]{0,2000}[^\s<>().,;:!?'"])|\*\*(?=\S)([\s\S]{0,600}?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]{0,600}?[^\s*])\*(?![\w*])|(?<![\w_])_(?=[^\s_])([^_\n]{0,600}?[^\s_])_(?![\w_])/g;
+// Every span is bounded and no two repeats can share the same characters, so a comment full of unclosed marks cannot stall the page.
+const INLINE = /(?<!`)(`+)(?!`)([\s\S]{0,1000}?[^`])\1(?!`)|\[([^[\]\n]{0,300})\]\(\s{0,8}<?((?:[^()\s>]|\([^()\s>]{0,200}\)){1,2000})>?(?:\s{1,8}"[^"\n]{0,200}")?\s{0,8}\)|<(https?:\/\/[^>\s]{1,2000})>|(https?:\/\/[^\s<>()]{0,2000}[^\s<>().,;:!?'"])|\*\*(?=\S)([\s\S]{0,600}?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]{0,600}?[^\s*])\*(?![\w*])|(?<![\w_])_(?=[^\s_])([^_\n]{0,600}?[^\s_])_(?![\w_])/g;
 /** Quotes and lists deeper than this read as plain text. */
 const DEEPEST = 6;
 
-const link = (url, children) => (/^https?:\/\//i.test(url)
-  ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, children)
-  : h('span', null, children, ` (${url})`));
+/** A link's words can say anything: where it goes is said beside it unless they name it. */
+function link(url, children) {
+  if (!/^https?:\/\//i.test(url)) return h('span', null, children, ` (${url})`);
+  const anchor = h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, children);
+  let host;
+  try { host = new URL(url).host; } catch { return anchor; }
+  const named = anchor.textContent.toLowerCase().split(/[^a-z0-9.:-]+/).some((word) => word.replace(/[.:]+$/, '') === host);
+  return named ? anchor : [anchor, h('span', { class: 'link-host', dir: 'ltr' }, ` (${host})`)];
+}
 
 function inline(text) {
   const out = [];
@@ -31,12 +38,19 @@ function inline(text) {
 
 const lines = (rows) => rows.flatMap((row, i) => (i ? [h('br'), ...inline(row)] : inline(row)));
 const FENCE = /^\s*(```+|~~~+)\s*([\w+-]*)/;
-const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING = /^\s{0,3}(#{1,6})\s(.*)$/;
 const ITEM = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?/;
-const TABLE_RULE = /^\s*\|?\s*:?-{2,}.*\|/;
+const TABLE_RULE = /^\s*(?:\|\s*)?:?--.*\|/;
 const cells = (row) => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+
+/** A heading without the `#`s some writers close it with. */
+function unclosed(title) {
+  let end = title.length;
+  while (title[end - 1] === '#') end--;
+  return end === 0 || (end < title.length && /\s/.test(title[end - 1])) ? title.slice(0, end).trimEnd() : title;
+}
 
 function list(rows, start, depth) {
   const indent = ITEM.exec(rows[start])[1].length;
@@ -82,7 +96,7 @@ function blocks(rows, depth = 0) {
       i++;
       out.push(h('pre', { dir: 'ltr', tabindex: 0 }, h('code', null, code.join('\n'))));
     } else if (heading) {
-      out.push(h(heading[1].length <= 2 ? 'h3' : 'h4', { dir: 'auto' }, inline(heading[2])));
+      out.push(h(heading[1].length <= 2 ? 'h3' : 'h4', { dir: 'auto' }, inline(unclosed(heading[2].trim()))));
       i++;
     } else if (RULE.test(row)) {
       out.push(h('hr'));
@@ -112,8 +126,51 @@ function blocks(rows, depth = 0) {
   return out;
 }
 
+/** A fence's opening line, quoted or listed too; a run of backticks; a comment's opening; a folding tag. */
+const MARKS = /^(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})|`+|<!--|<\/?(?:details|summary)(?![\w-])[^<>]{0,200}>/gim;
+
+/** Past the line that closes the fence, or to the end. */
+function pastFence(text, from, fence) {
+  const close = new RegExp(`^(?:[ \\t]*>)*[ \\t]*${fence}`, 'gm');
+  close.lastIndex = from;
+  return close.test(text) ? close.lastIndex : text.length;
+}
+
+/** Past the code span these backticks open, or past them alone when nothing on the line closes it. */
+function pastSpan(text, at, ticks) {
+  const runs = /`+|\n/g;
+  runs.lastIndex = at + ticks;
+  for (let run = runs.exec(text); run && run[0] !== '\n'; run = runs.exec(text)) if (run[0].length === ticks) return runs.lastIndex;
+  return at + ticks;
+}
+
+/** Markers are comments for the loop and folding tags carry no words of their own. In code both are words like any other, and stay. */
+function uncomment(text) {
+  const out = [];
+  const marks = new RegExp(MARKS);
+  let kept = 0;
+  // One comment that never closes means no later one does.
+  let open = false;
+  for (let m = marks.exec(text); m; m = marks.exec(text)) {
+    if (m[1]) marks.lastIndex = pastFence(text, marks.lastIndex, m[1]);
+    else if (m[0][0] === '`') marks.lastIndex = pastSpan(text, m.index, m[0].length);
+    else if (m[0] !== '<!--') {
+      out.push(text.slice(kept, m.index), '\n');
+      kept = marks.lastIndex;
+    } else if (!open) {
+      const close = text.indexOf('-->', marks.lastIndex);
+      if (close < 0) open = true;
+      else {
+        out.push(text.slice(kept, m.index));
+        kept = marks.lastIndex = close + 3;
+      }
+    }
+  }
+  out.push(text.slice(kept));
+  return out.join('');
+}
+
 export function markdown(source) {
-  // Markers are comments for the loop; folding tags carry no words of their own.
-  const text = String(source || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<\/?(details|summary)[^>]*>/gi, '\n').replace(/\r\n?/g, '\n');
+  const text = uncomment(String(source || '').replace(/\r\n?|[\u2028\u2029]/g, '\n'));
   return blocks(text.split('\n'));
 }

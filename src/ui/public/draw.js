@@ -13,12 +13,14 @@ function build(node, attrs, children) {
         node.style.setProperty(property, typeof v === 'number' && !property.startsWith('--') && !UNITLESS.has(property) ? `${v}px` : String(v));
       }
     } else if (name === 'value') node.value = value;
-    else node.setAttribute(name, value === true ? '' : String(value));
+    else if (name !== 'dir') node.setAttribute(name, value === true ? '' : String(value));
   }
   for (const child of children.flat(9)) {
     if (child === null || child === undefined || child === false || child === '') continue;
     node.append(typeof child === 'object' ? child : document.createTextNode(String(child)));
   }
+  // Last: with `dir="auto"` set first, the browser reads all the content again at each append.
+  if (attrs?.dir) node.setAttribute('dir', attrs.dir);
   return node;
 }
 
