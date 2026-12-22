@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { Store } from './github.js';
-import type { Fault, PassStage, StageName, StagePlan } from './types.js';
-import { blockedOnRuntime } from './context.js';
+import type { Fault, HeldBy, Item, PassStage, StageName, StagePlan } from './types.js';
 
 export type Classification = 'idle-empty' | 'waiting' | 'blocked' | 'progress' | 'stalled' | 'breach';
 
@@ -16,7 +15,7 @@ export interface StageCounts {
   waiting: number;
 }
 
-export interface ItemReport {
+export interface ItemReport extends HeldBy {
   ref: string;
   stopLine?: number;
   stopLineSource?: string;
@@ -90,6 +89,12 @@ export function countStage(plan: StagePlan): StageCounts {
   return counts;
 }
 
+/** What holds an item: what its dispatch met, or what planning met where nothing was dispatched. */
+function heldOf({ decision, result }: Item): HeldBy {
+  const { heldBy }: HeldBy = result ?? (decision.kind === 'blocked' ? decision : {});
+  return heldBy ? { heldBy } : {};
+}
+
 export function stageReport(plan: StagePlan): StageReport {
   return {
     stage: plan.stage,
@@ -100,6 +105,7 @@ export function stageReport(plan: StagePlan): StageReport {
       ...(item.stopLine ? { stopLine: item.stopLine.rung, stopLineSource: item.stopLine.line } : {}),
       decision: item.decision.kind,
       reason: item.decision.kind === 'dispatch' ? item.decision.detail : item.decision.reason,
+      ...heldOf(item),
       ...(item.result ? { result: item.result.summary, produced: item.result.produced, ...(item.result.blocked ? { blocked: item.result.blocked } : {}) } : {}),
     })),
     notes: plan.notes,
@@ -113,7 +119,7 @@ export function stageReport(plan: StagePlan): StageReport {
  */
 function withoutRuntimeFaults(items: ItemReport[], faults: Fault[]): ItemReport[] {
   const broken = faults.filter((f) => f.stage === 'runtime').map((f) => f.subject);
-  return items.filter((i) => !broken.some((runtime) => blockedOnRuntime(i.blocked, runtime)));
+  return items.filter((i) => !i.heldBy?.some((runtime) => broken.includes(runtime)));
 }
 
 /**

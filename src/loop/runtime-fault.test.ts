@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -9,6 +10,7 @@ import { coordinatorCommands, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import { FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, SHA, fixtureRules } from './testkit.js';
 import { writeFloor } from '../core/floor.js';
+import { renderReviewMarker } from './markers.js';
 
 // The recorded stderr of a Pi whose extension failed to load (plugin path shortened).
 const CAUSE = 'Error: Failed to load extension "<pi-plugins>/packages/extensions/btw/index.ts": Failed to load extension: @example/pi-btw requires Pi 1.0.0 or newer; running Pi is 0.99.2.';
@@ -71,6 +73,13 @@ function setup(claudeCanReview: boolean, staysUp = false) {
   return { store, commands, pi, pass };
 }
 
+/** The loop's own fallback review of PR #20 at its head, by the author's model family. */
+function reviewedBySameFamily(store: FakeStore, commands: FakeCommands): void {
+  const bodyDigest = createHash('sha256').update(store.pulls[0]!.body).digest('hex');
+  const comment = store.addComment(20, `x\n${renderReviewMarker({ sha: SHA('runtime-fault'), findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest })}`);
+  commands.loops.push({ taskId: 'earlier-review', record: { wrote: `comment ${comment.id}` } });
+}
+
 const faultIssues = (store: FakeStore) => store.writes.filter((w) => w.kind === 'issue');
 
 describe('a runtime that cannot start (ticket #11)', () => {
@@ -92,6 +101,31 @@ describe('a runtime that cannot start (ticket #11)', () => {
     assert.equal(reports.flatMap((r) => r.faults).filter((f) => f.kind === 'stalled').length, 0, 'no stage stall repeats the cause');
     const item = reports[2]!.stages.find((s) => s.stage === 'review')!.items.find((x) => x.ref === 'PR #20')!;
     assert.ok((item.blocked ?? item.reason).includes(CAUSE), 'the waiting item carries the runtime\'s cause');
+  });
+
+  // A review the loop could only have done by the author's own model family waits for an independent
+  // tier: planning blocks it, so nothing is dispatched and nothing is acted on.
+  it('stalls no stage through an item that planning blocked on the runtime', async () => {
+    const { store, commands, pass } = setup(true);
+    reviewedBySameFamily(store, commands);
+    const reports = [];
+    for (let i = 0; i < 3; i++) reports.push(await pass());
+    assert.deepEqual(reports.flatMap((r) => r.faults.map((f) => `${f.stage} ${f.kind}`)), ['runtime error', 'runtime error', 'runtime error'], 'the runtime\'s own fault and no stall');
+    for (const r of reports) {
+      const item = r.stages.find((s) => s.stage === 'review')!.items.find((x) => x.ref === 'PR #20')!;
+      assert.equal(item.decision, 'blocked');
+      assert.match(item.reason, /^reviewed at head, not independent; no independent tier reachable/);
+      assert.deepEqual(item.heldBy, ['pi-local']);
+    }
+  });
+
+  it('still stalls a stage whose item waits on something else', async () => {
+    const { store, commands, pass } = setup(true);
+    reviewedBySameFamily(store, commands);
+    commands.deniedRuntimes.add('pi-local');
+    const reports = [];
+    for (let i = 0; i < 3; i++) reports.push(await pass());
+    assert.deepEqual(reports[2]!.faults.map((f) => `${f.stage} ${f.kind}`), ['review stalled']);
   });
 
   it('lets items run on another option meanwhile', async () => {

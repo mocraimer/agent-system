@@ -36,7 +36,17 @@ export type Decision =
    * later stage may still act on the same item.
    */
   | { kind: 'skip'; reason: string; owner?: StatusLabel }
-  | { kind: 'blocked'; reason: string };
+  | ({ kind: 'blocked'; reason: string } & HeldBy);
+
+/**
+ * The runtimes that could not start and that a blocked item waits on. Set where
+ * readiness refused an option, at planning and at dispatch alike, so the stall rule
+ * never has to read it back out of a reason's words. One is enough to hold an item:
+ * once that runtime starts again the item either runs or waits for a reason of its own.
+ */
+export interface HeldBy {
+  heldBy?: RuntimeId[];
+}
 
 export type FaultKind = 'breach' | 'stalled' | 'error';
 
@@ -55,7 +65,7 @@ export interface Fault {
   evidence: string;
 }
 
-export interface ActResult {
+export interface ActResult extends HeldBy {
   produced: boolean;
   summary: string;
   /** Set when the item could not be acted on after all, with why. */
