@@ -1,6 +1,6 @@
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { readJson, stateRoot, writeJson } from '../core/store.js';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { readJson, stateRoot } from '../core/store.js';
 import { slugDir } from './context.js';
 
 /**
@@ -33,10 +33,26 @@ let failed = false;
  * reader going without is no reason to stop a pass. The first failure is logged.
  */
 export function noteCurrent(slug: string, record: Omit<LoopCurrent, 'version' | 'pid'> | undefined, log: (line: string) => void = console.error): void {
+  const path = currentPath(slug);
+  // One name for this process, so what a failed write leaves is found again.
+  const made = `${path}.${process.pid}.tmp`;
   try {
-    if (record) writeJson(currentPath(slug), { version: 1, pid: process.pid, ...record });
-    else rmSync(currentPath(slug), { force: true });
+    if (record) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(made, `${JSON.stringify({ version: 1, pid: process.pid, ...record }, null, 2)}\n`, 'utf8');
+      renameSync(made, path);
+    } else {
+      rmSync(path, { force: true });
+    }
   } catch (err) {
+    // A record left from before would be believed, so it goes too.
+    for (const left of [made, path]) {
+      try {
+        rmSync(left, { force: true });
+      } catch {
+        // It cannot be removed either.
+      }
+    }
     if (!failed) log(`loop: could not note what it is doing, and goes on: ${err instanceof Error ? err.message : String(err)}`);
     failed = true;
   }

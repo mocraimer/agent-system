@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -13,7 +13,7 @@ import { getPolicy, savePolicy } from '../core/admission.js';
 import { saveScorecard } from '../eval/scorecard.js';
 import { writeJson } from '../core/store.js';
 import { slugDir } from '../loop/context.js';
-import { currentPath } from '../loop/current.js';
+import { currentPath, noteCurrent } from '../loop/current.js';
 import { acquireLoopLock, loopDir } from '../loop/pass.js';
 import { armedPathFor, armedStatus, ArmingError, disarm, legacyArmedPath } from '../loop/runner.js';
 import type { ArmedLoop } from '../loop/runner.js';
@@ -373,6 +373,13 @@ describe('a loop file that cannot be read', () => {
       assert.deepEqual(improve.projects.map((p) => [p.id, p.error?.startsWith(`${cut}: `) ?? false]), [['larkspur', true], ['heron', false]]);
     });
   }
+
+  it('is not left stale by the loop: a record that cannot be replaced is removed', () => {
+    noteCurrent(REPO, { state: 'waiting', nextPassAt: '2026-09-18T12:15:00.000Z' });
+    mkdirSync(`${currentPath(REPO)}.${process.pid}.tmp`);
+    noteCurrent(REPO, { state: 'pass' }, () => undefined);
+    assert.equal(existsSync(currentPath(REPO)), false);
+  });
 
   it('leaves the board of its project\'s thread drawn', async () => {
     file(REPO, 'state.json', '{');
