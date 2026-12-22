@@ -165,8 +165,8 @@ function render() {
   const open = panel();
   panelEl.hidden = !open;
   const covered = coveredProject();
-  // Only the map makes room beside a panel; the other views keep their width under it.
-  document.body.classList.toggle('with-panel', Boolean(open) && route.view === 'map');
+  // The map and the time axis redraw to the room beside a panel; the other views keep their width under it.
+  document.body.classList.toggle('with-panel', Boolean(open) && (route.view === 'map' || route.view === 'time'));
   document.body.classList.toggle('covered', Boolean(covered));
   if (route.view === 'map') drawHome(covered);
   else if (picture) {

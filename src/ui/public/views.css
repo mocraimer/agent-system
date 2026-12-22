@@ -254,3 +254,84 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .item-rows span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-rows em { grid-column: 2; font-style: normal; font-size: 12.5px; color: var(--mute); }
 .record-asks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* ---------------------------------------------------------------- time */
+.t-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 12px 6px; font-family: var(--cond); }
+.t-ranges, .t-filters, .t-set { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.t-filters { gap: 4px 12px; }
+.t-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 10px; border: 1.5px solid var(--faint); border-radius: 15px; font: 600 14px var(--cond); white-space: nowrap; }
+.t-chip:hover { background: var(--sunk); }
+.t-chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--ground); }
+.t-ranges .t-chip { border-radius: 6px; }
+.t-clear { min-height: 30px; font-weight: 600; text-decoration: underline; color: var(--mute); }
+.t-loading { padding: 20px; }
+.t-body { padding: 0 12px; font-family: var(--cond); }
+.t-axis-row, .t-group, .t-window { display: grid; grid-template-columns: var(--t-label) auto; }
+.t-axis-row { position: sticky; top: 0; z-index: 3; background: var(--ground); }
+.t-axis, .t-chart { display: block; overflow: hidden; }
+.t-axis text { font: 600 12.5px var(--cond); fill: var(--mute); text-anchor: middle; }
+.t-axis .t-now-word { fill: var(--ink); font-weight: 700; }
+.t-group { border-top: 1px solid var(--rule); }
+.t-label { position: relative; min-width: 0; font-size: 13px; }
+.t-label > button { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; font: 700 17px var(--cond); }
+.t-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-label > span { position: absolute; right: 10px; font-size: 12.5px; color: var(--mute); }
+.t-grid { stroke: var(--rule); }
+.t-grid.midnight { stroke: var(--edge); }
+.t-now { stroke: var(--ink); stroke-width: 1.5; }
+.t-ahead { fill: var(--sunk); opacity: .55; }
+.t-hatch { stroke: var(--faint); stroke-width: 3; }
+.t-stopped-line { stroke: var(--edge); stroke-width: 2.4; }
+.t-run, .t-column { cursor: pointer; outline: none; }
+.t-hit { fill: transparent; }
+.t-run:focus-visible .t-hit, .t-column:focus-visible .t-hit { stroke: var(--run); stroke-width: 2.5; }
+.t-run:hover .t-hit { stroke: var(--ink); }
+.t-bar.confirmed { fill: var(--ok-fill); }
+.t-bar.running { fill: var(--run-fill); }
+.t-bar.unconfirmed { fill: var(--raise); stroke: var(--edge); stroke-width: 2; }
+.t-bar.uncertain { fill: var(--raise); stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.t-bar.stopped { stroke: var(--edge); }
+.t-bar.lost { fill: var(--you); }
+.t-run text { font: 600 12px var(--cond); fill: var(--ink); pointer-events: none; }
+.t-run .glyph { color: var(--ink); overflow: visible; }
+.t-run.running text, .t-run.running .glyph { fill: #fff; color: #fff; }
+.t-run.unconfirmed text, .t-run.uncertain text, .t-run.stopped text { paint-order: stroke; stroke: var(--raise); stroke-width: 3; }
+.t-run.lost text, .t-run.lost .glyph { fill: var(--you-ink); color: var(--you-ink); }
+.t-run .glyph path, .t-run .glyph circle { fill: none; stroke: currentcolor; stroke-width: 1.6; }
+.t-column .done { fill: var(--ok-fill); }
+.t-column .trouble { fill: var(--you); }
+.t-column .going { fill: var(--run-fill); }
+.t-column:hover .done { fill: var(--ok); }
+.t-pass.p-progress { fill: var(--ok); }
+.t-pass.p-waiting { fill: var(--edge); opacity: .55; }
+.t-pass.p-idle { fill: var(--edge); }
+.t-pass.p-bad, .t-pass.p-stalled { fill: var(--bad); }
+.t-stall-word { font: 700 12px var(--cond); fill: light-dark(#fff, #1a0d0e); text-anchor: middle; }
+.t-next { fill: none; stroke: var(--run); stroke-width: 2.4; }
+.t-windows { margin-top: 4px; border-top: 2px solid var(--edge); }
+.t-window { border-bottom: 1px solid var(--rule); }
+.t-window .t-label { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.t-window .t-label > span { position: static; }
+.t-window .t-label b { margin: 0 10px 0 auto; }
+.t-window .t-label b.over { color: var(--bad-text); }
+.t-area { fill: var(--sunk); }
+.t-step { fill: none; stroke: var(--mute); stroke-width: 1.8; }
+.t-limit { stroke: var(--ink); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.t-limit.over { stroke: var(--bad); stroke-width: 1.8; }
+.t-reset { stroke: var(--run); stroke-width: 2.5; }
+.t-reset-word { font: 600 12px var(--cond); fill: var(--mute); text-anchor: end; paint-order: stroke; stroke: var(--ground); stroke-width: 3; }
+.t-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 10px 12px 20px; font: 500 13px var(--cond); color: var(--mute); }
+.t-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.t-legend .past { position: static; display: inline-block; width: 24px; height: 13px; }
+.key-pass { width: 16px; height: 8px; background: var(--ok); }
+.key-pass.p-idle { height: 2px; background: var(--edge); }
+.key-pass.p-waiting { background: var(--edge); opacity: .55; }
+.key-pass.p-stalled { height: 12px; background: var(--bad); }
+.key-gap { width: 16px; height: 13px; background: repeating-linear-gradient(135deg, var(--faint) 0 3px, transparent 3px 7px); }
+.t-body.stacked .t-axis-row, .t-body.stacked .t-group, .t-body.stacked .t-window { grid-template-columns: minmax(0, 1fr); }
+.t-body.stacked .t-label > button { min-height: 30px; }
+.t-body.stacked .t-window .t-label { padding-top: 3px; }
+.t-body.stacked .t-window .t-label b { margin: 0 0 0 6px; }
+.t-lane { font: 500 12.5px var(--cond); fill: var(--mute); }
+.t-fold summary { min-height: 30px; padding: 4px 0; font: 600 14px var(--cond); }
+.t-fold .t-filters { padding-top: 4px; }
