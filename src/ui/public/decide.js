@@ -4,7 +4,7 @@
  * server says what is allowed and this draws what it said.
  */
 import { api, post, projectPath } from './api.js';
-import { age, h, HOUR, initial, MINUTE, s, since } from './draw.js';
+import { age, h, HOUR, initial, keep, MINUTE, s, since } from './draw.js';
 import { freezeForm, verdictFields } from './forms.js';
 import { markdown } from './markdown.js';
 import { lineClass } from './map.js';
@@ -310,7 +310,7 @@ function actions(project, viewItem) {
       value: open.drafts.get(ref) || '',
     }));
   }
-  if (open.form?.node && item.action !== 'open' && !refused) out.push(h('div', { 'data-key': `verdict-${ref}`, 'data-keep': true }, open.form.node));
+  if (open.form?.node && item.action !== 'open' && !refused) out.push(keep(`verdict-${ref}`, open.form.node));
   const ask = item.ask ?? viewItem?.ask ?? pileOf(project)?.ask;
   const buttons = [];
   if (item.action === 'open') {

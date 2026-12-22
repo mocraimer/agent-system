@@ -5,7 +5,7 @@
  */
 import { api, post, projectPath } from './api.js';
 /* global window */
-import { age, clamp, h, HOUR, s, span } from './draw.js';
+import { age, clamp, h, HOUR, keep, s, span } from './draw.js';
 import { faultFlag, headRows, otherRuns } from './map.js';
 import { askWords, itemNumber, passStrip, runTimes, spinner } from './marks.js';
 
@@ -431,6 +431,6 @@ export function draw(width) {
     limits(project),
     open.form ? h('div', { class: 'propose', 'data-key': open.form.key, role: 'dialog', 'aria-label': open.form.title, style: open.form.place },
       h('header', null, h('h2', null, open.form.title), h('button', { type: 'button', class: 'close', 'data-do': 'close-propose', 'aria-label': 'Close' }, '×')),
-      h('div', { 'data-keep': true }, open.form.form)) : null,
+      keep('form', open.form.form)) : null,
   ];
 }

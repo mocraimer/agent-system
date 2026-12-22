@@ -86,6 +86,9 @@ function syncStyle(old, next) {
 
 /* ---------------------------------------------------------------- words */
 
+/** A node built once, such as a form: redraws leave it where it is, with its focus and what was typed. */
+export const keep = (key, node) => h('div', { 'data-keep': true, 'data-key': key }, node.isConnected ? null : node);
+
 export const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
