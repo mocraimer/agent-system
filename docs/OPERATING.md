@@ -685,6 +685,11 @@ it does not turn missing proof into permission to retry. `recover` exits non-zer
 while any run still blocks a new attempt, and `reconcile` exits non-zero unless
 that one session is settled — so a script can branch on either.
 
+A local Claude session is settled once its process is gone, from the result it left on disk. After a
+reboot its process is gone even when another process now has its id: `recover` settles the run, and
+stopping it signals nothing. A session file from an older build, or from a host without a boot id, cannot
+show the reboot, so a live process with that id still counts as the session.
+
 Pi-local recovery reads the retained event log, not a vendor settlement query.
 The public readiness check reports missing setup as `setup-blocked`. If Pi
 setup fails *during a dispatched attempt*, before the task prompt is sent, the
@@ -945,7 +950,10 @@ agentsys loop --repo ~/src/larkspur --stage review,fix  # only some stages
 Only one loop runs per repository. The armed service holds a lock under
 `locks/` in the state directory for as long as it runs; a second loop is refused
 with the holder's process id. A lock whose process has died is taken over, so a
-loop killed mid-pass never blocks the next one. A dry run takes no lock.
+loop killed mid-pass never blocks the next one. So is a lock from before a reboot, even when another
+process now has that id. If two loops start together, one gets the lock and the other is refused. A lock
+an older build wrote names no boot: if its id is in use after a reboot, check with `ps -p` that no loop
+runs and delete that `.pid` file. A dry run takes no lock.
 
 ### Deploying a merged change
 

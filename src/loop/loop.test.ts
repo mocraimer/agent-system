@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeFloor } from '../core/floor.js';
 import { FIXTURE_FLOOR } from './testkit.js';
@@ -10,6 +13,7 @@ import { admit, savePolicy } from '../core/admission.js';
 import type { UsageEstimate } from '../core/admission.js';
 import { createGrant } from '../core/authority.js';
 import { authorizeDispatch } from '../core/authorize.js';
+import { thisMachine } from '../core/proc.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
@@ -1659,6 +1663,77 @@ describe('the loop lock', () => {
     const release = acquireLoopLock('example-org/larkspur');
     release();
     assert.doesNotThrow(() => acquireLoopLock('example-org/larkspur')());
+  });
+
+  const EARLIER = '22222222-2222-4222-8222-222222222222';
+  const noBootId = thisMachine().boot === undefined && 'this host has no boot id';
+  const lock = () => join(box.root, 'locks', 'loop-example-org_larkspur.pid');
+  /** A lock left by a holder whose number a living process other than this one has now. */
+  const left = (over: { host?: string; boot?: string }) => {
+    mkdirSync(join(box.root, 'locks'), { recursive: true });
+    writeFileSync(lock(), JSON.stringify({ pid: process.ppid, host: hostname(), startedAt: 'earlier', ...over }));
+  };
+
+  it('takes over a lock from an earlier boot, though another process has its holder\'s number', { skip: noBootId }, () => {
+    left({ boot: EARLIER });
+    const release = acquireLoopLock('example-org/larkspur');
+    const { startedAt, ...held } = JSON.parse(readFileSync(lock(), 'utf8')) as Record<string, unknown>;
+    assert.notEqual(startedAt, 'earlier');
+    assert.deepEqual(held, { ...thisMachine(), pid: process.pid }, 'the new lock names this boot');
+    release();
+    assert.equal(existsSync(lock()), false);
+  });
+
+  it('still refuses beside a holder of this boot, and beside one whose lock names no boot', () => {
+    for (const over of [thisMachine(), {}]) {
+      left(over);
+      assert.throws(() => acquireLoopLock('example-org/larkspur'), LoopBusyError);
+      assert.equal((JSON.parse(readFileSync(lock(), 'utf8')) as { pid: number }).pid, process.ppid, 'its lock is untouched');
+    }
+  });
+
+  it('takes over another host\'s lock as before, whatever boot it names', () => {
+    for (const over of [{ boot: EARLIER }, {}, { boot: thisMachine().boot! }]) {
+      left({ host: 'another-host', ...over });
+      acquireLoopLock('example-org/larkspur')();
+    }
+  });
+
+  it('lets one of two loops that start together take over a stale lock', { timeout: 60_000 }, async () => {
+    left({ boot: EARLIER });
+    // The holder's number is free as well, so the lock is stale on a host with no boot id too.
+    writeFileSync(lock(), JSON.stringify({ ...JSON.parse(readFileSync(lock(), 'utf8')) as object, pid: 4_194_305 }));
+    // Each child stands still between reading the stale lock and writing its own.
+    const child = () => spawn(process.execPath, ['--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        if (String(path).endsWith('.pid')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
+        write(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const { acquireLoopLock } = await import(${JSON.stringify(new URL('./pass.js', import.meta.url).href)});
+      process.stdin.once('data', () => {
+        try { acquireLoopLock('example-org/larkspur'); console.log('held ' + process.pid); }
+        catch (err) { console.log(err.name); }
+      });
+      process.stdin.once('end', () => process.exit(0));
+      console.log('ready');
+    `], { env: { ...process.env, AGENTSYS_STATE: box.root }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const loops = [child(), child()];
+    try {
+      const lines = loops.map((c) => createInterface({ input: c.stdout })[Symbol.asyncIterator]());
+      const next = () => Promise.all(lines.map(async (l) => (await l.next()).value as string));
+      assert.deepEqual(await next(), ['ready', 'ready']);
+      for (const c of loops) c.stdin.write('go\n');
+      const said = (await next()).sort();
+      assert.deepEqual(said.map((s) => s.split(' ')[0]), ['LoopBusyError', 'held']);
+      assert.equal(`held ${(JSON.parse(readFileSync(lock(), 'utf8')) as { pid: number }).pid}`, said[1], 'the lock names the one that holds it');
+    } finally {
+      for (const c of loops) c.stdin.end();
+      await Promise.all(loops.map((c) => (c.exitCode === null ? once(c, 'exit') : undefined)));
+    }
   });
 });
 

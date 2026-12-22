@@ -22,6 +22,15 @@ export function thisMachine(): Machine {
   return { host: hostname(), ...(boot !== undefined ? { boot } : {}) };
 }
 
+/**
+ * Whether a process recorded with `boot` belongs to another boot than this one, so it is gone whoever
+ * has its number now. False where either boot is unknown. Boots are compared and never times: a clock
+ * that is wrong after a sleep would call a live process gone.
+ */
+export function otherBoot(recorded: { boot?: string }, here: Machine = thisMachine()): boolean {
+  return recorded.boot !== undefined && here.boot !== undefined && recorded.boot !== here.boot;
+}
+
 /** True while a process with this id exists, including one this user may not signal. */
 export function alive(pid: number): boolean {
   try {

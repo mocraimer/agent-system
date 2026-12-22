@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { admit } from '../core/admission.js';
 import { authorizeDispatch } from '../core/authorize.js';
@@ -8,8 +7,9 @@ import { integrationBase } from '../core/floor.js';
 import type { Outcome } from '../core/outcome.js';
 import type { RuntimeId } from '../core/authority.js';
 import { listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
-import { alive, killGroup } from '../core/proc.js';
-import { newId, readJson, stateRoot, writeJson } from '../core/store.js';
+import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
+import type { Machine } from '../core/proc.js';
+import { newId, readJson, stateRoot, withLock, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
 import { adapterFor, dispatchTask, recoverUnsettled } from '../commands.js';
 import { listScorecards, recordLoop, recordRepairCycle, recordReview } from '../eval/scorecard.js';
@@ -91,17 +91,21 @@ const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${sl
  *
  * Separate from the store's short-section admission locks: a pass can run for
  * an hour. This lock names its holder's pid, and a holder that
- * is no longer running has no claim to it — which is how a loop killed mid-pass
- * leaves nothing that blocks the next one.
+ * is no longer running, or was running in an earlier boot, has no claim to it —
+ * which is how a loop killed mid-pass leaves nothing that blocks the next one.
+ * Reading it and taking it over are one step, so of two starts only one gets it.
  */
 export function acquireLoopLock(slug: string): () => void {
   const path = lockPath(slug);
   mkdirSync(join(stateRoot(), 'locks'), { recursive: true });
-  const held = readJson<{ pid: number; host: string; startedAt: string }>(path);
-  if (held && held.pid !== process.pid && held.host === hostname() && alive(held.pid)) {
-    throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
-  }
-  writeFileSync(path, JSON.stringify({ pid: process.pid, host: hostname(), startedAt: new Date().toISOString() }), 'utf8');
+  const here = thisMachine();
+  withLock(`loop-${slugDir(slug)}`, () => {
+    const held = readJson<Machine & { pid: number; startedAt: string }>(path);
+    if (held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid)) {
+      throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
+    }
+    writeFileSync(path, JSON.stringify({ ...here, pid: process.pid, startedAt: new Date().toISOString() }), 'utf8');
+  });
   return () => {
     const current = readJson<{ pid: number }>(path);
     if (current?.pid === process.pid) rmSync(path, { force: true });
