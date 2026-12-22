@@ -33,7 +33,9 @@ coordinator's, which is recorded in the run's evidence and removed when the run 
 ### command-layer
 Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/commands.test.js dist/core/intake.test.js dist/core/ci-intake.test.js dist/core/store.test.js`
 Proves: the typed command layer the CLI, UI and MCP share; duplicate deliveries reusing one job; an
-unacknowledged Pi run releasing its reservation and admitting a second attempt with no operator command.
+unacknowledged Pi run releasing its reservation and admitting a second attempt with no operator command;
+and a dispatched run that ended on a usage limit or a setup gap giving back its task's and grant's slot
+and its reservation, while one whose stop is not proven keeps them.
 
 ### cli
 Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/cli/cli.integration.test.js dist/cli/args.test.js`

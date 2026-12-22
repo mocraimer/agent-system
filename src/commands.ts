@@ -21,7 +21,7 @@ import {
 import { authorizeDispatch, FORBIDDEN_ACTIONS } from './core/authorize.js';
 import { authorityPreviewForOperator, authorityConfirmationRecord } from './core/interactive-authority.js';
 import type { Outcome } from './core/outcome.js';
-import { activeRuns, getRun, listRuns, newRunId, saveRun, spentAttempts } from './core/run.js';
+import { activeRuns, endedBlocked, getRun, listRuns, newRunId, saveRun, spentAttempts } from './core/run.js';
 import type { RunRecord } from './core/run.js';
 import { attachRun, getJob, listJobs, mayDispatchAgain, reconcileUnsettled } from './core/intake.js';
 import type { Job, ReconcileReport, Reconciler } from './core/intake.js';
@@ -282,8 +282,12 @@ function admissionUsage(admission: AdmissionDecision): UsageRecord {
 }
 
 /** Settle future exposure, not consumption: account-wide usage deltas are not per-run charges. */
-function settleDispatchedReservation(reservationId: string | undefined, outcome: Outcome): void {
+function settleDispatchedReservation(reservationId: string | undefined, outcome: Outcome, run: RunRecord): void {
   if (!reservationId) return;
+  if (endedBlocked(run)) {
+    releaseReservation(reservationId, `Run stopped (${outcome.kind}); no future headroom needed.`);
+    return;
+  }
   switch (outcome.kind) {
     case 'completed':
     case 'checks-failed':
@@ -317,7 +321,7 @@ function finalizeDispatchedRun(
     delete record.dispatchOwner;
     saveRun(record);
     if (record.interactive && record.promptNotSent === true && record.runtimeDispatched === false && admission.reservationId) releaseReservation(admission.reservationId, 'Guarded preprompt setup ended without sending input; no future exposure.');
-    else settleDispatchedReservation(admission.reservationId, outcome);
+    else settleDispatchedReservation(admission.reservationId, outcome, record);
     persistScorecard(record, outcome, repo, workClass, admission);
     return { run: record, outcome };
   });
@@ -955,7 +959,8 @@ export async function recoverUnsettled(
   sweepStrandedReservations(
     listRuns().map((run) => ({ id: run.id, status: run.status, reservationId: run.admissionId,
       ...(run.promptNotSent === true ? { promptNotSent: true as const } : {}),
-      ...(run.runtimeDispatched !== undefined ? { runtimeDispatched: run.runtimeDispatched } : {}) })),
+      ...(run.runtimeDispatched !== undefined ? { runtimeDispatched: run.runtimeDispatched } : {}),
+      ...(endedBlocked(run) ? { stopped: true as const } : {}) })),
   );
 
   return reports;

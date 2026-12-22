@@ -39,8 +39,14 @@ ready-to-dispatch result is a preview, not a claim or permission to skip dispatc
 
 Uncertain work keeps concurrency and reservations until it is confirmed settled;
 its grant concurrency does not expire with the rolling dispatch window. Choosing
-another authority cannot widen a task's already active concurrency cap. Recovery
-will not reclaim a live dispatcher's claim from an early vendor “not found” answer.
+another authority cannot widen a task's already active concurrency cap.
+
+A dispatched run that ended `quota-waiting` or `setup-blocked` has stopped, so it
+gives back its slot and its reservation; it still counts as an attempt. The exception
+is a Pi run an older version recorded as `setup-blocked`: it keeps both until an
+operator attests that it stopped.
+
+Recovery will not reclaim a live dispatcher's claim from an early vendor “not found” answer.
 After a dispatcher dies, a claim recorded before the dispatch boundary can be
 released without spending an attempt. Once dispatch is recorded, an unknown effect
 stays uncertain even if the worker died before returning a session id. Recovered
@@ -369,8 +375,8 @@ unknown; a single different model is recorded as a substitution, not confirmed 5
 It names no effort, so observed effort is `unknown`. Errors and explicit refusal
 stop reasons do not count as completion, and no old-model retry is added. Read the
 retained output before deciding whether to repair or dispatch again. A run that
-hits a usage or rate limit is `quota-waiting` rather than a failure, and does not
-spend an attempt. Its stdout and stderr are kept in the run's evidence directory,
+hits a usage or rate limit is `quota-waiting` rather than a failure. It counts as an
+attempt, and frees its slot for the next one. Its stdout and stderr are kept in the run's evidence directory,
 never under `~/.claude`. It draws on the same `claude-max` allowance as Claude Code
 web, because it is the same login. `--entry prompt` on a dispatch sends the prompt
 as written instead of through the auto skill, for a prompt that names its own

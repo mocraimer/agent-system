@@ -12,6 +12,9 @@ import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities
 import type { DispatchTaskInput, EvaluationInput } from './commands.js';
 import type { OutcomeKind } from './core/outcome.js';
 import { resolveSettings, snapshot, UnsupportedSettingError } from './adapters/types.js';
+import { ClaudeLocalAdapter, CLAUDE_LOCAL_CAPABILITIES } from './adapters/claude-local.js';
+import { ClaudeWebAdapter } from './adapters/claude-web.js';
+import { CodexCloudAdapter } from './adapters/codex-cloud.js';
 import { PiAdapter, PiEvidenceError, PiTeardownError, PI_CAPABILITIES, processGroupAbsent } from './adapters/pi.js';
 import { admit, listReservations } from './core/admission.js';
 import { submitJob } from './core/intake.js';
@@ -990,10 +993,11 @@ describe('the shared command layer', () => {
     'unsupported-settings': 'released',
     'attempts-exhausted': 'released',
     'remote-uncertain': 'outstanding',
+    // Pi only: an older version could record this with Pi already started. Other runtimes release it.
     'setup-blocked': 'outstanding',
     'native-unavailable': 'outstanding',
     'awaiting-approval': 'outstanding',
-    'quota-waiting': 'outstanding',
+    'quota-waiting': 'released',
     'ready-to-dispatch': 'outstanding',
   } as const satisfies Record<OutcomeKind, 'released' | 'outstanding'>;
 
@@ -2326,5 +2330,183 @@ describe('the attempt label counts the attempts that ran', () => {
       assert.equal(cards.length, 1);
       assert.equal(cards[0]!.attempts, 2, 'the scorecard must show both attempts, not just the first');
     } finally { box.cleanup(); }
+  });
+});
+
+/**
+ * A run that ends on a usage limit or a setup gap has ended. It must give back its
+ * slot and its headroom, or one 429 blocks its task and its grant for good. A run
+ * whose stop is not proven keeps both.
+ */
+describe('a dispatched run that ends quota-waiting or setup-blocked', () => {
+  const LIMIT = { result: JSON.stringify({ is_error: true, result: 'error', api_error_status: 429 }), code: 1 };
+  const DONE = { result: JSON.stringify({ is_error: false, result: 'done' }), code: 0 };
+
+  /** The real local adapter over a stand-in binary whose answer a test can change. */
+  function localClaude(root: string) {
+    const bin = join(root, 'claude-stand-in');
+    const answer = (next: { result: string; code: number }): void => {
+      writeFileSync(bin, ['#!/usr/bin/env node',
+        "if (process.argv[2] === 'auth') { process.stdout.write(JSON.stringify({ loggedIn: true })); process.exit(0); }",
+        `process.stdout.write(${JSON.stringify(next.result)}); process.exitCode = ${next.code};`].join('\n'), 'utf8');
+      chmodSync(bin, 0o755);
+    };
+    answer(LIMIT);
+    const usage = { readUsage: () => Promise.resolve(reading(CLAUDE_LOCAL_CAPABILITIES.subscriptionId)) };
+    return { bin, answer, adapter: new ClaudeLocalAdapter(bin, usage) };
+  }
+
+  function grantFor(layer: ReturnType<typeof createCoordinatorCommands>, runtime: RuntimeId, maxConcurrentRuns = 1) {
+    return layer.grantCreate(OPERATOR, {
+      repos: [REPO], workClasses: ['ci-repair'], triggerSources: ['test'], actions: ['author-changes'],
+      runtimes: [runtime], profiles: ['default'],
+      perTask: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
+      aggregate: { maxDispatchesPerWindow: 9, windowHours: 24, maxConcurrentRuns },
+      reason: 'ended-run regression fixture',
+    });
+  }
+
+  const under = (runtime: RuntimeId, taskId = 'task_1') => input({ runtime, taskId, triggerSource: 'test', entry: 'prompt',
+    settings: runtime === 'codex-cloud' ? { acceptVendorDefault: true } : {} });
+  const reservationOf = (runId: string) => listReservations().find((r) => r.runId === runId);
+
+  it('frees the task and its headroom when local Claude stops on a 429, and still counts the attempt', async () => {
+    const s = sandbox();
+    try {
+      const claude = localClaude(s.root);
+      const layer = createCoordinatorCommands(() => claude.adapter);
+      const grant = grantFor(layer, 'claude-local');
+      const first = await layer.dispatch(under('claude-local'));
+      assert.equal(first.outcome.kind, 'quota-waiting');
+      assert.equal(first.runtimeDispatched, true);
+      assert.deepEqual(activeRuns(), []);
+      assert.equal(reservationOf(first.run!.id)?.state, 'released');
+      assert.equal(spentAttempts('task_1').length, 1, 'the run was sent, so it spent an attempt');
+      assert.equal(dispatchesUnderAuthority(grant.id, 24).length, 1);
+
+      claude.answer(DONE);
+      const retry = await layer.dispatch(under('claude-local'));
+      assert.equal(retry.outcome.kind, 'completed', retry.outcome.summary);
+      assert.equal(retry.run?.attempt, 2);
+    } finally { s.cleanup(); }
+  });
+
+  it('keeps retries of a run that keeps hitting the limit inside the attempt budget', async () => {
+    const s = sandbox();
+    try {
+      const claude = localClaude(s.root);
+      const layer = createCoordinatorCommands(() => claude.adapter);
+      grantFor(layer, 'claude-local');
+      const kinds = [];
+      for (let i = 0; i < 4; i++) kinds.push((await layer.dispatch(under('claude-local'))).outcome.kind);
+      assert.deepEqual(kinds, ['quota-waiting', 'quota-waiting', 'quota-waiting', 'attempts-exhausted']);
+    } finally { s.cleanup(); }
+  });
+
+  it('frees a grant whose two concurrent runs both ended on a 429', async () => {
+    const s = sandbox();
+    try {
+      const claude = localClaude(s.root);
+      const layer = createCoordinatorCommands(() => claude.adapter);
+      grantFor(layer, 'claude-local', 2);
+      const both = await Promise.all(['task_a', 'task_b'].map((taskId) => layer.dispatch(under('claude-local', taskId))));
+      assert.deepEqual(both.map((r) => r.outcome.kind), ['quota-waiting', 'quota-waiting']);
+      claude.answer(DONE);
+      const next = await layer.dispatch(under('claude-local', 'task_c'));
+      assert.equal(next.outcome.kind, 'completed', next.outcome.summary);
+    } finally { s.cleanup(); }
+  });
+
+  it('lets a job take another attempt after a 429', async () => {
+    const s = sandbox();
+    try {
+      const claude = localClaude(s.root);
+      const layer = createCoordinatorCommands(() => claude.adapter);
+      grantFor(layer, 'claude-local');
+      const { job } = submitJob({ taskId: 'task_1', idempotencyKey: 'job_429', repo: REPO, workClass: 'ci-repair', runtime: 'claude-local', obligations: [] });
+      const request = { ...under('claude-local'), jobId: job.id };
+      assert.equal((await layer.dispatch(request)).outcome.kind, 'quota-waiting');
+      claude.answer(DONE);
+      assert.equal((await layer.dispatch(request)).outcome.kind, 'completed');
+    } finally { s.cleanup(); }
+  });
+
+  const notReady: [RuntimeId, (root: string) => RuntimeAdapter][] = [
+    ['claude-local', (root) => new ClaudeLocalAdapter(join(root, 'not-installed'))],
+    ['claude-web', () => new ClaudeWebAdapter()],
+    ['codex-cloud', () => new CodexCloudAdapter()],
+  ];
+  for (const [runtime, build] of notReady) {
+    it(`frees the slot and the headroom of a ${runtime} run that was never started`, async () => {
+      const s = sandbox();
+      try {
+        const real = build(s.root);
+        const usage = reading(real.capabilities.subscriptionId);
+        real.readUsage = () => Promise.resolve(usage);
+        const layer = createCoordinatorCommands(() => real);
+        grantFor(layer, runtime);
+        for (const taskId of ['task_1', 'task_1', 'task_2']) {
+          const result = await layer.dispatch(under(runtime, taskId));
+          assert.equal(result.outcome.kind, 'setup-blocked', result.outcome.summary);
+          assert.equal(result.runtimeDispatched, true);
+          assert.equal(reservationOf(result.run!.id)?.state, 'released');
+        }
+        assert.deepEqual(activeRuns(), []);
+      } finally { s.cleanup(); }
+    });
+  }
+
+  it('releases a reservation an earlier version left outstanding, on the next recovery', async () => {
+    const s = sandbox();
+    try {
+      const claude = localClaude(s.root);
+      const layer = createCoordinatorCommands(() => claude.adapter);
+      grantFor(layer, 'claude-local');
+      const run = (await layer.dispatch(under('claude-local'))).run!;
+      const reservation = reservationOf(run.id)!;
+      const { releasedAt: _releasedAt, ...open } = reservation;
+      writeFileSync(join(s.root, 'reservations', `${reservation.id}.json`), JSON.stringify({ ...open, state: 'outstanding' }));
+      await layer.recover();
+      assert.equal(reservationOf(run.id)?.state, 'released');
+    } finally { s.cleanup(); }
+  });
+
+  it('keeps the slot and the headroom of every run whose stop is not proven', async () => {
+    const s = sandbox();
+    try {
+      const claude = localClaude(s.root);
+      const layer = createCoordinatorCommands(() => claude.adapter);
+      grantFor(layer, 'claude-local');
+      const ended = (await layer.dispatch(under('claude-local'))).run!;
+      const reservation = reservationOf(ended.id)!;
+      const { releasedAt: _releasedAt, ...open } = reservation;
+      const { endedAt: _endedAt, ...unended } = ended;
+      const { sessionId: _sessionId, ...unreachable } = ended;
+      const owner = { host: 'another-host', pid: 1 };
+      const unproven: [string, typeof ended][] = [
+        ['a dispatcher still owns it', { ...ended, dispatchOwner: owner }],
+        ['a dispatcher still owns it, setup-blocked', { ...ended, status: 'setup-blocked', dispatchOwner: owner }],
+        ['no end was recorded', unended],
+        ['its remote state is uncertain', { ...unreachable, status: 'remote-uncertain' }],
+        ['a vendor may still hold it', { ...ended, status: 'native-unavailable' }],
+        // An older version could record this with Pi already started; only an operator can say it stopped.
+        ['a legacy Pi run needs an attestation', { ...ended, status: 'setup-blocked', runtime: 'pi-local' }],
+      ];
+      for (const [why, record] of unproven) {
+        saveRun(record);
+        writeFileSync(join(s.root, 'reservations', `${reservation.id}.json`), JSON.stringify({ ...open, state: 'outstanding' }));
+        assert.deepEqual(activeRuns().map((run) => run.id), [ended.id], why);
+        await layer.recover();
+        assert.equal(reservationOf(ended.id)?.state, 'outstanding', why);
+        const next = await layer.dispatch(under('claude-local', 'task_2'));
+        assert.equal(next.runtimeDispatched, false, why);
+      }
+
+      // A record that does not say it was dispatched says nothing about how it ended.
+      const { runtimeDispatched: _dispatched, ...unsaid } = ended;
+      saveRun(unsaid);
+      await layer.recover();
+      assert.equal(reservationOf(ended.id)?.state, 'outstanding');
+    } finally { s.cleanup(); }
   });
 });
