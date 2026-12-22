@@ -13,14 +13,15 @@ node dist/cli/main.js ui --repo ~/src/larkspur
 # or, after installing the package: agentsys ui --repo ~/src/larkspur
 ```
 
-`--repo` names the store the console watches: the target repository's checkout,
-whose `origin` is the GitHub repository. It is trusted startup configuration; the
-browser never names a repository or a path. Without `--repo` the map has no
-line to draw and says how to start it; More still has the coordinator's own
-controls.
+The console shows every repository a loop is armed for, and each one named with
+`--repo`, which takes a target repository's checkout whose `origin` is the GitHub
+repository and may be repeated. They are trusted startup configuration: a request
+selects a project by its id and never names a repository or a path. With no
+project at all the map says how to start one; More still has the coordinator's
+own controls.
 `--store-file <file.json>` reads a fixture store from a file instead of GitHub,
 for tests and design reviews; nothing it does reaches GitHub. Give one for each
-`--repo`, in the same order. The page shows the first project.
+`--repo`, in the same order.
 
 | Route | Answer |
 |---|---|
@@ -54,6 +55,45 @@ node dist/cli/main.js config --show
 The UI does not expose `init` or configuration writes. It derives the configured
 operator from trusted startup state; the browser cannot select an operator or pass
 `--as`.
+
+## How the console reads
+
+The server starts reading when it starts. A page or a request is answered at once
+from what was last read, while a new read runs behind it; each project's line says
+how old its read is, and the page redraws when it ends. A redraw keeps the
+selection, focus, scroll position and what has been typed.
+
+- **Right after a start** the board comes from the saved snapshot, first without
+  the local runs and scorecards, then with them. It says it is saved and how old
+  it is, and derives no verdict from it, until a read of this process succeeds.
+- **Acting** does not rely on what the server holds. An action sends the decision token of what was on screen; the server reads again,
+  re-derives the token and refuses on any difference. A frozen case has no token:
+  it is pinned from a new read. A policy proposal has none either: it is written
+  on the base branch as fetched at that moment. Each is refused when what it
+  needs cannot be read.
+- **While the screen moves** a redraw nobody asked for never swaps the open
+  decision: one that stops waiting stays, marked no longer waiting, without
+  buttons, until another is picked. A saved board offers no decision. When the
+  server cannot be reached the page says "The console is not answering", closes
+  decisions, and recovers by itself.
+- **A failed read** keeps the last good board, says so with the error and disables
+  decisions.
+- **Records** are kept in memory and only changed files are read again. A quiet
+  check looks at the two record directories and the runs still running.
+- **GitHub** is asked for the open issues and pull requests in full, and for the
+  closed items the records name in full only when their `updatedAt` moved since
+  the last good snapshot. A query that meets a 502, 503, 504 or a dropped
+  connection is asked once more; a write never is.
+- **A call that does not answer** is stopped, after 60 s for `gh` and 30 s for
+  `git`, and counts as a failed read. Later reads wait for no hung call.
+- **An assessment** behind an `apply-auto` grant is still checked against GitHub
+  live, so that item's evidence arrives after the rest of the screen. Checks made
+  together share those reads.
+
+For a program, `/api/console/view`, `/steer` and `/inspect` carry `freshness`
+and take `refresh=wait` (answer from a read begun after the request) or
+`refresh=none` (read nothing). `/api/console/live` returns the freshness alone.
+`agentsys console --repo <path> --print` waits for a read before it prints.
 
 ## The views
 
@@ -214,20 +254,11 @@ npm run test:ui
 ```
 
 The browser tests use temporary state and never call a provider or GitHub.
-`ui-tests/console.spec.ts` starts the real `agentsys ui --repo … --store-file …`
-against a fixture repository and store, checks each view, and checks the board's
-counts against the fact model. It also writes `board-populated.png`, `inbox.png`,
-`board-needs-human.png`, `board-nothing-to-do.png`, `board-stale.png` and `changed-after-grant.png` to
-`test-results/console-screens/` at 1280×800. To regenerate the screenshots in `docs/console-screens/`:
-
-```bash
-npm run test:ui
-cp test-results/console-screens/{board-populated,inbox,board-needs-human,board-nothing-to-do,board-stale,changed-after-grant}.png docs/console-screens/
-```
-
-`ui-tests/console-journey.spec.ts` performs every inbox action and the merge through
-the merge stage, pauses and resumes a stage, and stops and redispatches a run, with
-fake adapters. `ui-tests/control-ui.spec.ts` drives the Advanced views as before.
+`ui-tests/lines.spec.ts` drives the map, the decision panel and the run panel
+against the real server: every decision including a merge, a change under an open
+decision, a lost connection, pausing a stage, and stopping and redispatching a run
+with fake adapters. `ui-tests/views.spec.ts` drives the project, time, improve and
+More views and an item's record.
 
 ## Session and restart behavior
 

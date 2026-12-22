@@ -13,6 +13,9 @@ import type { ProjectConsole } from '../src/console/projects.js';
 import type { StoreSnapshot } from '../src/console/snapshot.js';
 import type { PassReport } from '../src/loop/supervisor.js';
 import type { Scorecard } from '../src/eval/scorecard.js';
+import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../src/adapters/types.js';
+import type { Outcome } from '../src/core/outcome.js';
+import type { UsageResult } from '../src/core/usage.js';
 
 /**
  * Fixture state for the console: a target repository on disk, a store file in
@@ -169,6 +172,66 @@ export async function stopConsole(child: ChildProcess, root: string): Promise<vo
     await exited;
   }
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+/**
+ * A claude-local stand-in. `check-pr` runs answer PASS, or FAIL for the heads in
+ * `failing`; any other run completes at once, or — with `block` — waits until it
+ * is stopped, the way a long model run would.
+ */
+export class JourneyAdapter implements RuntimeAdapter {
+  readonly capabilities: RuntimeCapabilities = {
+    runtime: 'claude-local', subscriptionId: 'journey-subscription', supportsModelSelection: true, supportsEffortSelection: true,
+    effortLevels: ['low', 'medium', 'high'], reportsEffectiveSettings: true, acceptsCallerSessionId: true, skillInvocationForm: '/fake <task>',
+  };
+  block = false;
+  failing = new Set<string>();
+  dispatched: DispatchInput[] = [];
+  private waiting = new Map<string, () => void>();
+  private sessions = 0;
+
+  readUsage(): Promise<UsageResult> {
+    return Promise.resolve({ ok: true, reading: { subscriptionId: 'journey-subscription', observedAt: new Date().toISOString(), source: 'journey fake', windows: [
+      { kind: 'five-hour', usedPercent: 1, vendorLabel: 'five-hour' }, { kind: 'weekly', usedPercent: 1, vendorLabel: 'weekly' },
+    ] } });
+  }
+  checkReadiness(): Promise<Outcome | undefined> { return Promise.resolve(undefined); }
+  newSessionId(): string { return `journey-session-${++this.sessions}`; }
+  async dispatch(input: DispatchInput): Promise<DispatchResult> {
+    this.dispatched.push(input);
+    mkdirSync(input.evidenceDir, { recursive: true });
+    const settings = { requested: { model: input.settings.model ?? 'x', effort: input.settings.effort ?? 'x' }, resolved: { model: input.settings.model ?? 'x', effort: input.settings.effort ?? 'x' }, observed: { model: input.settings.model ?? 'x', effort: input.settings.effort ?? 'x' } };
+    const check = /check-pr skill for .*\/pull\/(\d+)/.exec(input.task);
+    if (check) {
+      const head = /The head you are checking is ([0-9a-f]+)/.exec(input.task)?.[1] ?? '';
+      const verdict = this.failing.has(head) ? '## check-pr: FAIL\n- a required check is red' : '## check-pr: PASS';
+      writeFileSync(join(input.evidenceDir, 'claude-local-stdout.json'), JSON.stringify({ result: verdict }));
+      return { outcome: { kind: 'completed', taskId: input.taskId, runId: input.runId, summary: 'checked', nextAction: 'none' }, settings };
+    }
+    if (this.block) {
+      await new Promise<void>((resolve) => this.waiting.set(input.sessionId ?? input.runId, resolve));
+      return { outcome: { kind: 'checks-failed', taskId: input.taskId, runId: input.runId, summary: 'stopped before it finished', nextAction: 'redispatch it' }, settings };
+    }
+    return { outcome: { kind: 'completed', taskId: input.taskId, runId: input.runId, summary: 'done', nextAction: 'none' }, settings };
+  }
+  reconcile(): Promise<Outcome> { return Promise.resolve({ kind: 'checks-failed', summary: 'not running', nextAction: 'none' }); }
+  stop(sessionId: string): Promise<boolean> {
+    const done = this.waiting.get(sessionId);
+    if (!done) return Promise.resolve(false);
+    this.waiting.delete(sessionId);
+    done();
+    return Promise.resolve(true);
+  }
+}
+
+export function journeyStore() {
+  const store = populatedStore();
+  const failingHead = SHA('head-704');
+  store.issues.push(issue(404, { title: 'Clean ticket whose check-pr fails', labels: ['type:chore'] }));
+  store.issues.push(issue(637, { title: 'Web: upgrade the date library to the current minor release', labels: ['auto', 'shaped', 'effort:backlog'], comments: [claim()] }));
+  store.referencedPulls.push(pull(661, { headRefName: 'ticket/637', state: 'MERGED', mergedAt: '2026-09-13T19:59:00Z', mergedBy: OPERATOR }));
+  store.pulls.push(pull(704, { title: 'chore: a clean PR whose check-pr fails', headRefName: 'ticket/404', headRefOid: failingHead, comments: [review(failingHead, 0)] }));
+  return { store, failingHead };
 }
 
 export { comment };

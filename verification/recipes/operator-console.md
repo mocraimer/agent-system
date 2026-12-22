@@ -4,9 +4,9 @@ covers: src/console, src/ui, ui-tests
 ---
 # The operator console
 
-A loopback-only board over the loop's store: every open ticket and pull request in one column
-(Needs you, Working, In review, Ready to merge), the evidence behind it, an inbox of actions, steering
-of stop-lines and tiers by pull request, and Inspect with Freeze as case.
+A loopback-only page over the loop's stores: a line per project across the nine stages with what
+waits for the operator, a panel to decide it or watch a run, one view per project, what happened over
+time, what each stage's variants did, and the coordinator's own controls under More.
 
 ## How a user reaches it
 
@@ -14,7 +14,7 @@ of stop-lines and tiers by pull request, and Inspect with Freeze as case.
   repository and each named one. `--store-file <json>`, one per `--repo`, reads a fixture store
   instead of GitHub.
 - `agentsys console --repo <checkout> --print`: the same board, read-only, in a terminal.
-- Views: Board, Inbox, Activity, Steer, Inspect.
+- Views: Map, Time, Improve, More; a project's view from its name; Decide, Run and record panels.
 
 ## Scenarios
 
@@ -27,6 +27,17 @@ last-snapshot cache, that markers another account wrote place, show and judge no
 server's loopback bind, one-time token and session rules. Also the reading: only changed records and
 closed items are read again, a gateway error is asked once more, and the first view of a large state
 (900 runs, 700 scorecards) is answered while the store has not.
+
+### lines
+Run: `npm run --silent build && npx playwright test ui-tests/lines.spec.ts`
+Proves: the map over the real server at 1440 and 400 px, keyboard from the map to a finished decision,
+every decision through the command layer, a change under an open decision, a lost connection, pausing
+a stage, and stopping and redispatching a run with a fake adapter.
+
+### views
+Run: `npm run --silent build && npx playwright test ui-tests/views.spec.ts`
+Proves: a project's cards and a policy change that becomes a pull request, a recorded run in Time and
+Improve, a grant created and revoked under More, and an item's record.
 
 ### board
 Run: `npm run --silent build && npx playwright test ui-tests/console.spec.ts`

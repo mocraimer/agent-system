@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCoordinatorCommands, recoverUnsettled } from '../dist/commands.js';
@@ -11,78 +11,15 @@ import { getScorecard } from '../dist/eval/scorecard.js';
 import { createConsoleCommands } from '../dist/console/commands.js';
 import { FileStore } from '../dist/console/file-store.js';
 import { consoleTarget } from '../dist/console/service.js';
-import { card, claim, FIXTURE_SLUG, issue, pull, review } from '../dist/console/testkit.js';
+import { card, FIXTURE_SLUG } from '../dist/console/testkit.js';
 import { GitRepo } from '../dist/loop/git.js';
 import { actOnStageItem, coordinatorCommands, runPass } from '../dist/loop/pass.js';
-import { FakeCommands, fixtureRules, SHA } from '../dist/loop/testkit.js';
+import { FakeCommands, fixtureRules } from '../dist/loop/testkit.js';
 import { startUiServer } from '../dist/ui/server.js';
-import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../src/adapters/types.js';
-import type { Outcome } from '../src/core/outcome.js';
-import type { UsageResult } from '../src/core/usage.js';
 import type { StoreFile } from '../src/console/file-store.js';
-import { consoleFixture, feedOver, lastPass, OPERATOR, populatedStore } from './console-fixture.js';
+import { consoleFixture, feedOver, JourneyAdapter, journeyStore, lastPass, OPERATOR, populatedStore } from './console-fixture.js';
 
 const ACTOR = { kind: 'operator' as const, id: OPERATOR };
-
-/**
- * A claude-local stand-in. `check-pr` runs answer PASS, or FAIL for the heads in
- * `failing`; any other run completes at once, or — with `block` — waits until it
- * is stopped, the way a long model run would.
- */
-class JourneyAdapter implements RuntimeAdapter {
-  readonly capabilities: RuntimeCapabilities = {
-    runtime: 'claude-local', subscriptionId: 'journey-subscription', supportsModelSelection: true, supportsEffortSelection: true,
-    effortLevels: ['low', 'medium', 'high'], reportsEffectiveSettings: true, acceptsCallerSessionId: true, skillInvocationForm: '/fake <task>',
-  };
-  block = false;
-  failing = new Set<string>();
-  dispatched: DispatchInput[] = [];
-  private waiting = new Map<string, () => void>();
-  private sessions = 0;
-
-  readUsage(): Promise<UsageResult> {
-    return Promise.resolve({ ok: true, reading: { subscriptionId: 'journey-subscription', observedAt: new Date().toISOString(), source: 'journey fake', windows: [
-      { kind: 'five-hour', usedPercent: 1, vendorLabel: 'five-hour' }, { kind: 'weekly', usedPercent: 1, vendorLabel: 'weekly' },
-    ] } });
-  }
-  checkReadiness(): Promise<Outcome | undefined> { return Promise.resolve(undefined); }
-  newSessionId(): string { return `journey-session-${++this.sessions}`; }
-  async dispatch(input: DispatchInput): Promise<DispatchResult> {
-    this.dispatched.push(input);
-    mkdirSync(input.evidenceDir, { recursive: true });
-    const settings = { requested: { model: input.settings.model ?? 'x', effort: input.settings.effort ?? 'x' }, resolved: { model: input.settings.model ?? 'x', effort: input.settings.effort ?? 'x' }, observed: { model: input.settings.model ?? 'x', effort: input.settings.effort ?? 'x' } };
-    const check = /check-pr skill for .*\/pull\/(\d+)/.exec(input.task);
-    if (check) {
-      const head = /The head you are checking is ([0-9a-f]+)/.exec(input.task)?.[1] ?? '';
-      const verdict = this.failing.has(head) ? '## check-pr: FAIL\n- a required check is red' : '## check-pr: PASS';
-      writeFileSync(join(input.evidenceDir, 'claude-local-stdout.json'), JSON.stringify({ result: verdict }));
-      return { outcome: { kind: 'completed', taskId: input.taskId, runId: input.runId, summary: 'checked', nextAction: 'none' }, settings };
-    }
-    if (this.block) {
-      await new Promise<void>((resolve) => this.waiting.set(input.sessionId ?? input.runId, resolve));
-      return { outcome: { kind: 'checks-failed', taskId: input.taskId, runId: input.runId, summary: 'stopped before it finished', nextAction: 'redispatch it' }, settings };
-    }
-    return { outcome: { kind: 'completed', taskId: input.taskId, runId: input.runId, summary: 'done', nextAction: 'none' }, settings };
-  }
-  reconcile(): Promise<Outcome> { return Promise.resolve({ kind: 'checks-failed', summary: 'not running', nextAction: 'none' }); }
-  stop(sessionId: string): Promise<boolean> {
-    const done = this.waiting.get(sessionId);
-    if (!done) return Promise.resolve(false);
-    this.waiting.delete(sessionId);
-    done();
-    return Promise.resolve(true);
-  }
-}
-
-function journeyStore() {
-  const store = populatedStore();
-  const failingHead = SHA('head-704');
-  store.issues.push(issue(404, { title: 'Clean ticket whose check-pr fails', labels: ['type:chore'] }));
-  store.issues.push(issue(637, { title: 'Web: upgrade the date library to the current minor release', labels: ['auto', 'shaped', 'effort:backlog'], comments: [claim()] }));
-  store.referencedPulls.push(pull(661, { headRefName: 'ticket/637', state: 'MERGED', mergedAt: '2026-09-13T19:59:00Z', mergedBy: OPERATOR }));
-  store.pulls.push(pull(704, { title: 'chore: a clean PR whose check-pr fails', headRefName: 'ticket/404', headRefOid: failingHead, comments: [review(failingHead, 0)] }));
-  return { store, failingHead };
-}
 
 const storeFile = (path: string): StoreFile => JSON.parse(readFileSync(path, 'utf8')) as StoreFile;
 
