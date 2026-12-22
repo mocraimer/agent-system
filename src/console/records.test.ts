@@ -34,18 +34,21 @@ function counted() {
     readdir: (path) => Promise.resolve(readdirSync(path)),
     readFile: (path) => { reads.push(name(path)); return Promise.resolve(readFileSync(path, 'utf8')); },
   };
-  const records = new RecordDir<Run>('run', dir, (r) => r.status === 'running', io);
+  let clock = 0;
+  const records = new RecordDir<Run>('run', dir, (r) => r.status === 'running', io, () => clock);
+  /** Time passes on this process's clock. */
+  const wait = (ms = 1_000): void => { clock += ms; };
   const read = async () => {
     stats.length = 0;
     reads.length = 0;
     const list = await records.list();
     return { ids: list.map((r) => `${r.id}:${r.status}`), stats: [...stats].sort(), reads: [...reads].sort() };
   };
-  return { records, read };
+  return { records, read, wait };
 }
 
-/** Make the directory's last change old, as it is when nothing has been written for a while. */
-function settle(): void {
+/** Make the directory's last change old by the file system's clock. */
+function age(): void {
   const then = new Date(Date.now() - 60_000);
   utimesSync(dir, then, then);
 }
@@ -66,8 +69,9 @@ describe('the console record cache', () => {
   it('stats nothing but the directory and the running runs while the directory has not moved', async () => {
     writeJson(join(dir, 'a.json'), run('a'));
     writeJson(join(dir, 'b.json'), run('b', 'running'));
-    settle();
-    const { read } = counted();
+    const { read, wait } = counted();
+    await read();
+    wait();
     await read();
     const quiet = await read();
     assert.deepEqual(quiet.stats, ['.', 'b.json']);
@@ -81,6 +85,18 @@ describe('the console record cache', () => {
     const moved = await read();
     assert.deepEqual(moved.stats, ['.', 'a.json', 'b.json', 'z.json']);
     assert.deepEqual(moved.reads, ['z.json']);
+  });
+
+  it('trusts the directory only after seeing it unchanged itself, however old the file system says its change is', async () => {
+    writeJson(join(dir, 'a.json'), run('a'));
+    age();
+    const { read, wait } = counted();
+    await read();
+    wait(50);
+    assert.deepEqual((await read()).stats, ['.', 'a.json'], 'seen unchanged for too short a time');
+    wait(100);
+    await read();
+    assert.deepEqual((await read()).stats, ['.']);
   });
 
   it('lets concurrent callers share one read, and a later caller see what was written since it started', async () => {

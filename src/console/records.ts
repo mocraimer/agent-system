@@ -37,8 +37,10 @@ const DISK: RecordIo = {
 const AT_ONCE = 32;
 
 /**
- * A directory that changed this recently is swept again next time: a write in the
- * same tick of the file system's clock as the last one would not move its mtime.
+ * A directory's stamp is trusted once this process has seen it unchanged for this
+ * long: a write in the same tick of the file system's clock as the last one would
+ * not move its mtime. Measured by this process's clock, because a mounted drive's
+ * clock can be further off than the tick.
  */
 const SETTLED_MS = 100;
 
@@ -52,6 +54,8 @@ export class RecordDir<T> {
   private files = new Map<string, Entry<T>>();
   /** The directory's stamp at the last complete sweep, when it can be trusted to move on the next write. */
   private swept: string | undefined;
+  /** The directory's last seen stamp and when it was first seen. */
+  private seen: { stamp: string; at: number } | undefined;
   readonly list: Shared<T[]> = shared(() => this.scan());
 
   constructor(
@@ -60,10 +64,11 @@ export class RecordDir<T> {
     /** Records stat'ed on every read, whether or not the directory moved. */
     private readonly live: (record: T) => boolean = () => false,
     private readonly io: RecordIo = DISK,
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   private async scan(): Promise<T[]> {
-    const at = Date.now();
+    const at = this.now();
     const dir = await this.io.stat(this.dir).catch(absent);
     if (!dir) {
       this.files.clear();
@@ -71,6 +76,7 @@ export class RecordDir<T> {
       return [];
     }
     const stamp = `${dir.mtimeNs}:${dir.ino}`;
+    if (this.seen?.stamp !== stamp) this.seen = { stamp, at };
     let names: string[];
     if (stamp === this.swept) {
       names = [...this.files].filter(([, f]) => f.value !== undefined && this.live(f.value)).map(([name]) => name);
@@ -80,7 +86,7 @@ export class RecordDir<T> {
       for (const name of this.files.keys()) if (!present.has(name)) this.files.delete(name);
     }
     await mapLimit(names, AT_ONCE, (name) => this.refresh(name));
-    this.swept = at - Number(dir.mtimeNs / 1_000_000n) > SETTLED_MS ? stamp : undefined;
+    this.swept = at - this.seen.at > SETTLED_MS ? stamp : undefined;
     return [...this.files.keys()].sort().flatMap((name) => {
       const value = this.files.get(name)?.value;
       return value === undefined ? [] : [value];
