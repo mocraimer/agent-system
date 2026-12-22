@@ -1,7 +1,9 @@
 /** The map and the keys that lead from it to a decision, against the real server over an invented store. */
 import { expect, test, type Page } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { LivePicture } from '../src/console/live.js';
-import { oldRuns } from './console-fixture.js';
+import { addProject, oldRuns } from './console-fixture.js';
 import { consoleOn, go, inProcess, live, noSideways, stored } from './console-page.js';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -9,7 +11,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 test('the map draws what the server says, at a desk and on a phone, and old addresses lead to it', async ({ page }) => {
   await consoleOn(page, async () => {
     const project = (await live(page)).projects[0]!;
-    await expect(page.locator('#waiting b')).toHaveText(String(project.waiting.count));
+    await expect(page.locator('#waiting b')).toHaveText(String(project.waiting!.count));
     for (const station of project.stations.filter((s) => s.pile)) await expect(page.locator(`.flag[data-stage="${station.stage}"]`)).toBeVisible();
     await noSideways(page);
 
@@ -168,19 +170,12 @@ test('a pass is said to be running or due, with and without the loop’s word on
   });
 });
 
-/**
- * The live picture with a second project beside the healthy one, a copy of it
- * with something that cannot be read.
- */
-async function beside(page: Page, change: (second: LivePicture['projects'][number], picture: LivePicture) => void): Promise<void> {
+/** The live picture as the server gives it, changed on its way to the page. */
+async function stubbed(page: Page, change: (picture: LivePicture) => void): Promise<void> {
   await page.unrouteAll({ behavior: 'wait' });
   await page.route('**/api/live*', async (route) => {
     const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
-    const second = Object.assign(structuredClone(picture.projects[0]!), { id: 'meridian', name: 'meridian' });
-    // Run ids are the coordinator's own, so no two projects share one.
-    for (const run of [...second.stations.flatMap((st) => st.runs), ...second.otherRuns]) run.id = `${run.id}_m`;
-    change(second, picture);
-    picture.projects.push(second);
+    change(picture);
     await route.fulfill({ json: { ...picture, revision: String(Math.random()) } });
   });
   await page.reload();
@@ -190,71 +185,102 @@ async function beside(page: Page, change: (second: LivePicture['projects'][numbe
 test('what cannot be read of one project is said of it, and the healthy one beside it looks as before', async ({ page }) => {
   test.setTimeout(90_000);
   await consoleOn(page, async () => {
-    const id = (await live(page)).projects[0]!.id;
+    const projects = (await live(page)).projects;
+    const id = projects.find((p) => p.name !== 'meridian' && p.name !== 'ghost')!.id;
+    const meridian = projects.find((p) => p.name === 'meridian')!.id;
     const head = (of: string) => page.locator(`#map [data-key="head-${of}"]`);
-    const going = (of: string) => page.locator(`#map .cap[data-project="${of}"][data-run="run_going${of === 'meridian' ? '_m' : ''}"]`);
     const untouched = async (): Promise<void> => {
-      await expect(head(id)).not.toContainText(/can’t be read|not known/);
+      await expect(head(id)).not.toContainText(/can’t be read|not known|reading/);
       await expect(head(id).locator('.damaged-mark')).toHaveCount(0);
-      await expect(going(id).locator('.cap-time')).toHaveText(/\d+m/);
+      await expect(page.locator(`#map .cap[data-project="${id}"][data-run="run_going"] .cap-time`)).toHaveText(/\d+m/);
     };
 
-    await beside(page, (second) => Object.assign(second, { records: 'failed', recordsError: 'runs: permission denied' }));
-    await expect(head('meridian').locator('.loop-line')).toHaveText('run records can’t be read');
-    await expect(going('meridian')).toHaveClass(/\bold\b/);
-    await expect(going('meridian').locator('.cap-time')).toHaveCount(0);
-    await expect(going('meridian')).not.toHaveAttribute('aria-label', /\d+m|running/);
-    await untouched();
-
-    await beside(page, (second) => { second.damaged = ['runs/run_broken.json', 'scorecards/card_broken.json']; });
-    const mark = head('meridian').locator('.damaged-mark');
-    await expect(mark).toHaveText('2');
-    await mark.click();
-    await expect(page.getByRole('dialog', { name: 'Damaged files on meridian' })).toContainText('scorecards/card_broken.json');
+    // Real files: meridian's state and store are cut short, two of its records are not records, and a usage reading and a reservation are damaged.
+    await expect(head(meridian).locator('.loop-line')).toHaveText('loop: not known now');
+    await expect(head(meridian).locator('.store-line')).toHaveText('can’t be read');
+    await expect(head(meridian).locator('.damaged-mark')).toHaveText('2');
+    await head(meridian).locator('.damaged-mark').click();
+    await expect(page.getByRole('dialog', { name: 'Damaged files on meridian' })).toContainText('card_cut.json');
     await page.keyboard.press('Escape');
-    await untouched();
-
-    await beside(page, (second) => { delete second.waiting; delete second.offTheLine; });
-    const count = (await live(page)).projects[0]!.waiting!.count;
-    await expect(page.locator('#waiting b')).toHaveText(`${count}+`);
-    await expect(page.locator('#waiting')).toHaveAttribute('aria-label', /meridian has no board/);
-    await expect(head('meridian')).not.toContainText('all quiet');
-
-    await beside(page, (second) => { second.loop = { state: 'unknown', error: 'loop/armed.json is damaged', stagesNow: [], stall: undefined }; second.stations[2]!.paused = { by: 'x', at: new Date().toISOString() }; });
-    await expect(head('meridian').locator('.loop-line')).toHaveText('loop: not known now');
+    const known = (await live(page)).projects.find((p) => p.id === id)!.waiting!.count;
+    await expect(page.locator('#waiting b')).toHaveText(`${known}+`);
+    await expect(page.locator('#waiting')).toHaveAttribute('aria-label', /meridian.*no board/);
+    await expect(head(meridian)).not.toContainText('all quiet');
     const station = (of: string) => page.locator(`#map [data-key="station-${of}-sweep"]`);
-    await expect(page.locator('#map g.unsure').first()).toBeAttached();
-    await expect(station('meridian')).toHaveClass(/\bunsure\b/);
-    await expect(station('meridian')).not.toHaveClass(/unarmed/);
-    await expect(station('meridian')).not.toHaveClass(/paused/);
-    // Over the capsule that covers the station's middle.
+    await expect(station(meridian)).toHaveClass(/\bunsure\b/);
+    await expect(station(meridian)).not.toHaveClass(/unarmed|paused/);
+    // Over a capsule that may cover the station's middle.
     const open = async (of: string): Promise<void> => station(of).click({ position: { x: (await station(of).boundingBox())!.width / 2, y: 4 } });
-    await open('meridian');
+    await open(meridian);
     await expect(page.locator('.pop')).toContainText('Whether it is paused is not known');
     await expect(page.locator('.pop [data-do="pause"]')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await open(id);
     await expect(page.locator('.pop [data-do="pause"]')).toHaveText('Pause sweep');
     await page.keyboard.press('Escape');
-    await untouched();
-
-    await beside(page, (_second, picture) => {
-      picture.windowsError = 'usage: cannot read';
-      picture.windows = [{ provider: 'claude', subscription: 'a', kind: 'weekly', usedPercent: 40, limitPercent: 70, reservedPercent: 0, roomPercent: 30, readAt: new Date().toISOString(), stale: true, error: 'the newest reading is damaged' }];
-    });
+    // The windows that can be read are drawn, and the notice beside them.
     await expect(page.locator('#rail')).toContainText('40%');
     await expect(page.locator('#rail .gauge-failed')).toHaveText('read failed');
-    await beside(page, (_second, picture) => { picture.windowsError = 'usage: permission denied'; picture.windows = []; });
-    await expect(page.locator('#rail')).toContainText('can’t be read');
+    await expect(page.locator('#rail [data-key="unreadable"]')).toContainText('not all read');
+    await expect(page.locator('#rail [data-key="unreadable"]')).toHaveAttribute('aria-label', /may be too large/);
+    // A damaged armed record with no project of its own is a project that cannot be read.
+    await expect(page.locator('#map .store-line.bad')).toHaveCount(2);
+    await untouched();
 
-    // With one project and no board there is no number to give, not even 0.
-    await page.unrouteAll({ behavior: 'wait' });
-    await page.route('**/api/live*', async (route) => {
-      const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
-      delete picture.projects[0]!.waiting;
-      await route.fulfill({ json: { ...picture, revision: String(Math.random()) } });
+    await go(page, 'improve');
+    await expect(page.locator('#improve-view .imp-error').first()).toContainText('not known whether it is paused or when it last ran');
+    await go(page, 'map');
+
+    // What one project's files cannot bring about: every project's records at once, and the moment after a start.
+    await stubbed(page, (picture) => {
+      const second = picture.projects.find((p) => p.id === meridian)!;
+      Object.assign(second, { records: 'failed', recordsError: 'runs: permission denied' });
+      const going = picture.projects.find((p) => p.id === id)!.stations.flatMap((st) => st.runs).find((r) => r.id === 'run_going')!;
+      second.stations.find((st) => st.stage === 'sweep')!.runs = [{ ...going, id: 'run_old' }];
     });
-    await page.reload();
+    await expect(head(meridian).locator('.loop-line')).toHaveText('run records can’t be read');
+    const old = page.locator(`#map .cap[data-run="run_old"]`);
+    await expect(old).toHaveClass(/\bold\b/);
+    await expect(old.locator('.cap-time')).toHaveCount(0);
+    await expect(old).not.toHaveAttribute('aria-label', /\d+m|running/);
+    await untouched();
+
+    await stubbed(page, (picture) => {
+      const second = picture.projects.find((p) => p.id === meridian)!;
+      second.loop = { state: 'unknown', stagesNow: [] };
+    });
+    await expect(head(meridian).locator('.loop-line')).toHaveText('reading the loop…');
+    await expect(station(meridian)).not.toHaveClass(/unsure/);
+    await untouched();
+
+    // With no board anywhere there is no number to give, not even 0.
+    await stubbed(page, (picture) => { for (const p of picture.projects) delete p.waiting; });
     await expect(page.locator('#waiting')).toHaveText('What waits is not known');
-  }, { seed: oldRuns });
+  }, {
+    seed: (f) => {
+      oldRuns(f);
+      const second = addProject(f, 'meridian');
+      writeFileSync(join(second.loop, 'state.json'), '{"repo":');
+      writeFileSync(second.storeFile, '{"items":');
+      for (const [dir, name] of [['runs', 'run_cut.json'], ['scorecards', 'card_cut.json']] as const) {
+        mkdirSync(join(f.state, dir), { recursive: true });
+        writeFileSync(join(f.state, dir, name), JSON.stringify({ repo: second.slug }));
+      }
+      const ghost = join(f.state, 'loop', 'example-org_ghost');
+      mkdirSync(ghost, { recursive: true });
+      writeFileSync(join(ghost, 'armed.json'), '{"slug":');
+      mkdirSync(join(f.state, 'usage-readings'), { recursive: true });
+      const reading = (ago: number, text?: string): void => {
+        const at = new Date(Date.now() - ago).toISOString();
+        writeFileSync(join(f.state, 'usage-readings', `claude-max-${at.replace(/[:.]/g, '-')}.json`), text ?? JSON.stringify({
+          subscriptionId: 'claude-max', observedAt: at, source: 'invented',
+          windows: [{ kind: 'weekly', vendorLabel: 'weekly', usedPercent: 40, resetsAt: new Date(Date.now() + 86_400_000).toISOString() }],
+        }));
+      };
+      reading(120_000);
+      reading(60_000, '{"windows":');
+      mkdirSync(join(f.state, 'reservations'), { recursive: true });
+      writeFileSync(join(f.state, 'reservations', 'res_cut.json'), '{"state":');
+    },
+  });
 });

@@ -118,6 +118,23 @@ export interface ConsoleFixture {
   state: string;
   repo: string;
   storeFile: string;
+  /** Further projects the console is started with, each with its own checkout and store. */
+  others?: Array<{ repo: string; storeFile: string }>;
+}
+
+/** A second project beside the fixture's, armed, with no loop process up. */
+export function addProject(f: ConsoleFixture, name: string): { slug: string; loop: string; storeFile: string } {
+  const slug = `example-org/${name}`;
+  mkdirSync(join(f.root, name), { recursive: true });
+  const { path: repo } = fixtureTargetRepo(join(f.root, name), STORE_CONFIG, slug);
+  const storeFile = join(f.root, `${name}.json`);
+  writeStoreFile(storeFile, populatedStore(), OPERATOR);
+  execFileSync(process.execPath, ['dist/cli/main.js', 'floor', '--repo', slug, '--pr-base', 'dev', '--as', OPERATOR], { env: { ...process.env, AGENTSYS_STATE: f.state } });
+  const loop = join(f.state, 'loop', slug.replace(/[^A-Za-z0-9._-]+/g, '_'));
+  mkdirSync(loop, { recursive: true });
+  writeFileSync(join(loop, 'armed.json'), JSON.stringify({ slug, repoPath: repo, intervalSeconds: 600 }));
+  (f.others ??= []).push({ repo, storeFile });
+  return { slug, loop, storeFile };
 }
 
 /** Lay out a fixture under `root`: target repo, store file, coordinator state with an operator. */
@@ -149,7 +166,9 @@ export function fixtureCards(): Scorecard[] {
 
 /** Start `agentsys ui` — the real entry point — against a fixture, and return its bootstrap URL. */
 export async function startConsole(f: ConsoleFixture, extraEnv: Record<string, string> = {}): Promise<{ url: string; child: ChildProcessWithoutNullStreams }> {
-  const child = spawn(process.execPath, ['dist/cli/main.js', 'ui', '--repo', f.repo, '--store-file', f.storeFile], {
+  const projects = [{ repo: f.repo, storeFile: f.storeFile }, ...(f.others ?? [])];
+  const named = projects.flatMap((p) => ['--repo', p.repo, '--store-file', p.storeFile]);
+  const child = spawn(process.execPath, ['dist/cli/main.js', 'ui', ...named], {
     cwd: process.cwd(), env: { ...process.env, AGENTSYS_STATE: f.state, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const url = await new Promise<string>((resolve, reject) => {

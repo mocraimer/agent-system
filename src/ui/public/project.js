@@ -417,7 +417,7 @@ function lastPass(project, now) {
   // Whether a pass is running follows from the runs, so nothing is said before they are read.
   if (project.records === 'reading') return 'Reading records…';
   if (project.records === 'failed') return 'Run records can’t be read: what runs here now is not known.';
-  if (loop.state === 'unknown') return `What the loop is doing is not known${loop.error ? `: ${loop.error}` : ''}.`;
+  if (loop.state === 'unknown') return loop.error ? `What the loop is doing is not known: ${loop.error}.` : 'The loop is still being read.';
   if (loop.state === 'in-pass') return `A pass is running${loop.stagesNow.length ? ` at ${loop.stagesNow.join(' and ')}` : ''}.`;
   if (!loop.lastPass) return 'No pass recorded yet.';
   return `Last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago: ${loop.lastPass.because}.`;
@@ -458,7 +458,8 @@ export function draw(width) {
       h('div', { class: 'pj-reaches', 'data-key': 'reaches', role: 'group', 'aria-label': 'How far each kind of work may go' }, reach(project, widths, small)),
       open.view
         ? h('div', { class: 'pj-columns', 'data-key': 'columns', ...across }, columns(project, now, small))
-        : h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading the items' }, h('i'), h('i'), h('i'))),
+        // A read that failed is not one still under way.
+        : open.error ? null : h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading the items' }, h('i'), h('i'), h('i'))),
     open.view && !items.length ? h('p', { class: 'view-empty', 'data-key': 'none' }, board.stale && !board.snapshotAt ? 'What is here is unknown until the store can be read.' : 'Nothing open in this store.') : null,
     open.view ? offTheLine(project, now) : null,
     limits(project),

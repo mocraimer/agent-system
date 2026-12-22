@@ -49,9 +49,12 @@ const asLastRead = (run) => ({ ...run, old: true, state: ENDED_AWAY.has(run.stat
 function asKnown(project) {
   const old = project.records === 'failed';
   const unsure = project.loop.state === 'unknown';
-  if (!old && !unsure) return project;
+  // A store never read has no board, whatever count came with it.
+  const unread = project.store.state === 'failed' && !project.store.readAt;
+  if (!old && !unsure && !unread) return project;
   return {
     ...project,
+    ...(unread ? { waiting: undefined, offTheLine: undefined } : {}),
     loop: unsure ? { state: 'unknown', error: project.loop.error, stagesNow: [], lastPass: project.loop.lastPass, stall: project.loop.stall } : { ...project.loop, stagesNow: [] },
     stations: project.stations.map((st) => ({ ...st, paused: unsure ? undefined : st.paused, runs: old ? st.runs.map(asLastRead) : st.runs })),
     otherRuns: old ? project.otherRuns.map(asLastRead) : project.otherRuns,
@@ -68,7 +71,7 @@ function current() {
   const off = offline();
   if (shownPicture?.of !== picture || shownPicture.off !== off) {
     const projects = picture.projects.map((p) => (!off || p.store.state === 'none' ? p : {
-      ...p, store: { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' }, loop: { state: 'unknown', stagesNow: [], stall: p.loop.stall },
+      ...p, store: { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' }, loop: { state: 'unknown', error: 'The console is not answering', stagesNow: [], stall: p.loop.stall },
     }));
     shownPicture = { of: picture, off, picture: { ...picture, projects: projects.map(asKnown) } };
   }
@@ -98,7 +101,7 @@ const viewElement = () => $(`#${route.view}-view`);
 
 function header() {
   const button = $('#waiting');
-  const projects = picture?.projects || [];
+  const projects = current()?.projects || [];
   button.hidden = !projects.length;
   if (button.hidden) return;
   const count = projects.reduce((n, p) => n + (p.waiting?.count ?? 0), 0);

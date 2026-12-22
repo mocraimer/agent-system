@@ -16,7 +16,12 @@ const WORD_ROW = 60;
 const RUN_ROW = 36;
 
 /** How a line looks for its loop: pale with none armed, dotted when its state cannot be told. */
-export const loopClass = (project) => ({ 'not-armed': ' unarmed', unknown: ' unsure' }[project.loop.state] || '');
+export const loopClass = (project) => {
+  const { state, error } = project.loop;
+  // Unknown with no file to blame is the armed loops still being read, which is no fault.
+  if (state === 'unknown') return error ? ' unsure' : ' unread';
+  return state === 'not-armed' ? ' unarmed' : '';
+};
 
 export const bullet = (project, index) => h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, initial(project.name));
 
@@ -38,7 +43,7 @@ function loopLine(project, now) {
   const { loop } = project;
   if (loop.state === 'in-pass') return { text: `pass running${loop.passStartedAt ? ` ${span(now - Date.parse(loop.passStartedAt))}` : ''}`, on: true };
   if (loop.state === 'not-armed') return { text: 'loop not armed' };
-  if (loop.state === 'unknown') return { text: 'loop: not known now', tip: loop.error };
+  if (loop.state === 'unknown') return loop.error ? { text: 'loop: not known now', tip: loop.error } : { text: 'reading the loop…' };
   const last = loop.lastPass ? `last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago` : undefined;
   if (loop.state === 'off') return { text: 'loop not running', after: last, off: true };
   // A loop that says nothing of the pass it is planning leaves its next start in the past.
@@ -51,7 +56,7 @@ function storeLine(project, now) {
   const passed = store.readAt ? now - Date.parse(store.readAt) : undefined;
   const read = passed === undefined ? undefined : passed < MINUTE ? 'read just now' : `read ${age(passed)} ago`;
   if (store.state === 'none') return { text: store.refreshing ? 'first read under way' : 'store never read' };
-  if (store.state === 'failed') return { text: store.readAt ? `offline, last read ${clock(store.readAt)}` : 'offline, never read', bad: true, tip: store.error };
+  if (store.state === 'failed') return { text: store.readAt ? `offline, last read ${clock(store.readAt)}` : 'can’t be read', bad: true, tip: store.error };
   if (store.state === 'saved') return { text: `saved copy${read ? `, ${read}` : ''}` };
   return { text: read || 'read', quiet: true };
 }

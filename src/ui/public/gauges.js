@@ -8,10 +8,10 @@ const beingRead = () => h('section', { class: 'gauge-group reading', 'data-key':
   h('div', { class: 'tubes' }, ['a', 'b'].map((key) => h('div', { class: 'gauge', 'data-key': key }, h('span', { class: 'tube' }, h('span', { class: 'tube-glass' }))))),
   h('p', { class: 'gauge-name', 'data-key': 'words' }, 'being read'));
 
-/** A window that could not be read says so, where it would have stood. */
-const unreadable = (error) => h('section', { class: 'gauge-group', 'data-key': 'unreadable', role: 'status', 'data-tip': error, 'aria-label': `Subscription windows can’t be read: ${error}` },
+/** What could not be read is said beside what could, which may be wrong without it. */
+const unreadable = (error, some) => h('section', { class: 'gauge-group', 'data-key': 'unreadable', role: 'status', tabindex: 0, 'data-tip': error, 'aria-label': `Subscription windows can’t ${some ? 'all ' : ''}be read: ${error}` },
   h('h2', null, 'Usage'),
-  h('p', { class: 'gauge-hold' }, 'can’t be read'));
+  h('p', { class: 'gauge-hold' }, some ? 'not all read' : 'can’t be read'));
 
 export function drawGauges(windows, now, { horizontal, reading, error } = {}) {
   if (reading && !windows.length) return [beingRead()];
@@ -21,8 +21,7 @@ export function drawGauges(windows, now, { horizontal, reading, error } = {}) {
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(window);
   }
-  // An error no window carries is about one that is not here at all.
-  const gone = error && !windows.some((w) => w.error) ? [unreadable(error)] : [];
+  const gone = error ? [unreadable(error, windows.length > 0)] : [];
   return [...[...groups].map(([id, list]) => {
     const full = list.filter((w) => w.roomPercent <= 0 && !w.stale && !w.error);
     const resets = full.map((w) => w.resetsAt).filter(Boolean).sort().at(-1);

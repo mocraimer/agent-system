@@ -285,6 +285,12 @@ function trust(project) {
 
 const recordsOf = (picture, id) => picture.projects.find((p) => p.id === id)?.records;
 
+/** What a project's unreadable files leave unsaid. */
+function filesUnread(data) {
+  const missing = [!data.paused && 'whether it is paused', !data.lastAt && 'when it last ran'].filter(Boolean);
+  return `its files can’t all be read${missing.length ? `, so it is not known ${missing.join(' or ')}` : ''}`;
+}
+
 function block(picture, data, index, width) {
   const live = picture.projects.find((p) => p.id === data.id);
   const name = live?.name || data.id;
@@ -298,7 +304,7 @@ function block(picture, data, index, width) {
     h('header', { 'data-key': 'head' },
       h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, [...name][0].toUpperCase()),
       h('h2', { dir: 'auto' }, name),
-      data.error ? h('span', { class: 'imp-error', 'data-tip': data.error, role: 'status' }, 'its files can’t all be read: pause and last improvement not known') : null,
+      data.error ? h('span', { class: 'imp-error', 'data-tip': data.error, role: 'status' }, filesUnread(data)) : null,
       recordsOf(picture, data.id) === 'failed' ? h('span', { class: 'imp-error', role: 'status' }, 'run records can’t be read') : null,
       data.paused ? h('span', { class: 'imp-paused', 'data-tip': `By ${data.paused.by}` }, `Improve paused ${age(ctx.now() - Date.parse(data.paused.at))} ago`) : null,
       h('span', { class: 'dim' }, data.lastAt ? `last improved ${age(ctx.now() - Date.parse(data.lastAt))} ago` : '')),

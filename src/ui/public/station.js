@@ -88,7 +88,8 @@ export function draw() {
     st.queued.length ? h('p', { class: 'pop-queued' }, h('b', null, 'Queued '), st.queued.slice(0, 12).flatMap((ref, i) => [i ? ', ' : '', itemLink(project, ref)]), st.queued.length > 12 ? ` and ${st.queued.length - 12} more` : '') : null,
     open.said ? h('p', { class: 'said', role: 'status' }, open.said) : null,
     open.refused ? h('p', { class: 'refusal', role: 'alert' }, open.refused) : null,
-    project.loop.state === 'unknown' ? h('p', { class: 'pop-paused' }, `Whether it is paused is not known${project.loop.error ? `: ${project.loop.error}` : ''}.`) : null,
+    project.loop.state === 'unknown' ? h('p', { class: 'pop-paused' },
+      project.loop.error ? `Whether it is paused is not known: ${project.loop.error}.` : 'Whether it is paused is still being read.') : null,
     st.stage === 'other' || project.loop.state === 'unknown' ? null : h('button', { class: 'secondary', type: 'button', 'data-key': 'pause', 'data-do': 'pause', 'data-paused': st.paused ? 'true' : 'false' }, st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`));
 }
 

@@ -260,8 +260,10 @@ read is said where it would have stood:
 - **A board**: the total at the top reads as `31+` and names the project that is
   not counted. A project alone without a board shows no number.
 - **The loop's state**: the line is dotted, nothing is said of paused stages, and
-  Pause and Resume are not offered.
-- **A usage window**: its gauge says the read failed.
+  Pause and Resume are not offered. For a moment after a start, while the armed
+  loops are read, the line says it is reading the loop.
+- **A usage window**: its gauge says the read failed. Where a reading, policy or
+  reservation is left out altogether, a notice beside the gauges says so.
 
 ## What it does not do
 
