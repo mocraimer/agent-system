@@ -184,8 +184,12 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.equal(placed(at([run('loop-sweep-1')]), '#1').column, 'Needs you');
     const b = at([run(review)]);
     assert.equal(b.state.loop.running, 0, 'nothing is running');
-    const live = at([run(review), { ...run('loop-review-pr101-abcdef12-t2'), runId: 'run_b', lost: undefined } as unknown as RunInFlight]);
-    assert.equal(placed(live, 'PR #101').column, 'Working', 'another reviewer is on it');
+    const started = (taskId: string): RunInFlight => ({ runId: 'run_b', taskId, runtime: 'pi-local', startedAt: 't' });
+    const live = at([run(review), run('loop-sweep-1'), started('loop-review-pr101-abcdef12-t2'), started('loop-sweep-1')]);
+    for (const ref of ['PR #101', '#1']) {
+      assert.equal(placed(live, ref).column, 'Working', 'another run is on it');
+      assert.match(placed(live, ref).because, /^run run_b /);
+    }
   });
 
   it('a claimed ticket with an open pull request defers to the pull request, so the work is listed once', () => {
