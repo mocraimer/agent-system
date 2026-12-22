@@ -46,12 +46,14 @@ const SETTLED_MS = 100;
 
 interface Entry<T> {
   stamp: string;
-  /** Undefined for a file that does not have the record's shape; kept so it is not read again until it changes. */
+  /** Undefined for a file that is not a record; kept so it is not read again until it changes. */
   value: T | undefined;
 }
 
 export class RecordDir<T> {
   private files = new Map<string, Entry<T>>();
+  /** Files the last attempt could not read at all: what was read before stands, and they are tried again. */
+  private readonly retry = new Set<string>();
   /** The directory's stamp at the last complete sweep, when it can be trusted to move on the next write. */
   private swept: string | undefined;
   /** The directory's last seen stamp and when it was first seen. */
@@ -72,6 +74,7 @@ export class RecordDir<T> {
     const dir = await this.io.stat(this.dir).catch(absent);
     if (!dir) {
       this.files.clear();
+      this.retry.clear();
       this.swept = undefined;
       return [];
     }
@@ -79,11 +82,14 @@ export class RecordDir<T> {
     if (this.seen?.stamp !== stamp) this.seen = { stamp, at };
     let names: string[];
     if (stamp === this.swept) {
-      names = [...this.files].filter(([, f]) => f.value !== undefined && this.live(f.value)).map(([name]) => name);
+      // What may change in place: running records, and files somebody may be repairing.
+      const watched = [...this.files].filter(([, f]) => f.value === undefined || this.live(f.value)).map(([name]) => name);
+      names = [...new Set([...watched, ...this.retry])];
     } else {
       names = (await this.io.readdir(this.dir)).filter((n) => n.endsWith('.json'));
       const present = new Set(names);
       for (const name of this.files.keys()) if (!present.has(name)) this.files.delete(name);
+      for (const name of this.retry) if (!present.has(name)) this.retry.delete(name);
     }
     await mapLimit(names, AT_ONCE, (name) => this.refresh(name));
     this.swept = at - this.seen.at > SETTLED_MS ? stamp : undefined;
@@ -93,25 +99,37 @@ export class RecordDir<T> {
     });
   }
 
+  /** One bad file costs only itself: it never fails the read of the others. */
   private async refresh(name: string): Promise<void> {
     const path = join(this.dir, name);
+    try {
+      await this.load(name, path);
+      this.retry.delete(name);
+    } catch (err) {
+      if (!this.retry.has(name)) console.error(`Could not read the ${this.kind} record ${path}, and will try again: ${message(err)}`);
+      this.retry.add(name);
+    }
+  }
+
+  private async load(name: string, path: string): Promise<void> {
     const info = await this.io.stat(path).catch(absent);
     if (!info) { this.files.delete(name); return; }
     const stamp = `${info.mtimeNs}:${info.size}:${info.ino}`;
     if (this.files.get(name)?.stamp === stamp) return;
     const text = await this.io.readFile(path).catch(absent);
     if (text === undefined) { this.files.delete(name); return; }
-    // Text that is not JSON fails the read, as it does for the synchronous readers.
-    const raw: unknown = JSON.parse(text);
     let value: T | undefined;
     try {
-      value = checkShape<T>(this.kind, path, raw);
+      // Cut off, as a crash leaves a file, or without the record's shape: left out either way.
+      value = checkShape<T>(this.kind, path, JSON.parse(text));
     } catch (err) {
-      console.error(`Skipping unusable ${this.kind} record: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`Skipping unusable ${this.kind} record ${path}: ${message(err)}`);
     }
     this.files.set(name, { stamp, value });
   }
 }
+
+const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** A file or directory that is not there is not an error; anything else is. */
 const absent = (err: NodeJS.ErrnoException): undefined => {

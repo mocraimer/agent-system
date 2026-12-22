@@ -24,15 +24,20 @@ const run = (id: string, status = 'completed'): unknown => ({
   startedAt: '2026-09-18T00:00:00Z', status,
 });
 
-/** A collection whose stats and reads are counted, by file name. */
+/** A collection whose stats and reads are counted, by file name; the names in `failing` cannot be read. */
 function counted() {
   const stats: string[] = [];
   const reads: string[] = [];
+  const failing = new Set<string>();
   const name = (path: string): string => (path === dir ? '.' : path.slice(dir.length + 1));
   const io: RecordIo = {
     stat: (path) => { stats.push(name(path)); return Promise.resolve(statSync(path, { bigint: true })); },
     readdir: (path) => Promise.resolve(readdirSync(path)),
-    readFile: (path) => { reads.push(name(path)); return Promise.resolve(readFileSync(path, 'utf8')); },
+    readFile: (path) => {
+      reads.push(name(path));
+      if (failing.has(name(path))) return Promise.reject(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }));
+      return Promise.resolve(readFileSync(path, 'utf8'));
+    },
   };
   let clock = 0;
   const records = new RecordDir<Run>('run', dir, (r) => r.status === 'running', io, () => clock);
@@ -44,7 +49,7 @@ function counted() {
     const list = await records.list();
     return { ids: list.map((r) => `${r.id}:${r.status}`), stats: [...stats].sort(), reads: [...reads].sort() };
   };
-  return { records, read, wait };
+  return { records, read, wait, failing };
 }
 
 /** Make the directory's last change old by the file system's clock. */
@@ -123,6 +128,40 @@ describe('the console record cache', () => {
     const { read } = counted();
     assert.deepEqual((await read()).ids, ['a:completed']);
     assert.deepEqual((await read()).reads, []);
+  });
+
+  it('leaves out a file that was cut off, says so once with its path, and takes it back when repaired', async (t) => {
+    writeJson(join(dir, 'a.json'), run('a'));
+    writeFileSync(join(dir, 'cut.json'), '{"id":');
+    const said: string[] = [];
+    t.mock.method(console, 'error', (line: string) => { said.push(line); });
+    const { read, wait } = counted();
+    assert.deepEqual((await read()).ids, ['a:completed']);
+    wait();
+    await read();
+    assert.deepEqual((await read()).reads, []);
+    assert.equal(said.length, 1);
+    assert.ok(said[0]!.includes(join(dir, 'cut.json')), said[0]);
+    // Repaired in place, so the directory does not move.
+    writeFileSync(join(dir, 'cut.json'), JSON.stringify(run('cut')));
+    assert.deepEqual((await read()).ids, ['a:completed', 'cut:completed']);
+  });
+
+  it('keeps what it last read of a file it cannot read now, and tries again', async (t) => {
+    writeJson(join(dir, 'a.json'), run('a'));
+    writeJson(join(dir, 'b.json'), run('b', 'running'));
+    const said: string[] = [];
+    t.mock.method(console, 'error', (line: string) => { said.push(line); });
+    const { read, wait, failing } = counted();
+    await read();
+    failing.add('b.json');
+    writeJson(join(dir, 'b.json'), run('b', 'completed'));
+    assert.deepEqual((await read()).ids, ['a:completed', 'b:running']);
+    wait();
+    assert.deepEqual((await read()).ids, ['a:completed', 'b:running']);
+    assert.equal(said.length, 1);
+    failing.delete('b.json');
+    assert.deepEqual((await read()).ids, ['a:completed', 'b:completed']);
   });
 });
 
