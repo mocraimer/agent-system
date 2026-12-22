@@ -55,6 +55,17 @@ describe('the pass log is read back as one mark per pass', () => {
     }
   });
 
+  it('does not join the rotated file to a log too long to read whole, which would hide the gap', () => {
+    const dir = folder();
+    try {
+      writeFileSync(join(dir, 'passes.log.1'), logged(1));
+      writeFileSync(join(dir, 'passes.log'), `${logged(2)}${'  a line of a long pass\n'.repeat(60_000)}${logged(3)}`);
+      assert.deepEqual(recentPasses(dir, REPO, 5).map((p) => p.id), ['pass_3']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('gives the time view every pass in its window', async () => {
     const dir = folder();
     try {

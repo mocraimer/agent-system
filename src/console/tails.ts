@@ -72,9 +72,14 @@ export function recentPasses(dir: string, repo: string, count = 40): PassMark[] 
   const key = `${dir}|${repo}`;
   const cached = recent.get(key);
   if (cached?.stamp === stamp) return cached.passes;
-  const tail = (path: string): PassMark[] => parsePassLog(readFrom(path, 0, LOG_TAIL_BYTES)?.bytes.toString('utf8') ?? '', repo);
-  let passes = tail(now);
-  if (passes.length < count) passes = [...tail(`${now}.1`), ...passes];
+  const tail = (path: string): { passes: PassMark[]; cut: boolean } => {
+    const read = readFrom(path, 0, LOG_TAIL_BYTES);
+    return { passes: parsePassLog(read?.bytes.toString('utf8') ?? '', repo), cut: read?.cut ?? false };
+  };
+  const current = tail(now);
+  let { passes } = current;
+  // Behind a part that was skipped, the rotated file's passes would seem to lead straight to these.
+  if (passes.length < count && !current.cut) passes = [...tail(`${now}.1`).passes, ...passes];
   passes = passes.slice(-count);
   recent.set(key, { stamp, passes });
   return passes;
