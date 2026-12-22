@@ -303,6 +303,11 @@ export function projectPicture(input: ProjectInput): ProjectPicture {
   });
 
   const oldest = [...needs].sort(byWait)[0];
+  // With no board nothing is known of what waits, and a zero would claim it is.
+  const counted = input.board ? {
+    waiting: { count: needs.length, ...(oldest?.since ? { oldestAt: oldest.since, oldestRef: oldest.ref } : {}) },
+    offTheLine: items.filter((i) => i.column === 'not in play' && !i.station && !i.held).length,
+  } : {};
   const faultPile = pileOf(faults);
   return {
     id: input.id,
@@ -316,11 +321,7 @@ export function projectPicture(input: ProjectInput): ProjectPicture {
     otherRuns: runs.filter((r) => !r.stage),
     ...(faultPile ? { faults: faultPile } : {}),
     passes: input.passes.slice(-40),
-    waiting: {
-      count: needs.length,
-      ...(oldest?.since ? { oldestAt: oldest.since, oldestRef: oldest.ref } : {}),
-    },
-    offTheLine: items.filter((i) => i.column === 'not in play' && !i.station && !i.held).length,
+    ...counted,
   };
 }
 

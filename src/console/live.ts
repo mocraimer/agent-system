@@ -22,6 +22,8 @@ export interface LivePicture {
   windows: WindowPicture[];
   /** The usage windows have not been read yet: `windows` being empty says nothing. */
   windowsReading?: true;
+  /** The usage windows, or some of them, could not be read; `windows` holds what could be, the last good read included. */
+  windowsError?: string;
 }
 
 export interface ProjectPicture {
@@ -30,8 +32,12 @@ export interface ProjectPicture {
   name: string;
   repo: string;
   store: StoreFreshness;
-  /** The coordinator's own records: still being read after a start, or read. */
-  records: 'reading' | 'ready';
+  /** The coordinator's own records: still being read after a start, read, or their last read failed. */
+  records: 'reading' | 'ready' | 'failed';
+  /** With `failed`: why. The runs shown are then the last good read, or none. */
+  recordsError?: string;
+  /** Record files that could not be read and are left out, at most 5; one whose owner cannot be told is on every project. */
+  damaged?: string[];
   loop: LoopPicture;
   /** The furthest stage the store configuration's default lets the loop do by itself. */
   stopAfter?: StageName;
@@ -43,10 +49,10 @@ export interface ProjectPicture {
   faults?: Pile;
   /** The last passes, oldest first, at most 40. */
   passes: PassMark[];
-  /** Every item that waits for a person, piles and faults together. */
-  waiting: { count: number; oldestAt?: string; oldestRef?: string };
-  /** Open items the loop leaves alone or has queued nowhere. */
-  offTheLine: number;
+  /** Every item that waits for a person, piles and faults together. Absent when there is no board. */
+  waiting?: { count: number; oldestAt?: string; oldestRef?: string };
+  /** Open items the loop leaves alone or has queued nowhere. Absent when there is no board. */
+  offTheLine?: number;
 }
 
 export interface StoreFreshness {
@@ -61,9 +67,12 @@ export interface LoopPicture {
   /**
    * `in-pass` only when the loop's own record or a run in flight shows it;
    * `between` when the process is up and nothing shows a pass; `off` when no loop
-   * process holds this repository; `not-armed` when none is armed here.
+   * process holds this repository; `not-armed` when none is armed here; `unknown` when a file
+   * the loop's state is told from cannot be read, or the armed loops have not been read yet.
    */
-  state: 'in-pass' | 'between' | 'off' | 'not-armed';
+  state: 'in-pass' | 'between' | 'off' | 'not-armed' | 'unknown';
+  /** With `unknown`: the file that cannot be read. No stage is then shown as paused or not paused. */
+  error?: string;
   passStartedAt?: string;
   /** Stages with a run in flight, or the one the loop's record names. Several at once is normal. */
   stagesNow: StageName[];
@@ -174,6 +183,8 @@ export interface WindowPicture {
   readAt: string;
   /** Too old for admission to rely on; drawn hatched with its age. */
   stale: boolean;
+  /** A newer reading could not be read, so this is an older one. */
+  error?: string;
 }
 
 /* ------------------------------------------------------------- deeper views */
@@ -225,6 +236,8 @@ export interface ImprovePicture {
     proposals: Array<{ ref: string; title: string; url: string; stage?: StageName; openedAt?: string }>;
     paused?: { by: string; at: string };
     lastAt?: string;
+    /** A file of this project's cannot be read: whether the stage is paused, and when it last ran, are not known. */
+    error?: string;
     trust: Array<{ workType: string; stopAfter: StageName; stages: Array<{ stage: StageName; runs: number; reviews: number; findings: number; escalations: number }> }>;
   }>;
 }

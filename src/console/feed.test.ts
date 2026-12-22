@@ -170,10 +170,10 @@ describe('the live picture is kept in memory', () => {
     const live = (): LivePicture => feed.live() as LivePicture;
     const shown = (l: LivePicture): unknown[] => {
       const p = l.projects[0]!;
-      return [p.store.state, p.records, p.waiting.count, p.stations.flatMap((s) => s.runs.map((r) => r.id)), l.windows.length, l.windowsReading];
+      return [p.store.state, p.records, p.waiting?.count, p.stations.flatMap((s) => s.runs.map((r) => r.id)), l.windows.length, l.windowsReading];
     };
 
-    const early = await until(live, (l) => l.projects[0]!.waiting.count === 1);
+    const early = await until(live, (l) => l.projects[0]!.waiting?.count === 1);
     assert.deepEqual(shown(early), ['saved', 'reading', 1, [], 0, true]);
     landRecords();
     landWindows();

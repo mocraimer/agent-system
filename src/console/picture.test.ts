@@ -116,12 +116,12 @@ describe('every item that waits for a person has a station and an ask', () => {
     const snap = everything();
     const needs = buildBoard({ read: { snapshot: snap }, coordinator: coordinator(), rules: RULES, policy: POLICY }).counts['Needs you'];
     const p = picture(snap);
-    assert.equal(p.waiting.count, needs);
+    assert.equal(p.waiting!.count, needs);
     const piled = p.stations.reduce((n, s) => n + (s.pile?.count ?? 0), 0);
     // A HUMAN ticket is held and the board does not count it; a HUMAN pull request it does.
     const heldPulls = p.stations.flatMap((s) => s.held?.refs ?? []).filter((r) => r.startsWith('PR ')).length;
     assert.equal(piled + p.faults!.count + heldPulls, needs);
-    assert.deepEqual([p.waiting.oldestAt, p.waiting.oldestRef], ['2026-09-08T00:00:00Z', '#6']);
+    assert.deepEqual([p.waiting!.oldestAt, p.waiting!.oldestRef], ['2026-09-08T00:00:00Z', '#6']);
   });
 
   it('says what each station does, how far the loop goes by itself, and what is paused', () => {
@@ -177,7 +177,7 @@ describe('runs are shown at their stations', () => {
   it('turns a run that lost its dispatcher into something to settle', () => {
     const p = picture(snapshot({ pulls: [pull(101)] }), { runs: [fact(run('review', 'PR #101', { taskId: 'loop-review-pr101-aaaa' }), { lost: true })] });
     assert.equal(at(p, 'review').pile!.ask, 'settle-run');
-    assert.equal(p.waiting.count, 1);
+    assert.equal(p.waiting!.count, 1);
   });
 
   it('gives a usual time only from three past runs of the same stage and model, measured by the provider', () => {
@@ -346,5 +346,15 @@ describe('the deeper views', () => {
       }]).projects[0]!.stages[0]!.variants[0]!.inUse;
     };
     assert.deepEqual([inUse('model-other-1', 'high'), inUse('model-other-1', 'low'), inUse('model-other-2', 'low')], [true, true, false]);
+  });
+});
+
+describe('a project with no board', () => {
+  it('claims neither that nothing waits nor that nothing is off the line', () => {
+    const p = projectPicture({
+      id: 'larkspur', name: 'larkspur', repo: 'example-org/larkspur', store: { state: 'none', refreshing: true }, records: 'ready',
+      runs: [], usual: new Map(), paused: {}, loop: {}, passes: [], now: NOW,
+    });
+    assert.deepEqual(['waiting' in p, 'offTheLine' in p], [false, false]);
   });
 });
