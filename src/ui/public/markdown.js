@@ -151,8 +151,8 @@ function pastFence(text, from, fence) {
   return close.test(text) ? close.lastIndex : text.length;
 }
 
-/** A line that goes on no code span: blank, or the start of another block. */
-const ENDS = String.raw`[ \t]*(?:>[ \t]*)*(?:\n|$|#{1,6}[ \t]|${'```'}|~~~|(?:[-*+]|\d{1,3}[.)])[ \t]|(?:[-*_][ \t]*){3,}(?:\n|$))`;
+/** A line that goes on no code span: blank, or the start of another block, a comment too. */
+const ENDS = String.raw` {0,3}(?:> {0,4})*<!--|[ \t]*(?:>[ \t]*)*(?:\n|$|#{1,6}[ \t]|${'```'}|~~~|(?:[-*+]|\d{1,3}[.)])[ \t]|(?:[-*_][ \t]*){3,}(?:\n|$))`;
 const RUNS_PLAIN = new RegExp(String.raw`${'`'}+|\n(?=${ENDS}|[ \t]{0,3}>)`, 'g');
 const RUNS_QUOTED = new RegExp(String.raw`${'`'}+|\n(?=${ENDS})`, 'g');
 
@@ -169,13 +169,20 @@ function pastSpan(text, at, ticks, line) {
   return at + ticks;
 }
 
+/** How far in a line begins, a tab going to the next fourth column. */
+function indent(line) {
+  let at = 0;
+  for (const space of /^[ \t]*/.exec(line)[0]) at += space === '\t' ? 4 - (at % 4) : 1;
+  return at;
+}
+
 /** Where the lines of indented code begin and end: what stands in them is words, a comment too. */
 function indentedCode(text) {
   const found = [];
   let at = 0;
-  // Whether a paragraph is open, which an indented line only goes on; whether a list is, whose items are indented.
+  // Whether a paragraph is open, which an indented line only goes on; where the words of the list item begin, which code in it is further in than.
   let open = false;
-  let listed = false;
+  let item = 0;
   let quotes = 0;
   let fence;
   for (const line of text.split('\n')) {
@@ -189,13 +196,15 @@ function indentedCode(text) {
       if (fenced?.[1] === fence) fence = undefined;
       open = false;
     } else if (!body.trim()) open = false;
-    else if (!open && (listed ? /^(?: {8}|\t\t)/ : INDENTED).test(body)) found.push({ from: at, to: at + line.length });
-    else if (fenced) { fence = fenced[1]; open = false; }
-    else if (HEADING.test(body) || RULE.test(body) || (body.trimStart().startsWith('<!--') && body.trimEnd().endsWith('-->'))) open = false;
+    else if (!open && indent(body) >= item + 4) found.push({ from: at, to: at + line.length });
     else {
-      if (ITEM.test(body)) listed = true;
-      else if (!open && !/^\s/.test(body)) listed = false;
-      open = true;
+      const [, , mark, words] = ITEM.exec(body) ?? [];
+      const own = Boolean(fenced) || HEADING.test(body) || RULE.test(body) || (body.trimStart().startsWith('<!--') && body.trimEnd().endsWith('-->'));
+      // A line further out than the item's words is not in the item, unless it goes on its paragraph.
+      if (own || !open) item = Math.min(item, indent(body));
+      if (fenced) fence = fenced[1];
+      if (mark && !own) item = indent(body) + body.trimStart().length - words.length;
+      open = !own;
     }
     at += line.length + 1;
   }
