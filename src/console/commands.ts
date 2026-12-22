@@ -28,8 +28,13 @@ import type { ActResult } from '../loop/types.js';
 import type { ActionKind, Board, BoardItem } from './facts.js';
 import { setPaused } from './pauses.js';
 import type { Pauses } from './pauses.js';
-import type { BoardRead, ConsoleTarget } from './service.js';
-import { readBoard } from './service.js';
+import { BoardReader } from './reader.js';
+import type { Freshness, Refresh } from './reader.js';
+import { consoleRecords } from './records.js';
+import type { Records } from './records.js';
+import type { SnapshotRead } from './snapshot.js';
+import type { BoardInputs, BoardRead, ConsoleTarget } from './service.js';
+import { boardOf, loadInputs, savedInputs } from './service.js';
 import type { PolicyChange, ProposalGit, ProposalResult } from './steer.js';
 import { branchFor, currentValue, proposePolicy } from './steer.js';
 import type { VerdictCounts } from './verdicts.js';
@@ -56,8 +61,6 @@ export interface ConsoleDeps {
   coordinator: CoordinatorCommands;
   /** Run the loop's merge-dev stage for one pull request, with the stage's own conditions. */
   mergeStage(ref: string): Promise<ActResult>;
-  /** Read a board, and any closed items named; injectable so a test can drive the console without GitHub. */
-  read?(target: ConsoleTarget, extra?: { issues: number[]; pulls: number[] }, requireFresh?: boolean): Promise<BoardRead>;
 }
 
 export interface PolicyRow {
@@ -96,6 +99,7 @@ export interface InspectView {
   itemAge?: string;
   /** Token binds an offered action to the exact facts displayed in Inspect. */
   actionToken?: string;
+  freshness: Freshness;
   /** Every linked attempt, including incomplete and interrupted ones, newest first. */
   attempts: RunRecord[];
   /** The newest run for the item, whose evidence Inspect lists. */
@@ -105,6 +109,7 @@ export interface InspectView {
 }
 
 export interface SteerView {
+  freshness: Freshness;
   policy: ConsoleView['policy'];
   paused: Pauses;
   stages: string[];
@@ -130,10 +135,19 @@ export interface ConsoleActionResult {
   verdict?: { cardId: string; verdict: FeedbackVerdict };
 }
 
+export interface ReadOptions {
+  /** How fresh the answer must be; `behind` unless said. */
+  refresh?: Refresh;
+}
+
 export interface ConsoleCommands {
-  view(): Promise<ConsoleView>;
-  inspect(ref: string): Promise<InspectView>;
-  steer(): Promise<SteerView>;
+  /** Read the records and the store ahead of the first request. */
+  start(): void;
+  /** How fresh an answer would be: nothing is read, so a page can poll it. */
+  freshness(): Freshness;
+  view(options?: ReadOptions): Promise<ConsoleView>;
+  inspect(ref: string, options?: ReadOptions): Promise<InspectView>;
+  steer(options?: ReadOptions): Promise<SteerView>;
   act(actor: Actor, input: ConsoleActionInput): Promise<ConsoleActionResult>;
   propose(actor: Actor, change: PolicyChange): Promise<ProposalResult & { live: string; proposed: string }>;
   pause(actor: Actor, stage: string, paused: boolean): Pauses;
@@ -169,18 +183,29 @@ const ALTERNATIVES: Partial<Record<ActionKind, ActionKind[]>> = {
 
 const numberOf = (ref: string): number => Number(/#(\d+)$/.exec(ref)?.[1]);
 
-async function policyRows(deps: ConsoleDeps, live: LoopPolicy): Promise<ConsoleView['policy']> {
-  const proposals: Array<{ pr: number; branch: string; policy: LoopPolicy }> = [];
-  // The open pull requests from the console's and the improve stage's own branches, read at their heads.
-  const pulls = (await deps.store.listOpenPulls()).filter((p) => p.sameRepo && p.baseRefName === deps.target.base && /^(console|improve)\//.test(p.headRefName));
+/** An open policy pull request, from the console's or the improve stage's own branch, and the policy at its head. */
+interface Proposal {
+  pr: number;
+  branch: string;
+  policy: LoopPolicy;
+}
+
+/** The proposals among the open pull requests; with `fetch` their branches are fetched first, else read as last fetched. */
+async function proposalsOf(target: ConsoleTarget, read: SnapshotRead, fetch: boolean): Promise<Proposal[]> {
+  const proposals: Proposal[] = [];
+  const pulls = (read.snapshot?.pulls ?? []).filter((p) => p.sameRepo && p.baseRefName === target.base && /^(console|improve)\//.test(p.headRefName));
   for (const pr of pulls) {
     try {
-      await deps.target.repo.fetch([`+refs/heads/${pr.headRefName}:refs/remotes/origin/${pr.headRefName}`]);
-      proposals.push({ pr: pr.number, branch: pr.headRefName, policy: parseStoreConfig(await deps.target.repo.show(`origin/${pr.headRefName}`, STORE_CONFIG_PATH)) });
+      if (fetch) await target.repo.fetch([`+refs/heads/${pr.headRefName}:refs/remotes/origin/${pr.headRefName}`]);
+      proposals.push({ pr: pr.number, branch: pr.headRefName, policy: parseStoreConfig(await target.repo.show(`origin/${pr.headRefName}`, STORE_CONFIG_PATH)) });
     } catch {
       // A proposal branch whose file does not parse proposes nothing the loop could read.
     }
   }
+  return proposals;
+}
+
+function policyRows(live: LoopPolicy, proposals: Proposal[]): ConsoleView['policy'] {
   const row = (key: string, change: PolicyChange): PolicyRow => {
     const liveValue = currentValue(live, change);
     const proposal = proposals.find((p) => p.branch === branchFor(change) && currentValue(p.policy, change) !== liveValue)
@@ -208,41 +233,119 @@ async function policyRows(deps: ConsoleDeps, live: LoopPolicy): Promise<ConsoleV
   };
 }
 
+type Inputs = BoardInputs & { proposals: Proposal[] };
+
 export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
-  const read = deps.read ?? readBoard;
+  const { target } = deps;
+  /** Items asked about, so a later read still carries the closed ones among them. */
+  const asked = { issues: new Set<number>(), pulls: new Set<number>() };
+  const reader = new BoardReader<Inputs>({
+    async saved() {
+      const inputs = await savedInputs(target);
+      return inputs && { ...inputs, proposals: await proposalsOf(target, inputs.read, false) };
+    },
+    async load() {
+      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] });
+      return { ...inputs, proposals: await proposalsOf(target, inputs.read, !inputs.read.stale) };
+    },
+  });
+
+  // The first board is painted before the records are read, which takes a while on a slow drive.
+  let recordsRead = false;
+  let recordsFailed = false;
+  let firstRecords: Promise<void> | undefined;
+  const readRecords = (): Promise<void> => {
+    firstRecords ??= consoleRecords().then(
+      () => { recordsRead = true; reader.moved(); },
+      (err: unknown) => { firstRecords = undefined; recordsFailed = true; reader.moved(); throw err; },
+    );
+    return firstRecords;
+  };
+  const freshness = (of: Freshness = reader.freshness()): Freshness => ({ ...of, ...(recordsRead ? {} : { readingRecords: true }) });
+
+  interface Answer extends BoardRead {
+    proposals: Proposal[];
+    records: Records;
+    freshness: Freshness;
+  }
+  /** `needRecords`: the answer is about runs or scorecards, so it cannot go without them. */
+  const answer = async (refresh: Refresh, needRecords: boolean): Promise<Answer> => {
+    const { inputs, freshness: fresh } = await reader.answer(refresh);
+    const reading = readRecords();
+    // After a failed read of them, wait and report it rather than say they are still being read.
+    if (needRecords || refresh === 'wait' || recordsFailed) await reading;
+    else void reading.catch(() => undefined);
+    const known = recordsRead;
+    const records = known ? await consoleRecords() : { runs: [], scorecards: [] };
+    const read = boardOf(target, inputs, records, fresh.saved);
+    const state = { ...fresh, ...(known ? {} : { readingRecords: true }) };
+    return { ...read, board: { ...read.board, freshness: state }, proposals: inputs.proposals, records, freshness: state };
+  };
+  /** A read made for an act: it starts now, and it fails where the base branch could not be fetched. */
+  const readForAct = async (): Promise<BoardRead & { records: Records }> => {
+    const inputs = await reader.refresh();
+    if (inputs.fetchError !== undefined) throw inputs.fetchError;
+    await readRecords();
+    const records = await consoleRecords();
+    return { ...boardOf(target, inputs, records), records };
+  };
+
   const findItem = async (ref: string): Promise<{ item: BoardItem; read: BoardRead }> => {
     let r: BoardRead;
-    try { r = await read(deps.target, undefined, true); }
+    try { r = await readForAct(); }
     catch { throw new ConsoleRefusal('The current policy or store could not be read. Refresh Inspect when the connection recovers; no action was taken.'); }
     if (r.board.stale || !r.snapshot) throw new ConsoleRefusal('The store read failed. Refresh Inspect when the store is available; no action was taken.');
     const item = r.board.items.find((i) => i.ref === ref);
     if (!item) throw new ConsoleRefusal(`${ref} is not an open item of ${deps.target.slug}.`);
     return { item, read: r };
   };
-  /** An open item from the board, or a closed one read for the asking: Inspect and cases reach past incidents. */
-  const findAny = async (ref: string, requireFresh = false): Promise<{ item: BoardItem; read: BoardRead }> => {
+
+  /** The item among these facts, open on the board or closed in the snapshot. */
+  const itemIn = (r: BoardRead & { records: Records }, ref: string): BoardItem | undefined => {
+    const open = r.board.items.find((i) => i.ref === ref);
+    if (open) return open;
     const n = numberOf(ref);
     const pull = ref.startsWith('PR #');
-    const r = await read(deps.target, pull ? { issues: [], pulls: [n] } : { issues: [n], pulls: [] }, requireFresh);
-    const open = r.board.items.find((i) => i.ref === ref);
-    if (open) return { item: open, read: r };
-    const base = `https://github.com/${deps.target.slug}`;
     const closed = pull ? r.snapshot?.referencedPulls.find((p) => p.number === n) : r.snapshot?.referencedIssues.find((i) => i.number === n);
-    if (!closed) throw new ConsoleRefusal(`${ref} is not an item of ${deps.target.slug} the console can read.`);
+    if (!closed) return undefined;
     const because = 'mergedAt' in closed && closed.mergedAt ? `merged ${closed.mergedAt}${closed.mergedBy ? ` by ${closed.mergedBy}` : ''}` : 'closed';
-    const cards = cardsOfRepo(deps.target.slug).filter((c) => c.loop?.item === ref).map((c) => c.id);
-    return { item: { ref, kind: pull ? 'pull' : 'issue', number: n, title: closed.title, column: 'not in play', because, cards, url: `${base}/${pull ? 'pull' : 'issues'}/${n}` }, read: r };
+    const cards = cardsOfRepo(r.records, deps.target.slug).filter((c) => c.loop?.item === ref).map((c) => c.id);
+    return { ref, kind: pull ? 'pull' : 'issue', number: n, title: closed.title, column: 'not in play', because, cards, url: `https://github.com/${deps.target.slug}/${pull ? 'pull' : 'issues'}/${n}` };
+  };
+  const ask = (ref: string): void => {
+    const n = numberOf(ref);
+    if (Number.isInteger(n)) (ref.startsWith('PR #') ? asked.pulls : asked.issues).add(n);
+  };
+  const found = <R extends BoardRead & { records: Records }>(read: R, ref: string): { item: BoardItem; read: R } => {
+    const item = itemIn(read, ref);
+    if (!item) throw new ConsoleRefusal(`${ref} is not an item of ${deps.target.slug} the console can read.`);
+    return { item, read };
+  };
+  /** An open item from the board, or a closed one read for the asking: Inspect and cases reach past incidents. */
+  const findAny = async (ref: string, refresh: Refresh): Promise<{ item: BoardItem; read: Answer }> => {
+    ask(ref);
+    let r = await answer(refresh, true);
+    // An item the held facts do not have may be closed, or newer than they are.
+    if (!itemIn(r, ref) && refresh === 'behind') r = await answer('wait', true);
+    return found(r, ref);
   };
 
   return {
-    async view() {
-      const r = await read(deps.target);
-      return { board: r.board, unattributedRuns: unattributedRuns(), policy: await policyRows(deps, r.policy) };
+    start() {
+      void readRecords().catch(() => undefined);
+      reader.behind();
     },
 
-    async inspect(ref) {
-      const { item, read: r } = await findAny(ref);
-      const byId = new Map(cardsOfRepo(deps.target.slug).map((c) => [c.id, c]));
+    freshness: () => freshness(),
+
+    async view(options = {}) {
+      const r = await answer(options.refresh ?? 'behind', false);
+      return { board: r.board, unattributedRuns: unattributedRuns(r.records), policy: policyRows(r.policy, r.proposals) };
+    },
+
+    async inspect(ref, options = {}) {
+      const { item, read: r } = await findAny(ref, options.refresh ?? 'behind');
+      const byId = new Map(cardsOfRepo(r.records, deps.target.slug).map((c) => [c.id, c]));
       const cards = item.cards.map((id) => byId.get(id)).filter((c): c is Scorecard => c !== undefined);
       const snapshotComments = r.board.stale ? [] : commentsOf(item, r);
       const reviewComment = [...snapshotComments].reverse().find((c) => parseReviewMarkers(c).length > 0);
@@ -254,16 +357,18 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       const labels = open.length > 0 || recorded === undefined || recorded === 'untyped' || recorded === 'tracking' ? open : [`type:${recorded}`];
       const stop = resolveStopLine(r.policy, labels);
       const rows = trustReport([...byId.values()], r.policy, deps.target.slug).filter((row) => row.workType === stop.workType);
-      const runs = listRuns().filter((run) => run.repo === deps.target.slug && (cards.some((c) => c.runIds.includes(run.id)) || run.loop?.item === item.ref)
+      const runs = r.records.runs.filter((run) => run.repo === deps.target.slug && (cards.some((c) => c.runIds.includes(run.id)) || run.loop?.item === item.ref)
         || run.repo === undefined && cards.some((c) => c.runIds.includes(run.id))).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
       const evidence = evidenceFor(item, r);
       const assessment = evidence.find((entry) => entry.kind === 'assessment');
-      if (assessment) {
+      // Checking an assessment is a live read; a saved board cannot wait for it, so it stays unconfirmed.
+      if (assessment && !r.freshness.saved) {
         try { assessment.current = await currentAssessment(deps, item, r, assessment); }
         catch { assessment.current = null; } // The evidence remains visible, but an unreadable queue cannot authorize a grant.
       }
       return {
         item,
+        freshness: r.freshness,
         cards: cards.map((c) => ({
           id: c.id, taskId: c.taskId, runtime: c.runtime, finalStatus: c.finalStatus, checks: c.checks,
           repairs: c.repairs, runIds: c.runIds, createdAt: c.createdAt,
@@ -299,14 +404,15 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       };
     },
 
-    async steer() {
-      const r = await read(deps.target);
+    async steer(options = {}) {
+      const r = await answer(options.refresh ?? 'behind', true);
       return {
-        policy: await policyRows(deps, r.policy),
+        freshness: r.freshness,
+        policy: policyRows(r.policy, r.proposals),
         paused: r.board.paused,
         stages: [...PASS_STAGES],
-        unattributedRuns: unattributedRuns(),
-        runs: listRuns().filter((run) => run.repo === deps.target.slug && run.taskId.startsWith('loop-'))
+        unattributedRuns: unattributedRuns(r.records),
+        runs: r.records.runs.filter((run) => run.repo === deps.target.slug && run.taskId.startsWith('loop-'))
           .sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 25)
           .map((run) => ({ id: run.id, taskId: run.taskId, runtime: run.runtime, status: run.status, startedAt: run.startedAt,
             ...(run.endedAt ? { endedAt: run.endedAt } : {}), build: run.build ?? null,
@@ -367,13 +473,15 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
 
     async freezeCase(actor, input) {
       assertOperator(actor);
-      let found: Awaited<ReturnType<typeof findAny>>;
-      try { found = await findAny(input.ref, true); }
-      catch (err) {
+      let selected: { item: BoardItem; read: BoardRead };
+      try {
+        ask(input.ref);
+        selected = found(await readForAct(), input.ref);
+      } catch (err) {
         if (err instanceof ConsoleRefusal) throw err;
         throw new ConsoleRefusal('The current policy or store could not be read. Refresh Inspect when the connection recovers; no case was frozen.');
       }
-      const { item, read: r } = found;
+      const { item, read: r } = selected;
       if (r.board.stale || !r.snapshot) throw new ConsoleRefusal('The store could not be read. Refresh Inspect before freezing this case.');
       const pins = pinsFor(item, r, deps.target.slug, input.defectPattern, input.runId);
       const { suite, caseId } = freezeIncidentCase({ kind: input.kind, expected: input.expected, words: input.words, subject: item.ref, pins, by: actor.id });
@@ -390,6 +498,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
  */
 function pinsFor(item: BoardItem, r: BoardRead, slug: string, defectPattern: string | undefined, runId?: string): Record<string, string> {
   const pins: Record<string, string> = { repo: slug };
+  const recorded = listScorecards().filter((c) => c.repo === slug);
   if (defectPattern?.trim()) pins['defectPattern'] = defectPattern.trim();
   const snapshot = r.snapshot;
   const issueOf = (n: number): IssueFact | undefined => [...(snapshot?.issues ?? []), ...(snapshot?.referencedIssues ?? [])].find((i) => i.number === n);
@@ -408,7 +517,7 @@ function pinsFor(item: BoardItem, r: BoardRead, slug: string, defectPattern: str
     }
     const marker = newestReview(loopTexts(pr.comments, snapshot?.account));
     if (marker) pins['reviewMarker'] = `sha=${marker.sha} findings=${marker.findings} independent=${marker.independent ? 'yes' : 'no'}${marker.reviewer ? ` reviewer=${marker.reviewer}` : ''}`;
-    const card = cardsOfRepo(slug).filter((c) => c.loop?.item === item.ref && c.loop.stage === 'review').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    const card = recorded.filter((c) => c.loop?.item === item.ref && c.loop.stage === 'review').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     if (card?.settings.prompt) {
       pins['promptTemplate'] = card.settings.prompt.template;
       pins['promptDigest'] = card.settings.prompt.digest;
@@ -429,7 +538,7 @@ function pinsFor(item: BoardItem, r: BoardRead, slug: string, defectPattern: str
       if (fingerprint) pins['faultFingerprint'] = fingerprint;
     }
   }
-  const cards = cardsOfRepo(slug).filter((c) => c.loop?.item === item.ref);
+  const cards = recorded.filter((c) => c.loop?.item === item.ref);
   const runs = listRuns().filter((run) => run.repo === slug && run.loop?.item === item.ref || cards.some((c) => c.runIds.includes(run.id)))
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const selected = runId ? runs.find((run) => run.id === runId) : runs[0];
@@ -653,13 +762,13 @@ async function perform(deps: ConsoleDeps, actor: Actor, item: BoardItem, input: 
 
 /* -------------------------------------------------------------- helpers */
 
-function unattributedRuns(): number {
-  const linked = new Set(listScorecards().flatMap((card) => card.runIds));
-  return listRuns().filter((run) => run.status === 'running' && run.repo === undefined && !linked.has(run.id)).length;
+function unattributedRuns(records: Records): number {
+  const linked = new Set(records.scorecards.flatMap((card) => card.runIds));
+  return records.runs.filter((run) => run.status === 'running' && run.repo === undefined && !linked.has(run.id)).length;
 }
 
-function cardsOfRepo(slug: string): Scorecard[] {
-  return listScorecards().filter((c) => c.repo === slug);
+function cardsOfRepo(records: Records, slug: string): Scorecard[] {
+  return records.scorecards.filter((c) => c.repo === slug);
 }
 
 /** The item's comments the loop's account wrote, the only ones whose markers the console reads. */

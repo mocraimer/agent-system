@@ -8,6 +8,7 @@ import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, HUMAN_LABEL, NE
 import type { LoopPolicy } from '../loop/policy.js';
 import { resolveStopLine, shapeGrants } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
+import type { Freshness } from './reader.js';
 import type { IssueFact, PullFact, SnapshotRead } from './snapshot.js';
 import type { VerdictRecord } from './verdicts.js';
 import { derivationContext, verdictsFor } from './verdicts.js';
@@ -99,6 +100,8 @@ export interface Board {
   snapshotAt?: string;
   /** Set when the latest read failed: the columns are the last good snapshot's, or empty when there is none. */
   stale?: { error: string; ageSeconds?: number; failedAt: string };
+  /** Set by the console server, whose answers may be older than the request: when the store was read and whether a read is running. */
+  freshness?: Freshness;
   state: SystemState;
   items: BoardItem[];
   counts: Record<Column, number>;
@@ -111,6 +114,8 @@ export interface BoardInput {
   coordinator: CoordinatorFacts;
   rules: StoreRules;
   policy: LoopPolicy;
+  /** The snapshot was saved by an earlier run of the console and not read again yet. */
+  saved?: boolean;
 }
 
 const DEV_RUNG = 'dev';
@@ -352,9 +357,9 @@ export function buildBoard(input: BoardInput): Board {
   }
   const counts = { Working: 0, 'Needs you': 0, 'In review': 0, 'Ready to merge': 0, 'not in play': 0 } as Record<Column, number>;
   for (const item of items) counts[item.column]++;
-  // A stale snapshot is shown, but nothing is derived from it: a verdict read off
-  // old state could credit a merge that has since been reverted, or miss a close.
-  const ctx = snapshot && !read.stale ? derivationContext(snapshot, input.rules.SHAPE_MARKER) : undefined;
+  // A stale or saved snapshot is shown, but nothing is derived from it: a verdict read
+  // off old state could credit a merge that has since been reverted, or miss a close.
+  const ctx = snapshot && !read.stale && !input.saved ? derivationContext(snapshot, input.rules.SHAPE_MARKER) : undefined;
   return {
     repo: snapshot?.repo ?? coordinator.lastPass?.repo ?? '',
     ...(snapshot ? { snapshotAt: snapshot.takenAt } : {}),

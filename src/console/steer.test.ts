@@ -17,6 +17,9 @@ import { consoleTarget } from './service.js';
 import { applyChange, editTableRow, ProposalRefused } from './steer.js';
 import { fixtureTargetRepo, snapshot, writeStoreFile } from './testkit.js';
 
+/** These tests change the store under the console, so each read asks for one made after that. */
+const FRESH = { refresh: 'wait' as const };
+
 const CONFIG = fixtureStoreConfig({
   typeRows: ['| `type:bug` | 4 |', '| `type:chore` | 4 |'], defaultRung: 4,
   // Shape lists both families, as the loop's policy does; the other stages keep one row.
@@ -91,7 +94,7 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
     const file = JSON.parse(readFileSync(join(dir, 'store.json'), 'utf8')) as { writes: Array<{ kind: string; detail?: string }> };
     assert.deepEqual(file.writes.map((w) => w.kind), ['pull']);
 
-    const view = await commands.view();
+    const view = await commands.view(FRESH);
     const chore = view.policy.stopLines.find((r) => r.key === 'type:chore')!;
     assert.equal(chore.live, '4');
     assert.deepEqual(chore.proposed, { value: '5', pr: result.pr, branch: 'console/stop-line-type-chore' });
@@ -121,7 +124,7 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
     file.pulls = [];
     writeFileSync(storePath, JSON.stringify(file));
     assert.equal((await store.listOpenPulls()).length, 0);
-    const chore = (await commands.view()).policy.stopLines.find((r) => r.key === 'type:chore')!;
+    const chore = (await commands.view(FRESH)).policy.stopLines.find((r) => r.key === 'type:chore')!;
     assert.equal(chore.live, '5');
     assert.equal(chore.proposed, undefined, `PR #${result.pr} is no longer a proposal`);
   });
@@ -165,7 +168,7 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
 
   it('lists every row of every stage, one per runtime, with the row\'s live value', async () => {
     const { commands } = await consoleOver();
-    const { tiers } = (await commands.view()).policy;
+    const { tiers } = (await commands.view(FRESH)).policy;
     assert.deepEqual(tiers.map((t) => [t.key, t.stage, t.live]), [
       ['shape · claude-local', 'shape', 'claude-local · model-shape · low · 1% · 1%'],
       ['shape · pi-local', 'shape', 'pi-local · model-gpt · high · 0% · 1%'],
@@ -179,7 +182,7 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
   it('shows an open tier proposal against its own row only', async () => {
     const { commands } = await consoleOver();
     const result = await commands.propose(OPERATOR, { kind: 'tier', stage: 'shape', runtime: 'pi-local', model: 'model-y', effort: 'max', fiveHourPercent: 0, weeklyPercent: 3 });
-    const rows = Object.fromEntries((await commands.view()).policy.tiers.map((t) => [t.key, t.proposed]));
+    const rows = Object.fromEntries((await commands.view(FRESH)).policy.tiers.map((t) => [t.key, t.proposed]));
     assert.equal(rows['shape · claude-local'], undefined);
     assert.deepEqual(rows['shape · pi-local'], { value: 'pi-local · model-y · max · 0% · 3%', pr: result.pr, branch: 'console/tier-shape-pi-local' });
   });
@@ -199,10 +202,10 @@ describe('table edits', () => {
 describe('pausing a stage', () => {
   it('takes every stage a pass can run, improve included, and refuses any other name', async () => {
     const { commands } = await consoleOver();
-    const { stages } = await commands.steer();
+    const { stages } = await commands.steer(FRESH);
     assert.equal(stages.at(-1), 'improve');
     for (const stage of stages) assert.equal(commands.pause(OPERATOR, stage, true)[stage]?.by, OPERATOR.id, stage);
-    assert.deepEqual(Object.keys((await commands.steer()).paused).sort(), [...stages].sort());
+    assert.deepEqual(Object.keys((await commands.steer(FRESH)).paused).sort(), [...stages].sort());
     assert.deepEqual(commands.pause(OPERATOR, 'improve', false)['improve'], undefined);
     assert.throws(() => commands.pause(OPERATOR, 'deploy', true), /not a stage of the loop/);
   });
