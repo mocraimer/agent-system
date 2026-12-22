@@ -1,5 +1,6 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixtureStoreConfig, SHA } from '../dist/loop/testkit.js';
 import {
@@ -146,6 +147,16 @@ export async function startConsole(f: ConsoleFixture, extraEnv: Record<string, s
     child.once('exit', (code) => { if (code !== 0) reject(new Error(`UI server exited ${code}: ${output}`)); });
   });
   return { url, child };
+}
+
+/** Stop a console and wait for it to exit before its folder goes: it writes there until then. */
+export async function stopConsole(child: ChildProcess, root: string): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, 'exit');
+    child.kill('SIGTERM');
+    await exited;
+  }
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 export { comment };
