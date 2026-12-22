@@ -203,16 +203,24 @@ export function publishable(text: string, home = homedir()): string {
   return text.replace(new RegExp(`(?<![\\w.-])${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-]|\\.\\w)`, 'g'), '~');
 }
 
-/** Run `gh`, optionally feeding stdin, and return stdout. */
-export function runGh(args: string[], input?: string): Promise<string> {
+/** Run `gh`, optionally feeding stdin, and return stdout. With `limitMs`, a call that has not answered by then is killed and fails. */
+export function runGh(args: string[], input?: string, limitMs?: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn('gh', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const timer = limitMs === undefined ? undefined : setTimeout(() => {
+      proc.kill('SIGKILL');
+      // A helper `gh` started may hold the pipes open, so the call does not wait for them to close.
+      proc.stdout.destroy();
+      proc.stderr.destroy();
+      reject(new Error(`gh ${args.slice(0, 2).join(' ')} did not answer in ${limitMs / 1000} s and was stopped`));
+    }, limitMs);
     let out = '';
     let err = '';
     proc.stdout.on('data', (d: Buffer) => { out += d.toString('utf8'); });
     proc.stderr.on('data', (d: Buffer) => { err += d.toString('utf8'); });
     proc.on('error', reject);
     proc.on('close', (code) => {
+      clearTimeout(timer);
       if (code === 0) resolve(out);
       else reject(new Error(`gh ${args.slice(0, 3).join(' ')} exited ${code}: ${err.trim().slice(0, 500)}`));
     });
@@ -287,11 +295,16 @@ const PULL_FIELDS = 'number,title,headRefName,isCrossRepository,headRefOid,baseR
 const jsonLines = (text: string): unknown[] => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l) as unknown);
 
 export class GhStore implements Store {
-  constructor(readonly repo: string) {}
+  /** `readLimitMs` bounds the reads the console makes; writes, and the loop, which passes none, are unbounded. */
+  constructor(readonly repo: string, private readonly readLimitMs?: number) {}
+
+  private read(args: string[]): Promise<string> {
+    return runGh(args, undefined, this.readLimitMs);
+  }
 
   async listOpenIssues(): Promise<Issue[]> {
     const LIMIT = 1000;
-    const raw = JSON.parse(await runGh([
+    const raw = JSON.parse(await this.read([
       'issue', 'list', '--repo', this.repo, '--state', 'open', '--limit', String(LIMIT),
       '--json', ISSUE_FIELDS,
     ])) as Array<Record<string, unknown>>;
@@ -444,7 +457,7 @@ export class GhStore implements Store {
   }
 
   async listOpenPulls(): Promise<PullRequest[]> {
-    const raw = JSON.parse(await runGh([
+    const raw = JSON.parse(await this.read([
       'pr', 'list', '--repo', this.repo, '--state', 'open', '--limit', '200', '--json', PULL_FIELDS,
     ])) as Array<Record<string, unknown>>;
     return raw.map(toPull);
@@ -519,7 +532,7 @@ export class GhStore implements Store {
   }
 
   async branchHead(branch: string): Promise<string> {
-    return (await runGh(['api', `repos/${this.repo}/commits/${branch}`, '--jq', '.sha'])).trim();
+    return (await this.read(['api', `repos/${this.repo}/commits/${branch}`, '--jq', '.sha'])).trim();
   }
 
 

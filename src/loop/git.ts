@@ -35,11 +35,22 @@ export interface Repo {
 }
 
 export class GitRepo implements Repo {
-  constructor(readonly path: string) {}
+  /** `limitMs` stops a command that has not ended by then; the console passes one for its reads, the loop none. */
+  constructor(readonly path: string, private readonly limitMs?: number) {}
 
-  private async git(args: string[]): Promise<string> {
-    const { stdout } = await run('git', ['-C', this.path, ...args], { maxBuffer: 64 * 1024 * 1024 });
-    return stdout;
+  private async git(args: string[], dir = this.path): Promise<string> {
+    try {
+      // The default signal is one git answers by removing its lock files.
+      const { stdout } = await run('git', ['-C', dir, ...args], { maxBuffer: 64 * 1024 * 1024, ...(this.limitMs === undefined ? {} : { timeout: this.limitMs }) });
+      return stdout;
+    } catch (err) {
+      if (!this.stopped(err)) throw err;
+      throw Object.assign(new Error(`git ${args[0]} did not answer in ${this.limitMs! / 1000} s and was stopped`), { killed: true });
+    }
+  }
+
+  private stopped(err: unknown): boolean {
+    return this.limitMs !== undefined && (err as { killed?: boolean }).killed === true;
   }
 
   async slug(): Promise<string> {
@@ -60,12 +71,15 @@ export class GitRepo implements Repo {
   }
 
   has(ref: string, file: string): Promise<boolean> {
-    return this.git(['cat-file', '-e', `${ref}:${file}`]).then(() => true, () => false);
+    // A command stopped for time answers nothing: that is a failure, not an absent file.
+    return this.git(['cat-file', '-e', `${ref}:${file}`]).then(() => true, (err: unknown) => {
+      if (this.stopped(err)) throw err;
+      return false;
+    });
   }
 
   async revParse(ref: string, dir = this.path): Promise<string> {
-    const { stdout } = await run('git', ['-C', dir, 'rev-parse', ref]);
-    return stdout.trim();
+    return (await this.git(['rev-parse', ref], dir)).trim();
   }
 
   async log(from: string, to: string): Promise<Array<{ sha: string; message: string }>> {

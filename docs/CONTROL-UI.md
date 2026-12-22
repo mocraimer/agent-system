@@ -63,6 +63,8 @@ what has been typed.
   closed items the records name in full only when their `updatedAt` moved since
   the last good snapshot. A query that meets a 502, 503, 504 or a dropped
   connection is asked once more; a write never is.
+- **A call that does not answer** is stopped, after 60 s for `gh` and 30 s for
+  `git`, and counts as a failed read. Later reads wait for no hung call.
 - **An assessment** behind an `apply-auto` grant is still checked against GitHub
   live, so that item's evidence arrives after the rest of the screen. Checks made
   together share those reads.

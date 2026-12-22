@@ -196,10 +196,14 @@ export function toPullFact(raw: Raw): PullFact {
   };
 }
 
-const ghGraphql: Gql = async (query, variables) => {
+/** How long the console waits for one answer from GitHub before it calls the read failed. */
+export const GH_READ_LIMIT_MS = 60_000;
+
+/** A query through `gh`, stopped after `limitMs`. */
+export const ghGraphql = (limitMs: number): Gql => async (query, variables) => {
   const args = ['api', 'graphql', '-f', `query=${query}`];
   for (const [k, v] of Object.entries(variables)) args.push('-F', `${k}=${v}`);
-  const parsed = JSON.parse(await runGh(args)) as { data?: Raw; errors?: Array<{ message?: string }> };
+  const parsed = JSON.parse(await runGh(args, undefined, limitMs)) as { data?: Raw; errors?: Array<{ message?: string }> };
   if (parsed.errors?.length) throw new Error(`GitHub GraphQL: ${parsed.errors.map((e) => e.message).join('; ')}`);
   return parsed.data ?? {};
 };
@@ -208,7 +212,7 @@ const ghGraphql: Gql = async (query, variables) => {
 export class GhSnapshotSource implements SnapshotSource {
   private readonly query: Gql = retryingOnce((query, variables) => this.gql(query, variables));
 
-  constructor(readonly repo: string, private readonly gql: Gql = ghGraphql, private readonly now: () => Date = () => new Date()) {}
+  constructor(readonly repo: string, private readonly gql: Gql = ghGraphql(GH_READ_LIMIT_MS), private readonly now: () => Date = () => new Date()) {}
 
   async read(referenced: { issues: number[]; pulls: number[] }, previous?: StoreSnapshot): Promise<StoreSnapshot> {
     const [owner, name] = this.repo.split('/') as [string, string];

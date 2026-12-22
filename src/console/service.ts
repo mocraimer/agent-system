@@ -18,6 +18,9 @@ import type { SnapshotRead, SnapshotSource, StoreSnapshot } from './snapshot.js'
 import { GhSnapshotSource, LastGoodSnapshot } from './snapshot.js';
 
 /** Where the console reads one target repository from. */
+/** How long the console waits for one git command, a fetch included, before it calls the read failed. */
+export const GIT_READ_LIMIT_MS = 30_000;
+
 export interface ConsoleTarget {
   repo: Repo;
   slug: string;

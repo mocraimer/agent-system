@@ -38,7 +38,8 @@ import { ceilingLines } from './usage.js';
 import { createConsoleCommands } from '../console/commands.js';
 import type { ConsoleCommands } from '../console/commands.js';
 import { FileStore } from '../console/file-store.js';
-import { consoleTarget, readBoard } from '../console/service.js';
+import { consoleTarget, GIT_READ_LIMIT_MS, readBoard } from '../console/service.js';
+import { GH_READ_LIMIT_MS } from '../console/snapshot.js';
 import { widenIoPool } from '../console/threads.js';
 import { GitRepo } from '../loop/git.js';
 import { GhStore, runGh } from '../loop/github.js';
@@ -564,7 +565,7 @@ async function main(argv: string[]): Promise<number> {
     case 'console': {
       if (!flag(flags, 'print')) throw new UsageError('Usage: agentsys console --repo <path> --print');
       await widenIoPool();
-      const { board } = await readBoard(await consoleTarget(new GitRepo(requireString(flags, 'repo'))));
+      const { board } = await readBoard(await consoleTarget(new GitRepo(requireString(flags, 'repo'), GIT_READ_LIMIT_MS)));
       console.log(renderBoard(board));
       return board.stale && !board.snapshotAt ? 1 : 0;
     }
@@ -1002,11 +1003,14 @@ interface UiServerModule {
 async function consoleFor(repoPath: string, storeFile: string | undefined): Promise<ConsoleCommands> {
   const repo = new GitRepo(resolve(repoPath));
   const fileStore = storeFile ? new FileStore(resolve(storeFile)) : undefined;
-  const target = await consoleTarget(repo, fileStore);
-  const store = fileStore ?? new GhStore(target.slug);
+  // The console's own reads are time-limited: one that hung would hold every later read behind it.
+  // The merge stage and a policy proposal run as the loop's do.
+  const target = await consoleTarget(new GitRepo(repo.path, GIT_READ_LIMIT_MS), fileStore);
+  const store = fileStore ?? new GhStore(target.slug, GH_READ_LIMIT_MS);
+  const loopStore = fileStore ?? new GhStore(target.slug);
   return createConsoleCommands({
     target, store, git: repo, coordinator: commands,
-    mergeStage: (ref) => actOnStageItem({ repo, store, commands: coordinatorCommands(undefined, (line) => console.log(line)), log: (line) => console.log(line) }, 'merge', ref),
+    mergeStage: (ref) => actOnStageItem({ repo, store: loopStore, commands: coordinatorCommands(undefined, (line) => console.log(line)), log: (line) => console.log(line) }, 'merge', ref),
   });
 }
 
