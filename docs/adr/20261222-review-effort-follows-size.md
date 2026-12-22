@@ -35,7 +35,7 @@ Every review of one head has the same task id whatever its effort, so a changed 
 
 ### Negative
 - Size is not risk: a two-line change to a permission check is reviewed at low effort. The operator can lower the sizes, or drop a row.
-- Someone who opens a pull request can influence its effort through its size, and through files placed under a left-out path. The reviewer still reads every file, and the review is still from the other model family.
+- Someone who opens a pull request can influence its effort: through files under a left-out path, very long lines, a file only moved, or a submodule that brings in more than its line shows. The reviewer still reads every file, and the review is still from the other model family.
 - The bounds for efforts that have not run yet are estimates until the first runs are measured.
 
 ## Enforced by

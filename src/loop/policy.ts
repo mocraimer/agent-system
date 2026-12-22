@@ -65,7 +65,7 @@ export interface ReviewTier extends Tier {
 
 /** How much a pull request changes, without the paths the store configuration leaves out. */
 export interface ReviewSize {
-  /** Lines added plus lines removed. */
+  /** Lines added plus lines removed; Infinity with a binary file, whose lines git does not count. */
   lines: number;
   files: number;
 }

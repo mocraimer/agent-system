@@ -71,12 +71,13 @@ describe('the review stage sizes a pull request before it picks a tier', () => {
     const commands = new FakeCommands((input) => replied(input, `summary\nREVIEW_RESULT head=${SHA('head-1')} findings=0 run=${runToken(input.prompt)}`));
     const repo = new FakeRepo(text);
     if (size) repo.size = size;
+    const logged: string[] = [];
     const run = async (dryRun = false) => {
-      const report = await runPass({ store, commands, repo, rules: fixtureRules() }, { dryRun });
+      const report = await runPass({ store, commands, repo, rules: fixtureRules(), log: (l) => { logged.push(l); } }, { dryRun });
       const item = report.stages.find((s) => s.stage === 'review')!.items.find((i) => i.ref === 'PR #20')!;
       return { detail: item.reason, dispatched: commands.dispatched.filter((i) => i.workClass === 'loop-review') };
     };
-    return { store, repo, run };
+    return { store, repo, run, logged };
   }
 
   it('reviews a small one at the small row\'s effort, held to its bounds, and says why', async () => {
@@ -95,10 +96,12 @@ describe('the review stage sizes a pull request before it picks a tier', () => {
   });
 
   it('keeps the ladder\'s row when the size cannot be read, and says so', async () => {
-    const { detail, dispatched } = await setup(config([BANDS[0]!])).run();
+    const t = setup(config([BANDS[0]!]));
+    const { detail, dispatched } = await t.run();
     assert.equal(dispatched[0]!.settings.effort, 'high');
     assert.equal(dispatched[0]!.estimate.weeklyPercent, 1);
-    assert.match(detail, /its size could not be read \(fatal: bad revision\), so the review ladder's own effort stands/);
+    assert.match(detail, /size unreadable/);
+    assert.ok(t.logged.some((l) => /PR #20: its size could not be read \(fatal: bad revision\), so the review ladder's own effort stands/.test(l)));
   });
 
   it('reads no diff without the table, or for a review already recorded at this head', async () => {
@@ -115,7 +118,7 @@ describe('the review stage sizes a pull request before it picks a tier', () => {
 describe('the size of a change, read from git', () => {
   let dir: string;
   const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.org', ...args], { encoding: 'utf8' }).trim();
-  const write = (file: string, content: string | Buffer) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), content); };
+  const write = (file: string, content: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), content); };
   const lines = (n: number, tag = 'line') => Array.from({ length: n }, (_, i) => `${tag} ${i}\n`).join('');
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'agentsys-size-'));
@@ -127,11 +130,10 @@ describe('the size of a change, read from git', () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('counts what the branch changed: moves as edits, binaries as files, left-out paths not at all', async () => {
+  it('counts what the branch changed: moves as edits, left-out paths not at all', async () => {
     renameSync(join(dir, 'src/moved.ts'), join(dir, 'src/renamed.ts'));
     write('src/edited.ts', lines(9) + 'other\n');
     write('src/3\t4\todd name.ts', lines(3));
-    write('logo.png', Buffer.from([0, 1, 2, 0, 3]));
     write('package-lock.json', lines(900));
     write('web/package-lock.json', lines(900));
     write('verification/evidence/run/log.txt', lines(900));
@@ -141,9 +143,20 @@ describe('the size of a change, read from git', () => {
     git('checkout', '-q', 'base'); write('later.ts', lines(70)); git('add', '-A'); git('commit', '-qm', 'later');
 
     const repo = new GitRepo(dir);
-    assert.deepEqual(await repo.changeSize('base', head, ['**/package-lock.json', '**/evidence/**']), { lines: 5, files: 4 });
-    assert.deepEqual(await repo.changeSize('base', head, []), { lines: 2705, files: 7 });
+    assert.deepEqual(await repo.changeSize('base', head, ['**/package-lock.json', '**/evidence/**']), { lines: 5, files: 3 });
+    assert.deepEqual(await repo.changeSize('base', head, []), { lines: 2705, files: 6 });
     assert.deepEqual(await repo.changeSize('base', 'base', []), { lines: 0, files: 0 });
     await assert.rejects(repo.changeSize('base', 'nowhere', []));
+  });
+
+  it('does not let one NUL byte hide the lines of a file', async () => {
+    write('hidden.ts', `// \0\n${lines(20)}`);
+    git('add', '-A'); git('commit', '-qm', 'two');
+    const repo = new GitRepo(dir);
+    const size = await repo.changeSize('base', 'work', []);
+    assert.deepEqual(size, { lines: Infinity, files: 1 });
+    const policy = parseStoreConfig(config());
+    assert.equal(atSize(policy, reviewTiersFor(policy, 'claude'), size)[0]!.effort, 'high', 'the row for any size');
+    assert.deepEqual(await repo.changeSize('base', 'work', ['*.ts']), { lines: 0, files: 0 });
   });
 });

@@ -67,6 +67,14 @@ describe('the improve stage names the worst knob, the rule that picked it, and t
     assert.deepEqual(store.writes, []);
   });
 
+  it('reads the weekly bound of a review whose effort came from its size', () => {
+    const policy = parseStoreConfig(fixtureStoreConfig({ effortBandRows: ['| pi-local | model-other-1 | low | 100 | 5 | 20 | 3 |'] }));
+    const cards = reviewCards(1, promptDigest('review'), 0);
+    const tier = { model: 'model-other-1', effort: 'low' };
+    cards[0]!.settings = { ...cards[0]!.settings, requested: tier, resolved: tier, observed: tier };
+    assert.equal(knobRows(cards, verdictsFor(cards, undefined), policy)[0]!.weeklyBound, 3);
+  });
+
   it('ranks by the rule with derived and explicit counts apart, and a prompt edit starts a new knob with no migration', () => {
     const policy = parseStoreConfig(config(2));
     const edited = promptDigestOf(`${promptTemplate('review')}\nOne more line.`);

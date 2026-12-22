@@ -164,7 +164,7 @@ stage's review of its own proposal, run under the same grant on the family that 
 | shape grants | auto |
 | reviews per outside pull request | 3 |
 | outside pull request quiet minutes | 30 |
-| review size leaves out | **/package-lock.json, **/evidence/** |
+| review size leaves out | `**/package-lock.json`, `verification/evidence/**` |
 
 ## Every pull request is reviewed before a person reads it
 

@@ -344,10 +344,11 @@ async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family): Prom
   try {
     await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`]);
     const size = await ctx.repo.changeSize(`origin/${ctx.base}`, pr.headRefOid, sizeLeavesOut(ctx.policy));
-    return { tiers: atSize(ctx.policy, tiers, size), sizing: `; changes ${size.lines} lines in ${size.files} files` };
+    return { tiers: atSize(ctx.policy, tiers, size), sizing: `; changes ${size.lines === Infinity ? 'a binary file and so an unknown number of' : size.lines} lines in ${size.files} files` };
   } catch (err) {
     const why = (err instanceof Error ? err.message : String(err)).split('\n')[0]!;
-    return { tiers, sizing: `; its size could not be read (${why}), so the review ladder's own effort stands` };
+    ctx.log(`review: PR #${pr.number}: its size could not be read (${why}), so the review ladder's own effort stands`);
+    return { tiers, sizing: '; size unreadable' };
   }
 }
 

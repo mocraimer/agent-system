@@ -1120,10 +1120,11 @@ changed files, with that row's bounds in place of the ladder's. List a model's r
 size to the largest. A model needs a review ladder row before it can have rows here.
 
 - **What counts.** The whole pull request against the base branch, also on a re-review. A moved file
-  counts only its edits, and a binary file counts as a file with no lines.
+  counts only its edits. Git does not count the lines of a binary file, so a pull request with one takes
+  the row for `any` number of lines; leave out images and the like by name.
 - **What does not.** Paths matching the `review size leaves out` row of the Loop limits table: git glob
-  patterns separated by commas, such as `**/package-lock.json, **/evidence/**`. The reviewer still
-  sees those files.
+  patterns separated by commas, such as `**/package-lock.json, **/*.png`. The reviewer still
+  sees those files, but code under such a path adds nothing to the effort, so keep the patterns narrow.
 - **When the ladder's own row stands.** When the size cannot be read, when no row takes the size, and
   for a model with no rows here. The pass log says why the size could not be read.
 

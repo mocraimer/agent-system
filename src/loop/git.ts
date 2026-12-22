@@ -27,7 +27,7 @@ export interface Repo {
   revParse(ref: string, dir?: string): Promise<string>;
   /** Commits reachable from `to` and not from `from`, newest first, with full messages. */
   log(from: string, to: string): Promise<Array<{ sha: string; message: string }>>;
-  /** Lines and files `head` changes since it left `base`, without the paths these glob patterns match. A moved file counts only its edits, a binary file no lines. */
+  /** Lines and files `head` changes since it left `base`, without the paths these glob patterns match. A moved file counts only its edits, and a file git calls binary makes the lines Infinity. */
   changeSize(base: string, head: string, leaveOut: readonly string[]): Promise<{ lines: number; files: number }>;
   /** Create a worktree at `dir`. With `branch`, check out that branch; otherwise detach at `ref`. */
   addWorktree(dir: string, ref: string, branch?: string): Promise<void>;
@@ -81,7 +81,8 @@ export class GitRepo implements Repo {
     const out = await this.git(['diff', '--numstat', '-z', '--find-renames', '--no-ext-diff', '--no-textconv', `${base}...${head}`,
       '--', ':/', ...leaveOut.map((glob) => `:(top,exclude,glob)${glob}`)]);
     const files = [...out.matchAll(/(?:^|\0)(\d+|-)\t(\d+|-)\t/g)];
-    const count = (n: string | undefined): number => (n === '-' ? 0 : Number(n));
+    // Git gives a binary file `-` for a count, and one NUL byte makes source code binary: counted as none, it would hide any number of lines.
+    const count = (n: string | undefined): number => (n === '-' ? Infinity : Number(n));
     return { lines: files.reduce((sum, [, added, removed]) => sum + count(added) + count(removed), 0), files: files.length };
   }
 
