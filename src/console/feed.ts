@@ -1,11 +1,9 @@
 import { readdirSync } from 'node:fs';
-import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
-import { digest, readJson, stateRoot } from '../core/store.js';
-import { slugDir } from '../loop/context.js';
-import { loopDir, readState } from '../loop/pass.js';
+import { digest, stateRoot } from '../core/store.js';
+import { loopDir, loopHolder, readState } from '../loop/pass.js';
 import { listArmed } from '../loop/runner.js';
 import type { ArmedLoop } from '../loop/runner.js';
 import { Headroom } from './headroom.js';
@@ -50,18 +48,6 @@ interface Held {
 }
 
 const describe = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-
-/** The live process holding a repository's loop lock, on this host. */
-function loopPid(repo: string): number | undefined {
-  const lock = readJson<{ pid: number; host: string }>(join(stateRoot(), 'locks', `loop-${slugDir(repo)}.pid`));
-  if (!lock || lock.host !== hostname()) return undefined;
-  try {
-    process.kill(lock.pid, 0);
-    return lock.pid;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM' ? lock.pid : undefined;
-  }
-}
 
 const evidenceDir = (run: RunRecord): string => run.evidenceDir ?? join(stateRoot(), 'evidence', run.id);
 const eventsFile = (run: RunRecord): string => join(evidenceDir(run), 'pi-rpc-events.jsonl');
@@ -330,7 +316,7 @@ export class Feed {
         });
       const state = readState(project.repo);
       const armed = this.armedFor(project);
-      const pid = loopPid(project.repo);
+      const pid = loopHolder(project.repo);
       return projectPicture({
         ...base,
         runs,

@@ -9,6 +9,7 @@ import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { getPolicy, savePolicy } from '../core/admission.js';
 import { saveScorecard } from '../eval/scorecard.js';
+import { acquireLoopLock } from '../loop/pass.js';
 import { fixtureStoreConfig } from '../loop/testkit.js';
 import { Feed } from './feed.js';
 import type { FeedOptions } from './feed.js';
@@ -71,6 +72,16 @@ const running = (id: string, over: Partial<RunRecord> = {}): RunRecord => ({
 });
 
 describe('the live picture is kept in memory', () => {
+  it('sees a loop only while the process that holds it runs, in this boot', async () => {
+    const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
+    const state = (): string => (feed.live() as LivePicture).projects[0]!.loop.state;
+    assert.equal(state(), 'not-armed');
+    const release = acquireLoopLock(REPO);
+    await until(state, (s) => s === 'between', 5000);
+    release();
+    await until(state, (s) => s === 'not-armed', 5000);
+  });
+
   it('answers "unchanged" for the revision a page already has, and reads no store while no page asks', async () => {
     const asked: string[] = [];
     const feed = open({ projects: [noting(asked)], watchMs: 20, storeMs: 60, watchedMs: 250, armed: async () => [] });
