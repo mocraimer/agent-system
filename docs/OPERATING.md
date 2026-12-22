@@ -1388,7 +1388,8 @@ run in flight.
 **Taking work back while it waits.** An item can wait an hour for its turn. When it comes, and before it claims,
 posts or starts anything, the stage reads the ticket or pull request again. It starts nothing where a person
 closed it, put `HUMAN` on it, or lowered its stop-line, and nothing on a ticket whose labels, assignees, text or
-grant changed at all. Taking `auto` off a queued ticket is therefore enough to stop it. The pass log says
+grant changed at all. An assessment asks this of its tracking ticket only: the tickets it covers may change, and
+the next pass then assesses again. Taking `auto` off a queued ticket is therefore enough to stop it. The pass log says
 `not started:` with the reason, and the next pass plans the item as it then is. What GitHub does not answer about
 is not started either. A run that has started goes on: `agentsys status` finds it.
 

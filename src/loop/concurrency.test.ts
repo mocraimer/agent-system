@@ -936,19 +936,42 @@ describe('work that a person withdrew while it waited for its turn', () => {
     assert.equal(commented(r, 2), 0);
   });
 
+  /** A check run that passes. */
+  const passes = (input: DispatchInput): undefined => {
+    writeFileSync(join(input.evidenceDir, 'claude-local-stdout.json'), JSON.stringify({ result: '## check-pr: PASS' }));
+  };
+  /** Pull request #1, reviewed clean. */
+  const mergeable = (store: FakeStore): void => {
+    store.addPull({ number: 1, headRefOid: SHA('head-1') });
+    store.addIssue({ number: 1, labels: ['type:chore', 'effort:home'] });
+    store.addComment(1, signedReviewMarker({ sha: SHA('head-1'), findings: 0, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY }));
+  };
+
   it('is not merged when a person takes it over while its check runs', async () => {
     grant('merge', 1);
     const r = rig([]);
-    r.pi.answer = r.claude.answer = (input) => {
-      writeFileSync(join(input.evidenceDir, 'claude-local-stdout.json'), JSON.stringify({ result: '## check-pr: PASS' }));
-      return undefined;
-    };
-    reviewable(r.store, 1);
-    r.store.addIssue({ number: 1, labels: ['type:chore', 'effort:home'] });
-    r.store.addComment(1, signedReviewMarker({ sha: SHA('head-1'), findings: 0, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY }));
+    r.pi.answer = r.claude.answer = passes;
+    mergeable(r.store);
     const report = await meanwhile(r, 'merge', () => { one(r.store.issues, 1).labels.push('HUMAN'); });
     assert.match(result(report, 'merge', 'PR #1').result!, /^checked, not merged: .*got `HUMAN`/);
     assert.deepEqual(r.store.writes, []);
+  });
+
+  it('raises a fault when GitHub does not say whether a checked pull request still stands', async () => {
+    for (const what of ['pull', 'issue'] as const) {
+      box.cleanup();
+      box = sandbox();
+      writeFloor(FIXTURE_FLOOR);
+      grant('merge', 1);
+      const r = rig([]);
+      r.pi.answer = r.claude.answer = passes;
+      mergeable(r.store);
+      const report = await meanwhile(r, 'merge', () => { Object.assign(r.store, { [what]: () => Promise.reject(new Error('HTTP 502')) }); });
+      const fault = report.faults.find((f) => f.subject === 'PR #1')!;
+      assert.equal(fault.kind, 'error', what);
+      assert.match(fault.evidence, /checked, not merged: .*could not be read again/, what);
+      assert.deepEqual(r.store.writes.filter((w) => w.kind === 'merge'), [], what);
+    }
   });
 
   it('gets no draft, no shape review and no assessment', async () => {
@@ -968,9 +991,9 @@ describe('work that a person withdrew while it waited for its turn', () => {
       assess.store.addIssue({ number: tracking, labels: ['effort', `effort:${effort}`] });
       assess.store.addIssue({ number: ticket, labels: [`effort:${effort}`] });
     }
-    const assessed = await meanwhile(assess, 'assess', () => taken(assess, 12));
+    const assessed = await meanwhile(assess, 'assess', () => { one(assess.store.issues, 2).labels.push('HUMAN'); });
     assert.equal(started(assess).length, 1);
-    assert.match(result(assessed, 'assess', '#2 (effort:work)').result!, /#12 got `loop:needs-human`/);
+    assert.match(result(assessed, 'assess', '#2 (effort:work)').result!, /#2 got `HUMAN`/);
     assert.equal(commented(assess, 2), 0);
   });
 

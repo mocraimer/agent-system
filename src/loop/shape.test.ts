@@ -15,7 +15,7 @@ import type { PassDeps } from './pass.js';
 import { GRANT_RULE_HEADING, parseStoreConfig, PolicyError, shapeGrants } from './policy.js';
 import { shapeReviewPrompt, WORK_CONTEXT_RULE } from './prompts.js';
 import { nextStep, parseShapeVerdict } from './stages/shape.js';
-import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, loopBody, outputFileIn } from './testkit.js';
+import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, loopBody, outputFileIn, replied, SHA } from './testkit.js';
 
 let box: Sandbox;
 beforeEach(() => { box = sandbox(); writeFloor(FIXTURE_FLOOR); });
@@ -629,5 +629,56 @@ describe('the shape grants row', () => {
     assert.throws(() => parseStoreConfig(config('auto', '')), (e: Error) => e instanceof PolicyError && /What the loop grants by itself/.test(e.message));
     const noReviewRows = fixtureStoreConfig({ stageRows: SHAPE_ONLY, limitRows: ['| shape grants | shaped |'] });
     assert.throws(() => parseStoreConfig(noReviewRows), (e: Error) => e instanceof PolicyError && /no shape-review rows/.test(e.message));
+  });
+});
+
+describe('the labels shape applies never stop the stages after it', () => {
+  // Every later stage reads its ticket again before it starts, and a ticket shape has just labelled is
+  // not as the pass planned it. Six passes, a new ticket before each: what one pass leaves, the next does.
+  const run = async (grants: 'none' | 'shaped' | 'auto', verdict: string) => {
+    const t = setup(grants, () => verdict);
+    t.d.repo = new FakeRepo(fixtureStoreConfig({
+      defaultRung: 5,
+      stageRows: [...SHAPE_ONLY, ...REVIEW_ROWS, '| assess | claude-local | model-assess | low | 1 | 1 |', '| sweep | claude-local | model-sweep | low | 1 | 1 |'],
+      limitRows: [`| shape grants | ${grants} |`, '| shape runs per pass | 1 |', '| close on assessment verdict | yes |'],
+    }) + GRANT_SECTION);
+    t.store.issues.pop();
+    const shapeStage = t.commands.onDispatch;
+    t.commands.onDispatch = (input) => {
+      const n = Number(input.taskId.split('-').at(-1));
+      if (input.workClass === 'loop-sweep') t.store.addPull({ number: 100 + n, headRefOid: SHA(`head-${n}`), headRefName: `ticket/${n}` });
+      if (input.workClass !== 'loop-assess') return shapeStage(input);
+      const open = t.store.issues.filter((i) => i.state === 'OPEN' && i.number > 20).map((i) => i.number);
+      return replied(input, ['## Should be closed', ...open.map((x) => `- #${x} is done already`), ...open.map((x) => `CLOSE_VERDICT: ticket=#${x} kind=already-done`)].join('\n'));
+    };
+    const passes = [];
+    for (let n = 21; n <= 26; n++) {
+      t.store.addIssue({ number: n, labels: ['effort:home'], body: `thing ${n}` });
+      passes.push(await runPass(t.d, { dryRun: false, stages: ['shape', 'assess', 'sweep', 'close'] }));
+    }
+    const runs = (stage: string): string[] => t.commands.dispatched.filter((x) => x.workClass === `loop-${stage}`).map((x) => x.taskId);
+    const closed = t.store.issues.filter((i) => i.state === 'CLOSED').map((i) => i.number);
+    const last = passes.at(-1)!.stages.find((x) => x.stage === 'close')!.items.find((i) => i.ref === '#26');
+    return { t, runs, closed, last, passes };
+  };
+
+  it('assess: a new assessment in every pass that shapes a ticket, whatever shape may grant', async () => {
+    for (const grants of ['auto', 'shaped', 'none'] as const) {
+      const { runs, t, passes } = await run(grants, CLEAN_NOT_SIMPLE);
+      assert.equal(runs('assess').length, 6, grants);
+      assert.equal(t.store.writes.filter((w) => w.kind === 'add-label').length, grants === 'none' ? 0 : 6, grants);
+      assert.deepEqual(passes.flatMap((p) => p.faults), [], grants);
+    }
+  });
+
+  it('sweep: each ticket shape grants is worked in the pass after', async () => {
+    const { runs } = await run('auto', CLEAN_SIMPLE);
+    assert.deepEqual(runs('sweep'), [21, 22, 23, 24, 25].map((n) => `loop-sweep-${n}`));
+  });
+
+  it('close: a verdict on a ticket labelled in this pass is carried out in the next', async () => {
+    const { closed, last } = await run('shaped', CLEAN_SIMPLE);
+    assert.deepEqual(closed, [21, 22, 23, 24, 25]);
+    assert.match(last!.result!, /not started: #26 got `shaped`/);
   });
 });

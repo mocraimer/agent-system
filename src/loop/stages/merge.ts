@@ -110,6 +110,8 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
           // Re-read the PR and review after check-pr. A body-only edit cannot
           // keep the same head and borrow a digestless or older-body review.
           const after = await pullNow(ctx, pr, stageRung.number);
+          // The check was paid for, and each pass would pay again: a fault, not a quiet wait.
+          if ('left' in after && after.left.unread) throw new Error(after.left.summary.replace('not started', 'checked, not merged'));
           if ('left' in after) return { ...after.left, summary: after.left.summary.replace('not started', 'checked, not merged') };
           const { live } = after;
           const liveComments = loopTexts(await ctx.store.comments(pr.number), await ctx.viewerLogin());

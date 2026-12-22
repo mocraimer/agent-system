@@ -463,7 +463,9 @@ async function adoptReview(
   ctx: PassContext, pr: PullRequest, planned: { head: string; body: string }, family: Family, run: RetainedReview, review: ReviewResult,
   workType: string, stopLine: number,
 ): Promise<ActResult> {
-  if (!await stillAsReviewed(ctx, pr, planned)) {
+  const now = await pullNow(ctx, pr, rung(ctx.policy, 'reviewed').number);
+  if ('left' in now) return now.left;
+  if (now.live.headRefOid !== planned.head || now.live.body !== planned.body) {
     return { produced: false, summary: 'PR changed before the retained review was recorded', blocked: 'description or head changed; review the current PR in a new pass',
       causes: [stageCause('the pull request changed before its retained review was recorded', run)] };
   }

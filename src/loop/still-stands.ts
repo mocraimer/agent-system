@@ -26,6 +26,11 @@ export const notRead = (what: string, err?: unknown): ActResult => ({
 /**
  * Why a planned ticket is not started, or undefined when it is as it was planned. Its state, labels,
  * assignees and text decide every stage's plan, so any change to one leaves it to the next pass.
+ *
+ * Only for a ticket the loop does not label itself in the same pass, or it would stop its own work in
+ * every pass. Shape is the only stage that labels tickets. It passes over one with `auto`, which every
+ * sweep has, and never sees one whose work merged. It can label a ticket an assessment wants closed:
+ * that close waits for the next pass, and shape labels no ticket again unless a person takes the label off.
  */
 export async function ticketChanged(ctx: PassContext, planned: Issue): Promise<ActResult | undefined> {
   const now = await ctx.store.issue(planned.number).catch(() => undefined);
@@ -34,9 +39,9 @@ export async function ticketChanged(ctx: PassContext, planned: Issue): Promise<A
   return changes.length > 0 ? withdrawn(`#${planned.number} ${changes.join(', ')}`) : undefined;
 }
 
-/** What changed on a ticket, in words; a ticket that is not among the open ones was closed. */
-export function changesTo(planned: Issue, now: Issue | undefined): string[] {
-  if (!now || now.state.toUpperCase() !== 'OPEN') return ['was closed'];
+/** What changed on a ticket, in words. */
+function changesTo(planned: Issue, now: Issue): string[] {
+  if (now.state.toUpperCase() !== 'OPEN') return ['was closed'];
   const added = (was: readonly string[], is: readonly string[]): string[] => is.filter((x) => !was.includes(x));
   const named = (labels: string[]): string => labels.map((l) => `\`${l}\``).join(', ');
   const on = added(planned.labels, now.labels);

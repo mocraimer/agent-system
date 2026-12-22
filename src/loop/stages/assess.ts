@@ -4,9 +4,8 @@ import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import { rung, stageOptions } from '../policy.js';
 import { assessPrompt } from '../prompts.js';
-import { changesTo, notRead, withdrawn } from '../still-stands.js';
-import type { Issue } from '../github.js';
-import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
+import { ticketChanged } from '../still-stands.js';
+import type { Item, PassContext, StagePlan } from '../types.js';
 
 /** A heading that declines, for a run that puts its refusal where the assessment's title goes. */
 const DECLINES = /^(no assessment|(i )?(can(no|['’])t|could(n['’]t| not)|unable|not able)|sorry|unfortunately)\b/i;
@@ -85,25 +84,13 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
       return ctx.store.createComment(tracking.number, body);
     };
 
-    /** Why nothing is posted after all: what the assessment would be about is not what was planned. */
-    const moved = async (): Promise<ActResult | undefined> => {
-      let now: Issue[];
-      try {
-        now = await ctx.store.listOpenIssues();
-      } catch (err) {
-        return notRead('the open tickets', err);
-      }
-      const changes = [tracking, ...candidates].flatMap((was) => changesTo(was, now.find((i) => i.number === was.number)).map((what) => `#${was.number} ${what}`));
-      return changes.length > 0 ? withdrawn(changes.join('; ')) : undefined;
-    };
-
     // An empty backlog is still worth saying once, and saying it needs no model.
     if (candidates.length === 0) {
       plan.items.push({
         ref,
         decision: { kind: 'dispatch', detail: 'no ticket awaits a verdict; post that without a model run' },
         act: async () => {
-          const left = await moved();
+          const left = await ticketChanged(ctx, tracking);
           if (left) return left;
           const id = await post(`No open ticket in \`${effort}\` awaits a verdict (read at ${ctx.base} ${short(ctx.baseSha)}).`);
           return { produced: true, summary: `assessment comment ${id} says the queue is clear` };
@@ -122,7 +109,9 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
         const picked = await chooseOption(ctx, request);
         if (!picked.tier) return noOption(picked);
         const tier = picked.tier;
-        const left = await moved();
+        // The assessed tickets are not read again: the loop's own shape stage has just labelled some of
+        // them, in every pass that shapes one. The fingerprint marks the comment stale, as on any change.
+        const left = await ticketChanged(ctx, tracking);
         if (left) return left;
         const dir = worktreeDir(ctx, `assess-${tracking.number}`);
         await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);

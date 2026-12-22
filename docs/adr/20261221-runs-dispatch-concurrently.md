@@ -45,7 +45,9 @@ The store configuration's `concurrent runs` row sets how many model runs one loo
   withdraw it. Once it holds its slot, and before it claims, posts or starts anything, its stage reads the
   ticket or pull request again. Any change to a ticket's state, labels, assignees or text leaves it to the next
   pass, which plans it as it then is; so does a pull request that closed, moved, became a draft, got `HUMAN` or
-  whose stop-line came down. An answer GitHub did not give is not a yes.
+  whose stop-line came down. An answer GitHub did not give is not a yes. An assessment
+  asks this of its tracking ticket alone. The shape stage labels some of the tickets it covers in the same pass,
+  so asking it of them would stop the assessment in every such pass; its fingerprint shows it stale instead.
 - **Recording waits for the last run.** Results, faults, labels, status comments and the pass's
   classification are written after every run has ended, in plan order, so they never depend on which run ended
   first. What a stage itself posts, such as a review, is posted as its run ends.
