@@ -48,8 +48,8 @@ async function save(ctx: PassContext, dir: string, ran?: RunRecord): Promise<Kep
   const said: string[] = [];
   try {
     const run = ran ?? runsOf(ctx, note.taskId).at(-1);
-    if (!run?.evidenceDir) throw new Error('its run has no evidence folder');
-    const { refs, unsure } = await ctx.repo.keepCommits(dir, note.marks, run.id);
+    const evidenceDir = run?.evidenceDir;
+    const { refs, unsure } = await ctx.repo.keepCommits(dir, note.marks, run?.id ?? note.taskId);
     commitsKept = true;
     if (refs.length > 0) {
       changed = true;
@@ -57,16 +57,18 @@ async function save(ctx: PassContext, dir: string, ran?: RunRecord): Promise<Kep
     }
     const after = await ctx.repo.snapshot(dir);
     const files = after !== note.before;
-    if (files) {
-      changed = true;
-      const file = join(run.evidenceDir, PATCH);
-      await ctx.repo.writePatch(dir, note.before, after, file);
-      ctx.log(`what the run of task ${note.taskId} changed is kept in ${file}`);
-      said.push(`What it changed is kept in the state directory as evidence/${basename(run.evidenceDir)}/${PATCH}; \`git apply\` takes it at ${head.slice(0, 8)}.`);
-    }
+    changed = files || changed ? true : unsure ? undefined : false;
     if (unsure) said.push('A stash made meanwhile may be its work too: `git stash list` in the clone shows it.');
-    changed ??= unsure ? undefined : false;
-    if (files || refs.length > 0) writeJson(join(run.evidenceDir, RECORD), { head, patch: files, refs });
+    if (changed) {
+      if (!evidenceDir) throw new Error('its run has no evidence folder');
+      if (files) {
+        const file = join(evidenceDir, PATCH);
+        await ctx.repo.writePatch(dir, note.before, after, file);
+        ctx.log(`what the run of task ${note.taskId} changed is kept in ${file}`);
+        said.push(`What it changed is kept in the state directory as evidence/${basename(evidenceDir)}/${PATCH}; \`git apply\` takes it at ${head.slice(0, 8)}.`);
+      }
+      writeJson(join(evidenceDir, RECORD), { head, patch: files, refs });
+    }
     rmSync(noteOf(dir), { force: true });
   } catch (err) {
     ctx.log(`could not save the changes in ${dir}: ${err instanceof Error ? err.message : String(err)}`);
