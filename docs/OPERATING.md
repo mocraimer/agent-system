@@ -51,7 +51,10 @@ After a dispatcher dies, a claim recorded before the dispatch boundary can be
 released without spending an attempt. Once dispatch is recorded, an unknown effect
 stays uncertain even if the worker died before returning a session id. Recovered
 never-dispatched claims remain in job history but do not block a safe redelivery.
-A reused PID or an owner on another host cannot prove death; recovery fails closed.
+A dispatcher's claim also records the kernel's boot id, so a claim from before a reboot is known to be
+dead even when another process now has its PID. A PID reused within one boot, a claim without a boot id
+(an older build's, or a host that has none) and an owner on another host cannot prove death; recovery
+fails closed.
 
 Store locks use `fs-native-extensions` 1.5.1 descriptor-owned kernel locks. Files in
 `locks/*.lock` are stable namespace files, **not stale work**: never delete, replace,

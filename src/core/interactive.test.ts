@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { saveRun } from './run.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -7,6 +8,10 @@ import { createCoordinatorCommands, type DispatchTaskInput } from '../commands.j
 import type { DispatchInput, DispatchResult, RuntimeAdapter } from '../adapters/types.js';
 import { OPERATOR, sandbox, type Sandbox } from './testkit.js';
 import { listReservations } from './admission.js';
+
+/** This machine as a run's claim names it, read here and not through the code under test. */
+const BOOT = '/proc/sys/kernel/random/boot_id';
+const HERE = { host: hostname(), ...(existsSync(BOOT) ? { boot: readFileSync(BOOT, 'utf8').trim() } : {}) };
 
 class Adapter implements RuntimeAdapter {
   readonly guardedInteractive = true;
@@ -39,6 +44,7 @@ describe('public guarded interactive submission/lookup/current authority contrac
     const running = core.interactiveSubmit(input);
     while (adapter.calls === 0) await new Promise(resolve => setImmediate(resolve));
     const duplicate = await core.interactiveSubmit(input);
+    assert.deepEqual(duplicate?.run?.dispatchOwner, { ...HERE, pid: process.pid });
     assert.equal(duplicate?.run?.status, 'running'); assert.equal(adapter.calls, 1); assert.equal(listReservations().filter(item => item.state !== 'released').length, 1);
     assert.equal(core.currentAuthoritySettings(duplicate!.run!.id, 'task-tools').allowed, true);
     release(); const settled = await running;

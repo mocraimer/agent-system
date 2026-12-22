@@ -1,11 +1,12 @@
 import { join } from 'node:path';
-import { hostname } from 'node:os';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { BuildIdentity } from './build.js';
 import type { LoopRecord } from '../eval/scorecard.js';
 import type { ActionId, AuthorityRef, PerTaskLimits, RuntimeId } from './authority.js';
 import type { OutcomeKind } from './outcome.js';
+import { thisMachine } from './proc.js';
+import type { Machine } from './proc.js';
 import { listRecords, newId, readRecord, stateRoot, writeJson } from './store.js';
 
 /**
@@ -82,8 +83,11 @@ export interface RunRecord {
   repo?: string;
   workClass?: string;
   runtimeDispatched?: boolean;
-  /** Fences recovery while a dispatcher can still publish or start this attempt. */
-  dispatchOwner?: { host: string; pid: number };
+  /**
+   * Fences recovery while a dispatcher can still publish or start this attempt. `boot` is absent on
+   * records an older build claimed and on hosts that have no boot id.
+   */
+  dispatchOwner?: Machine & { pid: number };
   /** Proven before the task prompt was sent. Absent means unknown, not false. */
   promptNotSent?: true;
   loop?: LoopRecord;
@@ -139,11 +143,14 @@ export function newRunId(): string {
 }
 
 /** A published claim cannot be reclaimed while its dispatcher may still use it. */
-export function dispatchOwnerPresent(run: RunRecord): boolean {
+export function dispatchOwnerPresent(run: RunRecord, here: Machine = thisMachine()): boolean {
   const owner = run.dispatchOwner;
   if (!owner) return false;
   // A shared store on another host cannot prove that process stopped.
-  if (owner.host !== hostname()) return true;
+  if (owner.host !== here.host) return true;
+  // No process outlives a reboot, and its number may since have gone to another. Boots are compared
+  // and never times: a clock that is wrong after a sleep would call a live dispatcher gone.
+  if (owner.boot !== undefined && here.boot !== undefined && owner.boot !== here.boot) return false;
   try { process.kill(owner.pid, 0); return true; } catch (err) {
     return (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
