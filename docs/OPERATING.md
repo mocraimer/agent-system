@@ -333,8 +333,9 @@ locally, high in the cloud. Existing explicit requests and approvals, including
 them. Loop stages use the target's policy rows instead of adapter defaults: each
 work stage lists a Claude option and a GPT option
 ([how the loop chooses](#choosing-between-a-stages-options)), and the review
-ladder's first GPT reviewer is `gpt-6.1-sol` / max, with `gpt-6-luna` / max
-further down it. Pi's unrelated `gpt-6-astra` fallback stays as it was. Keep
+ladder's first GPT reviewer is `gpt-6.1-sol`, at an effort that
+[follows the size of the pull request](#a-reviews-effort-follows-the-size-of-the-pull-request),
+with `gpt-6-luna` / max further down it. Pi's unrelated `gpt-6-astra` fallback stays as it was. Keep
 effort and allowance bounds unchanged when updating those model rows. Existing
 Pi approvals naming older models stay bound to those models; a new request
 cannot silently replace them.
@@ -1103,6 +1104,31 @@ copy.** That file's Stop-lines section states the rung ladder, the stop-line for
 each ticket type and its default, any per-effort override, the tier each stage runs
 at, the loop's limits, and the review ladder. Change the file, and the next pass
 behaves differently; there is nothing here to change with it.
+
+#### A review's effort follows the size of the pull request
+
+An optional table, `### Review effort by size`, picks the effort a review ladder model runs at:
+
+| Runtime | Model | Effort | Up to lines | Up to files | Five-hour % | Weekly % |
+|---|---|---|---|---|---|---|
+| pi-local | gpt-6.1-sol | low | 150 | 5 | 38 | 6 |
+| pi-local | gpt-6.1-sol | medium | 1000 | 20 | 47 | 8 |
+| pi-local | gpt-6.1-sol | high | any | any | 47 | 8 |
+
+The loop takes the model's first row that fits both the changed lines (added plus removed) and the
+changed files, with that row's bounds in place of the ladder's. List a model's rows from the smallest
+size to the largest. A model needs a review ladder row before it can have rows here.
+
+- **What counts.** The whole pull request against the base branch, also on a re-review. A moved file
+  counts only its edits, and a binary file counts as a file with no lines.
+- **What does not.** Paths matching the `review size leaves out` row of the Loop limits table: git glob
+  patterns separated by commas, such as `**/package-lock.json, **/evidence/**`. The reviewer still
+  sees those files.
+- **When the ladder's own row stands.** When the size cannot be read, when no row takes the size, and
+  for a model with no rows here. The pass log says why the size could not be read.
+
+The pass log names the size next to each review it plans, and the review comment names the effort
+that ran. Change the numbers after reading what the first runs used.
 
 The file also carries two sections the loop reads for its own identity and for
 post-deploy verification:

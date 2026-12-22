@@ -26,7 +26,7 @@ import type { LoopCommands, RetainedReview, ReviewedState } from './types.js';
  * the file.
  */
 export function fixtureStoreConfig(overrides: {
-  defaultRung?: number; typeRows?: string[]; effortRows?: string[]; stageRows?: string[]; limitRows?: string[];
+  defaultRung?: number; typeRows?: string[]; effortRows?: string[]; stageRows?: string[]; limitRows?: string[]; effortBandRows?: string[];
   protocolRows?: string[]; releaseCheckRows?: string[];
 } = {}): string {
   return [
@@ -92,6 +92,14 @@ export function fixtureStoreConfig(overrides: {
     '| claude | 3 | claude-local | model-same | high | 1 | 1 |',
     '| pi | 1 | claude-local | model-same | high | 1 | 1 |',
     '',
+    ...(overrides.effortBandRows ? [
+      '### Review effort by size',
+      '',
+      '| Runtime | Model | Effort | Up to lines | Up to files | Five-hour % | Weekly % |',
+      '|---|---|---|---|---|---|---|',
+      ...overrides.effortBandRows,
+      '',
+    ] : []),
     '## The coordinator\'s protocol',
     '',
     '### Coordinator protocol',
@@ -148,6 +156,13 @@ export class FakeRepo implements Repo {
   }
   revParse(ref: string, dir?: string): Promise<string> { return Promise.resolve(this.heads[dir ? `${dir}:${ref}` : ref] ?? SHA(ref)); }
   log(): Promise<Array<{ sha: string; message: string }>> { return Promise.resolve([]); }
+  /** What `changeSize` answers; without one it fails, as an unreadable diff does. */
+  size?: { lines: number; files: number };
+  sized: Array<{ base: string; head: string; leaveOut: readonly string[] }> = [];
+  changeSize(base: string, head: string, leaveOut: readonly string[]): Promise<{ lines: number; files: number }> {
+    this.sized.push({ base, head, leaveOut });
+    return this.size ? Promise.resolve(this.size) : Promise.reject(new Error('fatal: bad revision'));
+  }
   addWorktree(dir: string): Promise<void> { this.worktrees.add(dir); this.added.push(dir); return Promise.resolve(); }
   removeWorktree(dir: string): Promise<void> { this.worktrees.delete(dir); return Promise.resolve(); }
 }

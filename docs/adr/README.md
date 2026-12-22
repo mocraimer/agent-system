@@ -21,3 +21,4 @@
 | 2026-12-21 | [The shape stage reviews its proposal and labels the ticket itself, where the store opts in](20261221-the-loop-shapes-and-grants-tickets-itself.md) | Accepted | Ticket loop |
 | 2026-12-21 | [A stopped Pi run whose prompt was never acknowledged ends final, on the same stop proof as a completed run](20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md) | Accepted | Run evidence |
 | 2026-12-22 | [A grant covers only the ticket text the person read](20261222-a-grant-covers-the-text-the-person-read.md) | Accepted | Ticket loop |
+| 2026-12-22 | [A review's effort follows the size of the pull request](20261222-review-effort-follows-size.md) | Accepted | Ticket loop |
