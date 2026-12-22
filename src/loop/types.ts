@@ -63,6 +63,13 @@ export interface Fault {
   detail: string;
   /** The evidence a person needs to check it. */
   evidence: string;
+  /** For a runtime fault, the readiness question the runtime failed: a later pass asks the same one. */
+  probe?: RuntimeProbe;
+}
+
+export interface RuntimeProbe {
+  runtime: RuntimeId;
+  entry: 'skill' | 'review-pr' | 'prompt';
 }
 
 export interface ActResult extends HeldBy {
@@ -185,6 +192,10 @@ export interface PassContext {
   comments(number: number): Promise<Comment[]>;
   commits(number: number): Promise<PullCommit[]>;
   issue(number: number): Promise<Issue | undefined>;
+  /** Whether a runtime can start for this kind of entry. */
+  readiness(runtime: RuntimeId, entry: RuntimeProbe['entry']): Promise<Outcome | undefined>;
+  /** Every readiness answer this pass has had, in the order it came; no outcome means ready. */
+  readinessAnswers: ReadonlyArray<RuntimeProbe & { outcome: Outcome | undefined }>;
   /** Drop what is cached about an item after the pass wrote to it. */
   forget(number: number): void;
   log(line: string): void;

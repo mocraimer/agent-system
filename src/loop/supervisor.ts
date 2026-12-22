@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { Store } from './github.js';
-import type { Fault, HeldBy, Item, PassStage, StageName, StagePlan } from './types.js';
+import type { Fault, HeldBy, Item, PassStage, RuntimeProbe, StageName, StagePlan } from './types.js';
 
 export type Classification = 'idle-empty' | 'waiting' | 'blocked' | 'progress' | 'stalled' | 'breach';
 
@@ -57,6 +57,8 @@ export interface FaultRecord {
   count: number;
   /** Consecutive complete passes where this fault was not seen. Cleared when the fault reappears. */
   consecutiveAbsent?: number;
+  /** For a runtime fault, what to ask the runtime before its absence counts. */
+  probe?: RuntimeProbe;
 }
 
 /** What the loop remembers between passes, kept in its state directory. */
@@ -199,6 +201,7 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
     '```',
     '',
     'The loop updates this issue while the fault recurs and opens no second one for it. It closes this issue automatically after 2 consecutive complete passes in which the fault is absent.',
+    ...(fault.probe ? ['Each pass starts the runtime once to ask, whether or not it has work for it, and counts the fault absent only when the runtime answers or the store configuration no longer names it.'] : []),
   ].join('\n');
 }
 
@@ -209,9 +212,12 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
  * When `isCompletePass` is true (neither dry-run nor stage-restricted), faults absent
  * from this pass have their `consecutiveAbsent` count incremented. After 2 consecutive
  * complete passes without the fault, the loop closes its issue with one closing comment.
+ * A runtime fault is absent only in a pass that `repaired` says showed it gone: one with
+ * no reason to start the runtime says nothing about it.
  */
 export async function reportFaults(
   store: Store, state: LoopState, faults: Fault[], passId: string, now: string, labels: string[], isCompletePass = false,
+  repaired: (probe: RuntimeProbe) => boolean = () => true,
 ): Promise<string[]> {
   const log: string[] = [];
   const seen = new Set<string>();
@@ -223,14 +229,14 @@ export async function reportFaults(
     if (known) {
       const issue = await store.issue(known.issue);
       if (issue && issue.state.toUpperCase() === 'OPEN' && parseFaultMarker(issue.body) === fingerprint) {
-        const next: FaultRecord = { ...known, lastSeen: now, count: known.count + 1, consecutiveAbsent: 0 };
+        const next: FaultRecord = { ...known, lastSeen: now, count: known.count + 1, consecutiveAbsent: 0, ...(fault.probe ? { probe: fault.probe } : {}) };
         await store.updateIssueBody(known.issue, faultBody(fault, fingerprint, next, passId));
         state.faults[fingerprint] = next;
         log.push(`fault: updated #${known.issue} (${faultTitle(fault)}), seen ${next.count} time(s)`);
         continue;
       }
     }
-    const record: FaultRecord = { fingerprint, issue: 0, title: faultTitle(fault), firstSeen: now, lastSeen: now, count: 1, consecutiveAbsent: 0 };
+    const record: FaultRecord = { fingerprint, issue: 0, title: faultTitle(fault), firstSeen: now, lastSeen: now, count: 1, consecutiveAbsent: 0, ...(fault.probe ? { probe: fault.probe } : {}) };
     const issueNum = await store.createIssue({ title: faultTitle(fault), body: faultBody(fault, fingerprint, record, passId), labels });
     record.issue = issueNum;
     state.faults[fingerprint] = record;
@@ -241,6 +247,7 @@ export async function reportFaults(
   if (isCompletePass) {
     for (const [fingerprint, record] of Object.entries(state.faults)) {
       if (seen.has(fingerprint)) continue; // fault was present this pass; already handled above
+      if (record.probe && !repaired(record.probe)) continue;
       const absent = (record.consecutiveAbsent ?? 0) + 1;
       if (absent >= 2) {
         const issue = await store.issue(record.issue);

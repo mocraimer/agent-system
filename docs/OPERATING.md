@@ -1368,6 +1368,11 @@ otherwise waits with the runtime's own reason. The issue names the runtime, its 
 and what to do next, and items waiting on it do not also count as a stall of their
 stage. Repair the runtime and the next pass uses it, with no command from you.
 
+While that issue is open, every real pass asks the runtime once whether it starts, even
+with nothing to run on it. For Pi that is one start with no prompt: a few seconds and no
+model usage. The fault counts as gone only in a pass where the runtime answered, or once
+the store configuration no longer names it.
+
 The loop closes a fault issue, with a comment naming when it was last seen, after 2 consecutive complete passes (not a dry run, not stage-restricted) without the fault. If the fault comes back after its issue closed, by the loop or by you, the loop opens a new one.
 
 ### The trust report, and raising a rung

@@ -647,7 +647,7 @@ describe('the fix stage', () => {
       repo: d.repo, store, commands: d.commands, issues: store.issues, merged: [],
       pulls: [{ ...store.pulls[0]! }], triggerSource: `agentsys-loop:${store.repo}`, stateDir: join(box.root, 'loop'),
       comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
-      forget: () => {}, log: () => {},
+      forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
     };
     const plan = await planFix(ctx);
     assert.equal(plan.items[0]!.decision.kind, 'dispatch', 'the digest matches when planned');

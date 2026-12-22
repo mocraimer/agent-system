@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { PiAdapter } from '../adapters/pi.js';
-import { coordinatorCommands, runPass } from './pass.js';
+import { runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import { FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, SHA, fixtureRules } from './testkit.js';
 import { writeFloor } from '../core/floor.js';
@@ -46,13 +46,11 @@ function brokenPi(root: string, staysUp: boolean) {
   };
 }
 
-/** The loop's own per-pass readiness, asking the Pi stub; every other path is scripted. */
+/** Readiness asks the Pi stub; every other path is scripted. */
 class PiReadiness extends FakeCommands {
-  pass = coordinatorCommands();
   constructor(private readonly pi: PiAdapter) { super(); }
-  newPass(): void { this.pass = coordinatorCommands(() => this.pi); }
   override readiness(runtime: string, entry?: 'skill' | 'review-pr' | 'prompt') {
-    return runtime === 'pi-local' ? this.pass.readiness('pi-local', entry) : super.readiness(runtime);
+    return runtime === 'pi-local' ? this.pi.checkReadiness(entry) : super.readiness(runtime);
   }
 }
 
@@ -69,8 +67,8 @@ function setup(claudeCanReview: boolean, staysUp = false) {
   const commands = new PiReadiness(pi.adapter);
   if (!claudeCanReview) commands.deniedRuntimes.add('claude-local');
   const d: PassDeps = { store, commands, repo: new FakeRepo(), rules: fixtureRules() };
-  const pass = () => { commands.newPass(); return runPass(d, { dryRun: false }); };
-  return { store, commands, pi, pass };
+  const pass = () => runPass(d, { dryRun: false });
+  return { store, commands, pi, pass, repo: d.repo as FakeRepo };
 }
 
 /** The loop's own fallback review of PR #20 at its head, by the author's model family. */
@@ -144,5 +142,46 @@ describe('a runtime that cannot start (ticket #11)', () => {
     assert.equal(store.issues.find((x) => x.number === opened!.target)?.state.toUpperCase(), 'OPEN', 'one clean pass is not yet two');
     await pass();
     assert.equal(store.issues.find((x) => x.number === opened!.target)?.state.toUpperCase(), 'CLOSED');
+  });
+
+  it('is asked once in a pass with nothing to dispatch, so its issue stays open while it is broken and closes once it starts', async () => {
+    const { store, pi, pass } = setup(false);
+    await pass();
+    const issue = store.issues.find((x) => x.number === faultIssues(store)[0]!.target)!;
+    store.pulls = [];
+    for (let i = 2; i <= 4; i++) {
+      await pass();
+      assert.equal(pi.starts(), i, 'one start for this pass');
+    }
+    assert.equal(issue.state, 'OPEN');
+    assert.equal(store.writes.filter((w) => w.kind === 'update-issue' && w.target === issue.number).length, 3);
+    pi.repair();
+    await pass();
+    assert.equal(issue.state, 'OPEN');
+    await pass();
+    assert.equal(issue.state, 'CLOSED');
+    await pass();
+    assert.equal(pi.starts(), 6, 'and it is not asked again once the fault is closed');
+  });
+
+  it('is not cleared by a pass that could not read its policy', async () => {
+    const { store, repo, pass } = setup(false);
+    await pass();
+    const issue = store.issues.find((x) => x.number === faultIssues(store)[0]!.target)!;
+    repo.storeConfig = 'unreadable';
+    for (let i = 0; i < 3; i++) await pass();
+    assert.equal(issue.state, 'OPEN');
+  });
+
+  it('closes its issue under the usual rule once the store configuration no longer names the runtime', async () => {
+    const { store, pi, repo, pass } = setup(false);
+    await pass();
+    const issue = store.issues.find((x) => x.number === faultIssues(store)[0]!.target)!;
+    repo.storeConfig = repo.storeConfig.split('\n').filter((l) => !l.includes('| pi-local |')).join('\n')
+      .replace('| claude | 3 | claude-local |', '| claude | 1 | claude-local |');
+    await pass();
+    await pass();
+    assert.equal(issue.state, 'CLOSED');
+    assert.equal(pi.starts(), 1, 'a runtime out of the configuration is not started');
   });
 });

@@ -238,7 +238,7 @@ export async function tierAvailability(
     });
     if (!after.allowed) return { ok: false, kind: after.outcome.kind, reason: `no authority for ${alsoAuthorized.join(', ')} on ${tier.runtime}: ${after.outcome.summary}` };
   }
-  const notReady = await ctx.commands.readiness(tier.runtime, entry);
+  const notReady = await ctx.readiness(tier.runtime, entry);
   if (notReady) return { ok: false, kind: notReady.kind, reason: `${tier.runtime} not ready: ${notReady.summary}`, unready: tier.runtime };
   const admission = await ctx.commands.admissionPreview(tier.runtime, taskId, {
     fiveHourPercent: tier.fiveHourPercent, weeklyPercent: tier.weeklyPercent, basis: 'operator-bound',
