@@ -49,7 +49,16 @@ export function patch(parent, ...next) {
     const target = key ? keyed.get(key) : cursor && !keyOf(cursor) ? cursor : null;
     if (target && sameKind(target, node)) {
       if (target === cursor) cursor = cursor.nextSibling;
-      else parent.insertBefore(target, cursor);
+      // Moving a node drops its focus, so the one that holds it stays and what stands before it goes behind.
+      else if (target.contains(document.activeElement)) {
+        const behind = target.nextSibling;
+        while (cursor && cursor !== target) {
+          const passed = cursor;
+          cursor = cursor.nextSibling;
+          parent.insertBefore(passed, behind);
+        }
+        cursor = target.nextSibling;
+      } else parent.insertBefore(target, cursor);
       sync(target, node);
     } else parent.insertBefore(node, cursor);
   }

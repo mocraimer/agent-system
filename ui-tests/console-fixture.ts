@@ -323,3 +323,14 @@ export function passesWithAGap(f: ConsoleFixture): void {
   ]);
   writeFileSync(join(dir, 'passes.log'), `${lines.join('\n')}\n`);
 }
+
+/** Passes with a gap, a finished sweep, and runs going on at shape and at sweep. */
+export function gapAndRuns(f: ConsoleFixture): void {
+  passesWithAGap(f);
+  const at = Date.now() - 300_000;
+  const ended = new Date(at + 120_000).toISOString();
+  runRecord(f, 'run_done', { stage: 'sweep', item: '#636' }, at, 'model-sweep', { status: 'completed', endedAt: ended, timing: { dispatchStartedAt: new Date(at).toISOString(), providerEndedAt: ended } });
+  for (const [id, stage] of [['run_early', 'shape'], ['run_going', 'sweep']] as const) {
+    runRecord(f, id, { stage, item: '#636' }, at, 'model-sweep', { status: 'running', dispatchOwner: { host: hostname(), pid: process.pid } });
+  }
+}

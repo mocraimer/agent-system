@@ -1,5 +1,5 @@
 /** The project, time, improve and More views and an item's record, against the real server over an invented store. */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,8 @@ import { createGrant } from '../dist/core/authority.js';
 import { listRuns } from '../dist/core/run.js';
 import { card, FIXTURE_SLUG } from '../dist/console/testkit.js';
 import type { StoreFile } from '../src/console/file-store.js';
-import { consoleFixture, crowdedRuns, fixtureCards, JourneyAdapter, lastPass, OPERATOR, passesWithAGap, quickRuns, populatedStore, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
+import type { HistoryPicture, LivePicture } from '../src/console/live.js';
+import { consoleFixture, crowdedRuns, fixtureCards, gapAndRuns, JourneyAdapter, lastPass, OPERATOR, passesWithAGap, quickRuns, populatedStore, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
 
 /** `agentsys ui` over the populated store, after `seed` has put what it needs into the coordinator's state. */
 async function consoleOn(page: Page, run: (f: ConsoleFixture) => Promise<void>, seed?: (f: ConsoleFixture) => void | Promise<void>): Promise<void> {
@@ -90,6 +91,7 @@ test('time and improve draw a recorded run, and a mark opens it', async ({ page 
     await expect(bar).toBeVisible({ timeout: 20_000 });
     for (const range of ['3 h', '3 days', '2 weeks', '12 h']) {
       await page.getByRole('button', { name: range, exact: true }).click();
+      await expect(page.locator('#time-view .t-ranges .spinner')).toHaveCount(0);
       await expect(page.locator('.t-run, .t-column').first()).toBeVisible();
     }
     await noSideways(page);
@@ -107,6 +109,58 @@ test('time and improve draw a recorded run, and a mark opens it', async ({ page 
     await dot.click();
     await expect(page.locator('#panel')).toContainText('model-sweep');
   }, oneRun);
+});
+
+test('a redraw keeps the focus on what is still there when something before it goes away', async ({ page }) => {
+  test.setTimeout(120_000);
+  let gone = false;
+  await consoleOn(page, async () => {
+    await page.route('**/api/live*', async (route) => {
+      const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
+      const shape = picture.projects[0]!.stations.find((st) => st.stage === 'shape')!;
+      if (gone) Object.assign(shape, { pile: undefined, runs: [] });
+      await route.fulfill({ json: { ...picture, revision: String(Math.random()) } });
+    });
+    await page.route('**/api/history*', async (route) => {
+      const history = await (await route.fetch()).json() as HistoryPicture;
+      if (gone) for (const project of history.projects) project.passes = [];
+      await route.fulfill({ json: history });
+    });
+    const keeps = async (target: Locator, sibling: Locator, opens: string): Promise<void> => {
+      gone = false;
+      await expect(sibling).toHaveCount(1, { timeout: 20_000 });
+      await target.focus();
+      gone = true;
+      await expect(sibling).toHaveCount(0, { timeout: 20_000 });
+      await expect(target).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#panel')).toContainText(opens);
+      await page.keyboard.press('Escape');
+    };
+    const flag = (stage: string): Locator => page.locator(`#map [data-act="pile"][data-stage="${stage}"]`);
+    await keeps(page.locator('#map .cap[data-run="run_going"]'), page.locator('#map .cap[data-run="run_early"]'), 'model-sweep');
+    await keeps(flag('assess'), flag('shape'), '#623');
+    await go(page, 'time');
+    await keeps(page.locator('#time-view .t-run[data-run="run_done"]'), page.locator('#time-view .t-gap'), 'model-sweep');
+
+    // The same of any redraw: an element that changes places, and a text field with its selection.
+    const kept = await page.evaluate(async () => {
+      const { patch, h } = await import(new URL('/draw.js', location.href).href) as { patch: (parent: Element, ...next: unknown[]) => void; h: (tag: string, attrs?: object) => HTMLElement };
+      const box = document.body.appendChild(h('div'));
+      const field = (): HTMLElement => h('input', { 'data-key': 'field' });
+      const other = (): HTMLElement => h('button', { 'data-key': 'other' });
+      patch(box, h('i'), h('i'), other(), field());
+      const input = box.querySelector('input')!;
+      input.value = 'larkspur';
+      input.focus();
+      input.setSelectionRange(2, 5);
+      patch(box, h('i'), field(), other());
+      const result = { focused: document.activeElement === input, selected: [input.selectionStart, input.selectionEnd], order: [...box.children].map((c) => c.tagName) };
+      box.remove();
+      return result;
+    });
+    expect(kept).toEqual({ focused: true, selected: [2, 5], order: ['I', 'INPUT', 'BUTTON'] });
+  }, gapAndRuns);
 });
 
 test('time hatches a gap between recorded passes only, and says why a project has none', async ({ page }) => {
