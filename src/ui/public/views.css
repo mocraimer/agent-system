@@ -149,12 +149,18 @@
 .bar-icon { overflow: visible; }
 /* A piece of a bar says the verdict in its colour; a derived one is the lighter, outlined form. */
 .seg { --tone: var(--edge); fill: var(--tone); stroke: var(--tone); stroke-width: 1; }
-.seg.accepted { --tone: var(--ok); }
+.seg.accepted, .seg-cut.accepted { --tone: var(--ok); }
 .seg.rework-needed { --tone: var(--you); stroke: var(--you-text); }
-.seg.rejected { --tone: var(--bad); }
-.seg.derived { fill: color-mix(in srgb, var(--tone) 28%, var(--raise)); }
-.seg.derived.thin { stroke: none; }
+.seg.rejected, .seg-cut.rejected { --tone: var(--bad); }
+.seg.derived { fill: var(--ground); stroke-width: 1.5; }
+.seg.derived.thin { fill: var(--tone); stroke: none; }
+.seg.derived.thin.rework-needed { fill: var(--you-text); }
+.seg.derived.none { fill: color-mix(in srgb, var(--tone) 28%, var(--raise)); stroke-width: 1; }
+.seg.derived.none.thin { stroke: none; }
 .seg-cut { stroke: var(--ground); stroke-width: 1; }
+.seg-cut.derived { stroke: var(--tone); }
+.seg-cut.rework-needed.derived { stroke: var(--you-text); }
+.seg-cut.none { stroke: var(--ground); }
 .plot-axis { display: block; overflow: visible; }
 .plot-axis text { font: 500 12px var(--cond); fill: var(--mute); text-anchor: middle; }
 .dot-hit { cursor: pointer; outline: none; }

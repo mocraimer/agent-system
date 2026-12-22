@@ -213,13 +213,13 @@ or only trouble. A hatched stretch has no record, which is not the same as idle.
 ![Improve: run times per setting, coloured by verdict](console-screens/improve.png)
 
 Per project and stage, one row per setting (model, effort, prompt), its latest
-sixty runs placed by duration on a log scale. A run is a mark; where the marks would not
-fit, the column is a bar with one slice per run. Colour and shape say the
-verdict: filled is one you gave, hollow or lighter is derived from GitHub, a
-dashed outline is a run whose end is not confirmed. The counts are never added
-together and there are no rates. Settings with fewer than five runs are too few
-to compare and share a short list. A proposed change opens its decision. Below,
-how far each type of work may go and the counts behind it.
+sixty runs placed by duration on a log scale. A run is a mark; where the marks
+would not fit, the column is a bar with one slice per run. Colour and shape say
+the verdict: filled is one you gave, hollow is derived from GitHub (narrower
+where a slice is too low to be hollow), a dashed outline is a run whose end is
+not confirmed. The counts are never added together and there are no rates.
+Settings with fewer than five runs are too few to compare and share a short list.
+A proposed change opens its decision. Below, how far each type of work may go and the counts behind it.
 
 ### Item record
 

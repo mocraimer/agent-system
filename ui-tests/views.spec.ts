@@ -190,10 +190,17 @@ test('time draws more runs at once than its rows hold as columns, not as bars ov
 
 test('improve draws a column too tall for marks as a bar of one slice per run, and lists the settings run too few times', async ({ page }) => {
   await consoleOn(page, async () => {
+    // A setting with more runs than are sent says how many of how many.
+    await page.route('**/api/improve', async (route) => {
+      const picture = await (await route.fetch()).json() as { projects: Array<{ stages: Array<{ variants: Array<{ model: string; total?: number }> }> }> };
+      for (const variant of picture.projects.flatMap((p) => p.stages.flatMap((st) => st.variants))) if (variant.model === 'model-quick') variant.total = 214;
+      await route.fulfill({ json: picture });
+    });
     await go(page, 'improve');
     const stage = page.locator('#improve-view .imp-stage').first();
     const bars = stage.locator('.variant:not(.few)');
     await expect(bars.locator('[data-dot]')).toHaveCount(12, { timeout: 20_000 });
+    await expect(bars.locator('.variant-runs')).toHaveText('12 of 214 runs');
     // All twelve are there, equally high, and together as high as the plot: nothing is left out or counted aside.
     const slices = await bars.locator('[data-dot] .halo').evaluateAll((rects) => rects.map((r) => Number(r.getAttribute('height'))));
     expect(new Set(slices).size).toBe(1);

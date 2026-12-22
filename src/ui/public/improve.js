@@ -138,20 +138,23 @@ function stack(marks, cx, base, slice) {
     const [verdict, source, end] = kind.split(' ');
     const y = base - (from + n) * slice;
     const height = n * slice;
+    // A derived verdict is an outline; where that would leave no hollow, a narrower bar.
+    const thin = height < 6;
+    const half = thin && source === 'derived' && verdict !== 'none' ? 3 : 6;
     return s('g', { 'data-key': `piece-${cx}-${kind}` },
-      s('rect', { class: `seg ${verdict} ${source}${height < 4 ? ' thin' : ''}`, x: cx - 6, y, width: 12, height }),
+      s('rect', { class: `seg ${verdict} ${source}${thin ? ' thin' : ''}`, x: cx - half, y, width: half * 2, height }),
       // Where a slice is tall enough to see, the runs can be counted.
-      slice < 4 ? null : Array.from({ length: n - 1 }, (_, i) => s('line', { class: 'seg-cut', x1: cx - 6, x2: cx + 6, y1: y + (i + 1) * slice, y2: y + (i + 1) * slice })),
+      slice < 4 ? null : Array.from({ length: n - 1 }, (_, i) => s('line', { class: `seg-cut ${verdict} ${source}`, x1: cx - half, x2: cx + half, y1: y + (i + 1) * slice, y2: y + (i + 1) * slice })),
       end === 'unconfirmed' ? s('rect', { class: 'unconfirmed-ring', x: cx - 8.5, y, width: 17, height }) : null);
   });
 }
 
 /** A bar of three pieces, for the key. */
 const barIcon = () => s('svg', { class: 'bar-icon', width: 18, height: 16, viewBox: '0 0 18 16', 'aria-hidden': 'true' },
-  s('rect', { class: 'seg accepted explicit', x: 3, y: 9, width: 12, height: 6.5 }),
-  s('rect', { class: 'seg accepted derived', x: 3, y: 5, width: 12, height: 4 }),
-  s('rect', { class: 'seg none derived', x: 3, y: 1, width: 12, height: 4 }),
-  s('rect', { class: 'unconfirmed-ring', x: 0.7, y: 1, width: 16.6, height: 4 }));
+  s('rect', { class: 'seg accepted explicit', x: 3, y: 10, width: 12, height: 5.5 }),
+  s('rect', { class: 'seg accepted derived', x: 3, y: 4.5, width: 12, height: 5.5 }),
+  s('rect', { class: 'seg none derived', x: 3, y: 1, width: 12, height: 3.5 }),
+  s('rect', { class: 'unconfirmed-ring', x: 0.7, y: 1, width: 16.6, height: 3.5 }));
 
 const currentOf = (marks, id) => (marks.some((m) => m.run === open.focus.get(id)) ? open.focus.get(id) : marks.at(-1)?.run);
 
@@ -198,8 +201,9 @@ const promptWords = (v) => (v.prompt ? `prompt ${v.prompt}` : 'prompt not record
 
 function variantName(variant) {
   const n = variant.marks.length;
-  // The server sends the latest sixty of a setting, so sixty is not a total.
-  const runs = n >= 60 ? `latest ${n} runs` : `${n} run${n === 1 ? '' : 's'}`;
+  // The server sends the latest sixty of a setting, with `total` when it has more; without it, sixty is not a total.
+  const runs = variant.total > n ? `${n} of ${variant.total} runs`
+    : variant.total === undefined && n >= 60 ? `latest ${n} runs` : `${n} run${n === 1 ? '' : 's'}`;
   return h('p', { class: 'variant-name', 'data-key': 'name' },
     h('b', { 'data-tip': `${PROVIDERS[variant.provider]} ${variant.model}, ${promptWords(variant)}` }, nameOf(variant)),
     variant.inUse ? h('span', { class: 'in-use-tag' }, 'in use') : null,
