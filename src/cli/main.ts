@@ -1006,7 +1006,7 @@ async function consoleFor(repoPath: string, storeFile: string | undefined): Prom
   // The console's own reads are time-limited: one that hung would hold every later read behind it.
   // The merge stage and a policy proposal run as the loop's do.
   const target = await consoleTarget(new GitRepo(repo.path, GIT_READ_LIMIT_MS), fileStore);
-  const store = fileStore ?? new GhStore(target.slug, GH_READ_LIMIT_MS);
+  const store = fileStore ?? new GhStore(target.slug, undefined, GH_READ_LIMIT_MS);
   const loopStore = fileStore ?? new GhStore(target.slug);
   return createConsoleCommands({
     target, store, git: repo, coordinator: commands,

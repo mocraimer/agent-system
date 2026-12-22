@@ -73,7 +73,7 @@ describe('the console’s reads are time-limited', () => {
   });
 
   it('limits every store read the console makes when the store is given a limit', async () => {
-    const store = new GhStore('o/r', LIMIT);
+    const store = new GhStore('o/r', undefined, LIMIT);
     hang('gh');
     const stopped = /did not answer in 3 s and was stopped/;
     await Promise.all([
