@@ -154,6 +154,11 @@ export function dispatchOwnerPresent(run: RunRecord, here: Machine = thisMachine
   }
 }
 
+/** Whether this machine can see the run's dispatcher alive. One on another host may be gone for good, as after a rename. */
+export function dispatchOwnerSeen(run: RunRecord, here: Machine = thisMachine()): boolean {
+  return run.dispatchOwner?.host === here.host && dispatchOwnerPresent(run, here);
+}
+
 /**
  * Whether a run is recorded as running with nobody left to end it. Its time limit was the dispatcher's
  * own timer, so it went with the dispatcher. Once recovery has left it so, only a person settles it.

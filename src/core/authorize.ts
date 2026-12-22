@@ -3,8 +3,9 @@ import type {
 } from './authority.js';
 import { getApproval, listGrants } from './authority.js';
 import type { Outcome } from './outcome.js';
-import { activeRuns, dispatchesUnderAuthority, dispatchOwnerPresent, getRun, holdsRunCapacity, spentAttempts } from './run.js';
+import { activeRuns, dispatchesUnderAuthority, dispatchOwnerSeen, getRun, holdsRunCapacity, spentAttempts } from './run.js';
 import type { RunRecord } from './run.js';
+import { thisMachine } from './proc.js';
 import { archivedTarget } from './interactive-archive.js';
 import { readFloor } from './floor.js';
 
@@ -318,6 +319,14 @@ const HOW_TO_SETTLE: Record<RuntimeId, string> = {
   'codex-cloud': 'On codex-cloud, no command settles a task; open it in the Codex web UI.',
 };
 
+/** What settles this one. `recover` leaves a run to the machine that started it, which it knows by its host name. */
+const howToSettle = (run: RunRecord): string => {
+  const host = run.status === 'running' ? run.dispatchOwner?.host : undefined;
+  if (host === undefined || host === thisMachine().host) return HOW_TO_SETTLE[run.runtime];
+  return `${run.id} was started on the host ${host}, and this one cannot see whether it still runs: `
+    + `run \`agentsys recover\` there or, if this machine was renamed, here under that name.${run.runtime === 'pi-local' ? ` ${HOW_TO_SETTLE['pi-local']}` : ''}`;
+};
+
 /** Refuse when a grant has spent its aggregate budget. */
 function aggregateCheck(grant: Grant, req: DispatchRequest, runs?: readonly RunRecord[], starting = 0): AuthorityDecision | undefined {
   const spent = dispatchesUnderAuthority(grant.id, grant.aggregate.windowHours, runs);
@@ -336,7 +345,7 @@ function aggregateCheck(grant: Grant, req: DispatchRequest, runs?: readonly RunR
   if (counted.length + starting < limit) return undefined;
   // `runs` was read earlier than now. A run whose dispatcher is gone may have ended in between, and would
   // read as one that never settles, so its record is read again after its dispatcher was seen gone.
-  const live = counted.filter((r) => r.status === 'running' && dispatchOwnerPresent(r));
+  const live = counted.filter((r) => r.status === 'running' && dispatchOwnerSeen(r));
   const unsettled = counted.filter((r) => !live.includes(r)).map((r) => getRun(r.id) ?? r).filter(holdsRunCapacity);
   const inFlight = live.length + unsettled.length + starting;
   if (inFlight >= limit) {
@@ -348,7 +357,7 @@ function aggregateCheck(grant: Grant, req: DispatchRequest, runs?: readonly RunR
       taskId: req.taskId,
       summary: `Grant ${grant.id} already has ${inFlight} concurrent run(s); its limit is ${limit}.`
         + (stuck ? ` ${unsettled.length} of them never settled and will not free it: ${unsettled.map((r) => `${r.id} (${r.runtime}, ${r.status})`).join(', ')}. `
-          + [...new Set(unsettled.map((r) => HOW_TO_SETTLE[r.runtime]))].join(' ') : ''),
+          + [...new Set(unsettled.map(howToSettle))].join(' ') : ''),
       nextAction: stuck ? 'Settle those runs, or approve this task individually.' : 'Wait for a run to finish, or approve this task individually.',
       ...(stuck ? {} : { details: { [GRANT_AT_CAPACITY]: grant.id } }),
     };
