@@ -879,7 +879,9 @@ async function performAction(item, action, extra, row) {
   }
 }
 
-function inboxRow(item, stale = false, missingAssessment = false) {
+/** `assessment` is what is known of the evidence an `apply-auto` grant needs: unknown until it has been read. */
+function inboxRow(item, stale = false, assessment = undefined) {
+  const missingAssessment = item.action === 'apply-auto' && assessment !== true;
   const row = el('li', { class: `inbox-row${item.column === 'Ready to merge' ? ' ready' : ''}`, 'data-ref': item.ref });
   const verdict = verdictFields(item);
   const answer = item.action === 'answer-escalation' ? el('textarea', { name: 'answer', placeholder: 'Your answer, posted on the ticket', rows: '3' }) : null;
@@ -904,7 +906,7 @@ function inboxRow(item, stale = false, missingAssessment = false) {
       el('div', { class: 'inbox-title' }, [el('button', { class: 'link item-ref', type: 'button', text: item.ref, onclick: () => openInspect(item.ref) }), kindBadge(item), el('span', { text: ` ${item.title}` })]),
       el('p', { class: 'inbox-waits', text: `Waits for ${item.waitsFor}` }),
       el('p', { class: 'muted small', text: item.because }),
-      missingAssessment ? el('p', { class: 'refusal', text: 'Assessment evidence unavailable. Refresh or inspect the assessment before granting auto; closing as not planned remains available.' }) : null,
+      missingAssessment ? el('p', { class: 'refusal', text: assessment === undefined ? 'Reading the assessment…' : 'Assessment evidence unavailable. Refresh or inspect the assessment before granting auto; closing as not planned remains available.' }) : null,
       answer,
       verdict.node,
       el('p', { class: 'refusal', role: 'alert', text: state.refusals[item.ref] || '', ...(state.refusals[item.ref] ? {} : { hidden: '' }) }),
@@ -921,24 +923,29 @@ async function renderInbox(current, mode) {
   const ready = view.board.items.filter((i) => i.column === 'Ready to merge');
   const unknown = Boolean(view.board.stale) && !view.board.snapshotAt;
   const assessmentAvailable = new Map();
-  await Promise.all([...items, ...ready].filter((item) => item.action === 'apply-auto').map(async (item) => {
-    try {
-      const inspection = await api(`/api/console/inspect?ref=${encodeURIComponent(item.ref)}&refresh=none`);
-      assessmentAvailable.set(item.ref, inspection.evidence?.some((entry) => entry.kind === 'assessment' && entry.text && entry.current === true));
-    } catch { assessmentAvailable.set(item.ref, false); }
-  }));
-  if (!current()) return;
   if (!mode.quiet) state.refusals = {};
   // Without the records a ticket with a run in flight still looks like it waits on you.
   const held = Boolean(view.board.stale) || Boolean(view.board.freshness?.readingRecords);
-  paint(current, mode, () => [
+  const rows = (list) => list.map((item) => inboxRow(item, held, assessmentAvailable.get(item.ref)));
+  const screen = () => [
     staleBanner(view.board),
     el('div', { class: 'section-head' }, [el('h2', { text: unknown ? 'Needs you (unknown)' : `Needs you (${items.length})` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: () => renderView({ fresh: true }) })]),
-    items.length ? el('ol', { class: 'inbox' }, items.map((item) => inboxRow(item, held, item.action === 'apply-auto' && !assessmentAvailable.get(item.ref))))
+    items.length ? el('ol', { class: 'inbox' }, rows(items))
       : el('section', { class: 'panel quiet' }, [el('p', { text: unknown ? 'The store could not be read, so what waits on you is unknown. Refresh to try again.' : 'Inbox zero. Nothing waits on you.' })]),
     ready.length ? el('h2', { class: 'subhead', text: `Ready to merge (${ready.length}) — the loop merges these on its next pass` }) : null,
-    ready.length ? el('ol', { class: 'inbox' }, ready.map((item) => inboxRow(item, held, item.action === 'apply-auto' && !assessmentAvailable.get(item.ref)))) : null,
-  ]);
+    ready.length ? el('ol', { class: 'inbox' }, rows(ready)) : null,
+  ];
+  // Checking an assessment reads GitHub, so a visit shows the inbox first and the grants follow.
+  const grants = [...items, ...ready].filter((item) => item.action === 'apply-auto');
+  const first = !mode.quiet && grants.length > 0;
+  if (first) paint(current, mode, screen);
+  await Promise.all(grants.map(async (item) => {
+    try {
+      const inspection = await api(`/api/console/inspect?ref=${encodeURIComponent(item.ref)}&refresh=none`);
+      assessmentAvailable.set(item.ref, inspection.evidence?.some((entry) => entry.kind === 'assessment' && entry.text && entry.current === true) === true);
+    } catch { assessmentAvailable.set(item.ref, false); }
+  }));
+  paint(current, first ? { ...mode, quiet: true } : mode, screen);
 }
 
 function policyTable(rows, kind, extraHead, inputs) {

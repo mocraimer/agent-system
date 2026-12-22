@@ -354,6 +354,17 @@ describe('console actions go through the command layer', () => {
     assert.deepEqual(w.writes(), []);
   });
 
+  it('asks GitHub once for checks that run together, as the inbox makes them', async () => {
+    const w = await world();
+    await assessed(w, '#1: ready to grant');
+    let lists = 0;
+    const list = w.store.listOpenIssues.bind(w.store);
+    w.store.listOpenIssues = () => { lists++; return list(); };
+    const inspects = await Promise.all([w.c.inspect('#1', FRESH), w.c.inspect('#1', FRESH), w.c.inspect('#1', FRESH)]);
+    assert.deepEqual(inspects.map((i) => i.evidence.find((e) => e.kind === 'assessment')?.current), [true, true, true]);
+    assert.equal(lists, 1);
+  });
+
   it('refuses when a different candidate changes the queue after Inspect', async () => {
     const w = await world();
     await assessed(w, '#1: ready for auto');

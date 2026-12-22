@@ -28,6 +28,8 @@ import type { ActResult } from '../loop/types.js';
 import type { ActionKind, Board, BoardItem } from './facts.js';
 import { setPaused } from './pauses.js';
 import type { Pauses } from './pauses.js';
+import { mapLimit, shared } from './async.js';
+import type { Shared } from './async.js';
 import { BoardReader } from './reader.js';
 import type { Freshness, Refresh } from './reader.js';
 import { consoleRecords } from './records.js';
@@ -233,10 +235,36 @@ function policyRows(live: LoopPolicy, proposals: Proposal[]): ConsoleView['polic
   };
 }
 
+/**
+ * The live reads an assessment check makes. The inbox asks about every grant at
+ * once, so checks running together share them: each is made once for all who are
+ * waiting, and never one begun before its caller asked.
+ */
+function liveReads({ target, store }: ConsoleDeps) {
+  const reads = new Map<string, Shared<unknown>>();
+  const once = <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    let read = reads.get(key) as Shared<T> | undefined;
+    if (!read) reads.set(key, read = shared(run));
+    return read();
+  };
+  return {
+    baseSha: () => once('base', async () => {
+      await target.repo.fetch([target.base]);
+      return target.repo.revParse(`origin/${target.base}`);
+    }),
+    openIssues: () => once('issues', () => store.listOpenIssues()),
+    comments: (n: number) => once(`comments ${n}`, () => store.comments(n)),
+    issueState: (n: number) => once(`state ${n}`, () => store.issueState(n)),
+  };
+}
+
+type LiveReads = ReturnType<typeof liveReads>;
+
 type Inputs = BoardInputs & { proposals: Proposal[] };
 
 export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
   const { target } = deps;
+  const live = liveReads(deps);
   /** Items asked about, so a later read still carries the closed ones among them. */
   const asked = { issues: new Set<number>(), pulls: new Set<number>() };
   const reader = new BoardReader<Inputs>({
@@ -367,7 +395,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       const assessment = evidence.find((entry) => entry.kind === 'assessment');
       // Checking an assessment is a live read; a saved board cannot wait for it, so it stays unconfirmed.
       if (assessment && !r.freshness.saved) {
-        try { assessment.current = await currentAssessment(deps, item, r, assessment); }
+        try { assessment.current = await currentAssessment(live, item, r, assessment); }
         catch { assessment.current = null; } // The evidence remains visible, but an unreadable queue cannot authorize a grant.
       }
       return {
@@ -445,7 +473,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       await confirmLiveItem(deps, item, fresh);
       if (assessment) {
         let current = false;
-        try { current = await currentAssessment(deps, item, fresh, assessment); }
+        try { current = await currentAssessment(live, item, fresh, assessment); }
         catch { /* A failed live read cannot establish a current assessment. */ }
         if (!current) throw new ConsoleRefusal('No current assessment names this ticket. Refresh Inspect and read the current queue verdict before granting auto; no action was taken.');
       }
@@ -597,26 +625,24 @@ function evidenceFor(item: BoardItem, read: BoardRead): InspectView['evidence'] 
 
 /** A marked comment is evidence, not an instruction. Check the target repo's queue decision
  * for this exact ticket against the live base, open issues and dependency states. */
-async function currentAssessment(deps: ConsoleDeps, item: BoardItem, read: BoardRead, assessment: InspectView['evidence'][number]): Promise<boolean> {
+async function currentAssessment(reads: LiveReads, item: BoardItem, read: BoardRead, assessment: InspectView['evidence'][number]): Promise<boolean> {
   if (item.kind !== 'issue' || !read.snapshot || read.board.stale) return false;
   const issue = read.snapshot.issues.find((i) => i.number === item.number);
   const effort = issue?.labels.find((label) => label.startsWith('effort:'));
   if (!effort) return false;
-  await deps.target.repo.fetch([deps.target.base]);
-  const baseSha = await deps.target.repo.revParse(`origin/${deps.target.base}`);
+  const baseSha = await reads.baseSha();
   if (baseSha !== read.baseSha) return false;
-  const issues = await deps.store.listOpenIssues();
+  const issues = await reads.openIssues();
   const live = issues.find((candidate) => candidate.number === item.number);
   if (!live || !live.labels.includes('shaped') || live.labels.includes('question') || live.labels.includes('escalated') || live.assignees.length > 0) return false;
   const tracking = read.rules.trackingIssue(issues, effort);
-  const comments = loopTexts(await deps.store.comments(tracking.number), read.snapshot.account);
+  const comments = loopTexts(await reads.comments(tracking.number), read.snapshot.account);
   const latest = comments.filter((c) => carries(c, read.rules.MARKER)).at(-1);
   if (!latest || latest.id !== assessment.commentId || latest.body !== assessment.text) return false;
   const candidates = read.rules.candidates(issues, effort);
-  const dependencyStates: Record<number, string> = {};
-  for (const n of new Set(candidates.flatMap((candidate) => read.rules.dependsOn(candidate.body)))) {
-    dependencyStates[n] = await deps.store.issueState(n);
-  }
+  // One `gh` call each, so a few at once: an effort can depend on many tickets.
+  const dependencies = [...new Set(candidates.flatMap((candidate) => read.rules.dependsOn(candidate.body)))];
+  const dependencyStates: Record<number, string> = Object.fromEntries(await mapLimit(dependencies, 8, async (n) => [n, await reads.issueState(n)] as const));
   const decision = read.rules.decide({ issues, effortLabel: effort, dependencyStates, devHead: baseSha, priorComment: loopWords(latest) });
   return !decision.shouldRun && decision.trackingNumber === tracking.number && decision.candidateNumbers.includes(item.number) &&
     read.rules.dependsOn(live.body).every((n) => dependencyStates[n] === 'CLOSED') &&
