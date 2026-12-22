@@ -1,0 +1,154 @@
+/* The marks themselves, drawn once for the map, the panels and the key. */
+import { age, clamp, h, MINUTE, s, span } from './draw.js';
+
+/** The verb a flag carries and the question the panel asks, per kind of wait. */
+export const ASKS = {
+  approve: { verb: 'Approve', question: 'Approve this proposal?' },
+  'let-build': { verb: 'Let it build', short: 'Build', question: 'Let the loop build this?' },
+  answer: { verb: 'Answer', short: 'Ask', question: 'It has a question for you.' },
+  merge: { verb: 'Merge', question: 'Merge this?' },
+  close: { verb: 'Close', question: 'Close this ticket?' },
+  'release-claim': { verb: 'Free claim', short: 'Free', question: 'Release the claim, so the loop can take it again?' },
+  'read-fault': { verb: 'Read fault', short: 'Fault', question: 'The loop reported a fault.' },
+  'settle-run': { verb: 'Settle run', short: 'Settle', question: 'A run lost its dispatcher.' },
+  look: { verb: 'Look', question: 'This needs a look on GitHub.' },
+};
+export const MIXED = { verb: 'Decide', question: 'What happens next?' };
+export const askWords = (ask) => ASKS[ask] || MIXED;
+
+export const PROVIDERS = { claude: 'Claude', openai: 'OpenAI', other: 'Other' };
+export const itemNumber = (ref) => String(ref || '').replace(/^PR /, '');
+
+const GLYPHS = {
+  claude: () => [s('path', { d: 'M6 .8v10.4M1.5 3.4l9 5.2M10.5 3.4l-9 5.2', 'stroke-linecap': 'round' })],
+  openai: () => [s('path', { d: 'M6 1.1 10.3 3.55v4.9L6 10.9 1.7 8.45v-4.9Z', 'stroke-linejoin': 'round' })],
+  other: () => [s('circle', { cx: 6, cy: 6, r: 4.4 })],
+};
+export const glyph = (provider, size = 12) => s('svg', { class: 'glyph', width: size, height: size, viewBox: '0 0 12 12', 'aria-hidden': 'true' }, (GLYPHS[provider] || GLYPHS.other)());
+
+/** A turning mark: something is being read right now. */
+export const spinner = (label) => h('span', { class: 'spinner', role: 'img', 'aria-label': label, 'data-tip': label });
+
+/* ---------------------------------------------------------------- flags */
+
+/**
+ * The inside of a flag. `shape`: `big` two lines, `slim` one, `tiny` two small
+ * lines for a narrow column.
+ */
+export function flagFace({ verb, short, count, wait, oldest, title, shape, titleLines, width }) {
+  // The narrowest shape takes the short word when the whole verb has no room.
+  const word = short && shape === 'tiny' && verb.length * (width < 58 ? 5.6 : 6.4) + 10 > width ? short : verb;
+  const number = count > 1 ? h('b', { class: 'flag-count' }, count) : null;
+  const waited = wait ? h('span', { class: 'flag-age' }, shape === 'big' && oldest ? `oldest, ${wait}` : wait) : null;
+  return [
+    h('span', { class: `flag-head ${shape}` },
+      shape === 'tiny'
+        ? [h('span', { class: 'flag-verb' }, word), h('span', { class: 'flag-row' }, number, waited)]
+        : shape === 'big'
+          ? [h('span', { class: 'flag-row' }, h('span', { class: 'flag-verb' }, word), number), waited]
+          : [h('span', { class: 'flag-verb' }, word), number, waited]),
+    title && titleLines > 0 ? h('span', { class: 'flag-title', dir: 'auto', style: { '-webkit-line-clamp': titleLines } }, title) : null,
+  ];
+}
+
+/* ---------------------------------------------------------------- runs */
+
+export function runTimes(run, now) {
+  const elapsed = Math.max(0, now - Date.parse(run.startedAt));
+  const usual = run.usual?.ms;
+  return {
+    elapsed,
+    usual,
+    fraction: usual ? clamp(elapsed / usual, 0, 1) : undefined,
+    over: usual && elapsed - usual >= MINUTE ? `${span(elapsed - usual)} over usual` : undefined,
+    quiet: run.state === 'quiet' ? `quiet${run.lastHeardAt ? ` ${span(now - Date.parse(run.lastHeardAt))}` : ''}` : undefined,
+  };
+}
+
+/** The word under a capsule that is not simply working. */
+export const runWord = (run, times) => times.quiet || (run.state === 'lost' ? 'lost' : run.state === 'uncertain' ? 'end unknown' : undefined);
+
+/** The capsule's content, and the same again clipped to the share of the usual time that has passed. */
+export function capsuleFace(run, now) {
+  const times = runTimes(run, now);
+  const content = () => [
+    glyph(run.provider),
+    run.ref ? h('span', { class: 'cap-ref' }, itemNumber(run.ref)) : null,
+    h('span', { class: 'cap-time' }, span(times.elapsed)),
+  ];
+  const filled = times.fraction !== undefined && (run.state === 'working' || run.state === 'no-steps');
+  return [
+    h('span', { class: 'cap-face' }, content()),
+    filled ? h('span', { class: 'cap-fill', 'aria-hidden': 'true', style: { 'clip-path': `inset(0 ${(1 - times.fraction) * 100}% 0 0)` } }, content()) : null,
+  ];
+}
+
+export function runName(run, now) {
+  const t = runTimes(run, now);
+  return [
+    `${PROVIDERS[run.provider]} run${run.stage ? `, ${run.stage}` : ''}${run.ref ? ` on ${run.ref}` : ''}`,
+    `${span(t.elapsed)}${t.usual ? ` of usual ${span(t.usual)}` : ''}`,
+    runWord(run, t),
+  ].filter(Boolean).join(', ');
+}
+
+/* ---------------------------------------------------------------- the pass strip */
+
+const TROUBLE = new Set(['blocked', 'stalled', 'breach']);
+const SLOTS = 40;
+
+/** The last passes, newest at the right: height is runs started, trouble hangs below, a stall is one band. */
+export function passStrip(passes, width, height, { label, key, slots = SLOTS } = {}) {
+  const step = width / slots;
+  const bar = Math.max(1.5, step - 1.5);
+  const base = Math.round(height * 0.66);
+  const depth = height - base - 1;
+  const first = slots - passes.length;
+  const marks = [];
+  passes.forEach((pass, i) => {
+    const x = (first + i) * step;
+    if (pass.result === 'idle-empty') marks.push(s('rect', { class: 'p-idle', x, y: base - 2, width: bar, height: 2 }));
+    else if (!TROUBLE.has(pass.result)) {
+      const tall = pass.started ? clamp(base * (0.45 + 0.2 * pass.started), 6, base) : 5;
+      if (pass.result === 'waiting') marks.push(s('rect', { class: 'p-wait', x: x + 0.5, y: base - tall + 0.5, width: Math.max(1, bar - 1), height: tall - 1 }));
+      else marks.push(s('rect', { class: 'p-run', x, y: base - tall, width: bar, height: tall, rx: 0.8 }));
+    } else {
+      if (pass.started) marks.push(s('rect', { class: 'p-run', x, y: base - 5, width: bar, height: 5 }));
+      if (pass.result !== 'stalled') marks.push(s('rect', { class: 'p-bad', x, y: base + 2, width: bar, height: pass.result === 'breach' ? depth - 1 : depth * 0.6 }));
+    }
+  });
+  for (let i = 0; i < passes.length; i++) {
+    if (passes[i].result !== 'stalled') continue;
+    let end = i;
+    while (passes[end + 1]?.result === 'stalled') end++;
+    marks.push(s('rect', { class: 'p-stall', x: (first + i) * step, y: base + 2, width: (end - i) * step + bar, height: Math.min(6, depth - 1), rx: 2 }));
+    i = end;
+  }
+  const hits = passes.map((pass, i) => s('rect', {
+    class: 'p-hit', x: (first + i) * step, y: 0, width: step, height,
+    'data-tip': `${pass.result === 'idle-empty' ? 'idle' : pass.result}, ${pass.started} run${pass.started === 1 ? '' : 's'} started${pass.because ? `: ${pass.because}` : ''}`,
+  }));
+  return s('svg', { class: 'strip', width, height, role: 'img', tabindex: 0, 'data-key': key || 'strip', 'aria-label': label, 'data-tip': label },
+    s('line', { class: 'p-base', x1: 0, x2: width, y1: base + 0.5, y2: base + 0.5 }), marks, hits);
+}
+
+/* ---------------------------------------------------------------- windows */
+
+export const windowName = (kind) => (kind === 'weekly' ? 'week' : '5h');
+
+/** One subscription window as a tube: used, what is reserved on top, and the limit. */
+export function tube(window, horizontal) {
+  const along = (name, value) => ({ [horizontal ? (name === 'start' ? 'left' : 'width') : (name === 'start' ? 'bottom' : 'height')]: `${clamp(value, 0, 100)}%` });
+  const used = window.usedPercent;
+  return h('span', { class: `tube${horizontal ? ' across' : ''}${window.stale ? ' stale' : ''}`, 'aria-hidden': 'true' },
+    h('span', { class: 'tube-glass' },
+      h('i', { class: 'tube-used', style: { ...along('start', 0), ...along('size', Math.min(used, window.limitPercent)) } }),
+      used > window.limitPercent ? h('i', { class: 'tube-over', style: { ...along('start', window.limitPercent), ...along('size', used - window.limitPercent) } }) : null,
+      window.reservedPercent ? h('i', { class: 'tube-held', style: { ...along('start', used), ...along('size', Math.min(window.reservedPercent, 100 - used)) } }) : null),
+    h('u', { class: 'tube-limit', style: along('start', window.limitPercent) }));
+}
+
+export function windowWords(window, now) {
+  return `${PROVIDERS[window.provider]} ${windowName(window.kind)} window: ${Math.round(window.usedPercent)}% used, limit ${Math.round(window.limitPercent)}%`
+    + `${window.reservedPercent ? `, ${Math.round(window.reservedPercent)}% reserved` : ''}${window.stale ? `, read ${age(now - Date.parse(window.readAt))} ago` : ''}`;
+}
