@@ -39,6 +39,7 @@ import { createConsoleCommands } from '../console/commands.js';
 import type { ConsoleCommands } from '../console/commands.js';
 import { FileStore } from '../console/file-store.js';
 import { consoleTarget, readBoard } from '../console/service.js';
+import { widenIoPool } from '../console/threads.js';
 import { GitRepo } from '../loop/git.js';
 import { GhStore, runGh } from '../loop/github.js';
 import { attestDelivery } from '../loop/attest.js';
@@ -562,6 +563,7 @@ async function main(argv: string[]): Promise<number> {
 
     case 'console': {
       if (!flag(flags, 'print')) throw new UsageError('Usage: agentsys console --repo <path> --print');
+      await widenIoPool();
       const { board } = await readBoard(await consoleTarget(new GitRepo(requireString(flags, 'repo'))));
       console.log(renderBoard(board));
       return board.stale && !board.snapshotAt ? 1 : 0;
@@ -1014,6 +1016,7 @@ async function uiCommand(flags: Map<string, string | true>): Promise<number> {
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535)) {
     throw new UsageError('--port must be an integer from 0 through 65535.');
   }
+  await widenIoPool();
   const modulePath = '../ui/server.js';
   let ui: UiServerModule;
   try {
