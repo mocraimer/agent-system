@@ -454,9 +454,9 @@ function paintState(view) {
   );
 }
 
-/** What a request asks of the server: a repaint reads nothing new, a Refresh waits for a read, anything else reads behind the answer. */
+/** What a request asks of the server: a Refresh waits for a read, a repaint reads nothing new, anything else reads behind the answer. */
 function refreshQuery(mode, first = '?') {
-  return mode.quiet ? `${first}refresh=none` : mode.fresh ? `${first}refresh=wait` : '';
+  return mode.fresh ? `${first}refresh=wait` : mode.quiet ? `${first}refresh=none` : '';
 }
 
 async function loadConsole(current, mode) {
@@ -508,7 +508,11 @@ async function poll() {
   try {
     live = await api('/api/console/live');
   } catch {
-    return schedulePoll(15000);
+    // What is on the screen may be old from here on; once the server answers, repaint.
+    freshnessLine.textContent = 'Not connected; this screen is not updating';
+    freshnessLine.hidden = false;
+    state.seen = undefined;
+    return schedulePoll(5000);
   }
   paintFreshness(live);
   const behind = () => state.seen === undefined || live.revision > state.seen;
@@ -639,10 +643,11 @@ function decisionGroup(item) {
 function decisionItems(board) {
   return board.items.filter((item) => item.column === 'Needs you' || item.column === 'Ready to merge');
 }
-function decisionEvidence(data) {
+/** `past`: the evidence is what the operator last saw of an item that has since left the queue. */
+function decisionEvidence(data, past = false) {
   const nodes = (data.evidence || []).map((evidence) => el('section', { class: 'decision-document', 'aria-label': evidence.kind === 'review' ? 'Review and findings' : 'Current decision evidence' }, [
     el('h3', { text: evidence.kind === 'review' ? 'Review and findings' : evidence.kind === 'proposal' ? 'Proposed scope' : 'Assessment' }),
-    el('p', { class: 'small muted', text: `${evidence.current === true ? (data.freshness?.saved ? 'Current in the saved snapshot' : 'Current') : evidence.current === false ? 'Outdated · refresh before acting' : 'Currentness not confirmed'} · posted ${when(evidence.createdAt)}` }),
+    el('p', { class: 'small muted', text: `${past ? 'As you last saw it' : evidence.current === true ? (data.freshness?.saved ? 'Current in the saved snapshot' : 'Current') : evidence.current === false ? 'Outdated · refresh before acting' : 'Currentness not confirmed'} · posted ${when(evidence.createdAt)}` }),
     el('pre', { class: 'evidence-text', text: evidence.text }),
   ]));
   if (!nodes.length && data.review) nodes.push(el('section', { class: 'decision-document', 'aria-label': 'Review and findings' }, [
@@ -662,10 +667,12 @@ function selectDecision(ref) {
     document.querySelector('#decision-detail h2')?.focus({ preventScroll: true });
   });
 }
-function decisionDetail(data, board) {
+/** `gone`: the item left the queue while it was on screen; it stays readable and offers no action. */
+function decisionDetail(data, board, gone = false) {
   const { item } = data;
   const section = el('section', { id: 'decision-detail', class: 'decision-detail', 'aria-label': 'Selected decision', 'data-key': `detail:${item.ref}` });
-  const saved = data.freshness?.saved;
+  section.shown = data;
+  const saved = Boolean(board.freshness?.saved || data.freshness?.saved);
   const title = el('h2', { tabindex: '-1', text: item.title });
   const back = el('button', { class: 'secondary back-to-queue', type: 'button', text: '← Back to queue', onclick: () => {
     document.querySelector('.decision-list [aria-current="true"]')?.focus();
@@ -673,24 +680,32 @@ function decisionDetail(data, board) {
   } });
   const meta = el('dl', { class: 'decision-meta' }, [
     el('div', {}, [el('dt', { text: 'Decision owner' }), el('dd', { text: item.column === 'Ready to merge' ? 'Merge stage' : 'Operator' })]),
-    el('div', {}, [el('dt', { text: 'Currentness' }), el('dd', { text: board.stale ? `Stale snapshot · ${age(board.stale.ageSeconds)}` : saved ? `Saved snapshot · ${age(data.freshness.ageSeconds)}` : board.snapshotAt ? `Read ${when(board.snapshotAt)}` : 'Unknown' })]),
+    el('div', {}, [el('dt', { text: 'Currentness' }), el('dd', { text: gone ? 'As you last saw it' : board.stale ? `Stale snapshot · ${age(board.stale.ageSeconds)}` : saved ? `Saved snapshot · ${age(data.freshness.ageSeconds)}` : board.snapshotAt ? `Read ${when(board.snapshotAt)}` : 'Unknown' })]),
     el('div', {}, [el('dt', { text: 'Item age' }), el('dd', { text: data.itemAge ? `Opened ${when(data.itemAge)}${item.updatedAt ? ` · updated ${when(item.updatedAt)}` : ''}` : itemAge(item, board.snapshotAt) })]),
     el('div', {}, [el('dt', { text: 'Reference' }), el('dd', { text: item.ref })]),
   ]);
+  const now = gone ? board.items.find((i) => i.ref === item.ref) : undefined;
   const actionArea = el('footer', { class: 'decision-action' }, [
-    el('h3', { text: item.action === 'open' ? 'Next: human review on GitHub' : `Next: ${ACTION_LABEL[item.action] || 'review this decision'}` }),
-    el('p', { class: 'small', text: item.waitsFor || item.because }),
+    el('h3', { text: gone ? 'No longer waiting for you' : item.action === 'open' ? 'Next: human review on GitHub' : `Next: ${ACTION_LABEL[item.action] || 'review this decision'}` }),
+    el('p', { class: 'small', text: gone ? `${now ? `Now: ${now.because}. ` : ''}Pick another decision to continue.` : item.waitsFor || item.because }),
   ]);
-  if (state.decisionError) actionArea.append(el('div', { class: 'refusal', role: 'alert' }, [
+  // A refusal is said of the item it was given for, and of no other.
+  const refused = state.decisionError?.ref === item.ref ? state.decisionError.message : null;
+  const refusal = (message) => el('div', { class: 'refusal', role: 'alert' }, [
     el('strong', { text: 'Action refused · nothing changed' }),
-    el('p', { text: `${state.decisionError} Refresh the evidence and try again only if it is still current.` }),
+    el('p', { text: `${message} Refresh the evidence and try again only if it is still current.` }),
     el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: () => { state.decisionError = null; void renderView({ fresh: true }); } }),
-  ]));
+  ]);
+  if (refused) actionArea.append(refusal(refused));
   const requiredKind = item.action === 'apply-shaped' ? 'proposal' : item.action === 'apply-auto' ? 'assessment' : null;
   const missingEvidence = requiredKind && !(data.evidence || []).some((entry) => entry.kind === requiredKind && entry.text && entry.current === true);
-  if (board.stale || missingEvidence) actionArea.append(el('p', { class: 'refusal', text: board.stale ? 'Actions are unavailable while the store read is stale. Refresh after the connection recovers.' : item.action === 'apply-auto' && saved ? 'The assessment is checked once the store has been read.' : item.action === 'apply-auto' ? 'Assessment evidence is unavailable. Refresh Inspect or read the current assessment before granting auto. You can still close as not planned.' : 'The current proposal is unavailable. Refresh to read it before deciding; closing as not planned remains available.' }));
+  const held = Boolean(board.stale) || saved;
+  if (!gone && (held || missingEvidence)) actionArea.append(el('p', { class: 'refusal', text: board.stale ? 'Actions are unavailable while the store read is stale. Refresh after the connection recovers.' : saved ? 'Actions are unavailable while this is a saved snapshot. They open once the store has been read.' : item.action === 'apply-auto' ? 'Assessment evidence is unavailable. Refresh Inspect or read the current assessment before granting auto. You can still close as not planned.' : 'The current proposal is unavailable. Refresh to read it before deciding; closing as not planned remains available.' }));
   const controls = el('div', { class: 'actions' });
-  if (item.action === 'open') controls.append(el('a', { class: 'secondary button-link', href: item.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open for human decision ↗' }));
+  if (gone) {
+    // What was typed stays where it can be read and copied.
+    if (state.answerDraft[item.ref]) actionArea.append(el('textarea', { 'aria-label': 'Your unsent answer', rows: '3', readonly: '' }, [state.answerDraft[item.ref]]));
+  } else if (item.action === 'open') controls.append(el('a', { class: 'secondary button-link', href: item.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open for human decision ↗' }));
   else if (item.action) {
     const answer = item.action === 'answer-escalation' ? el('textarea', { 'aria-label': 'Answer posted on the ticket', placeholder: 'Your answer, posted on the ticket', rows: '3' }) : null;
     if (answer) {
@@ -713,17 +728,18 @@ function decisionDetail(data, board) {
         showToast(`${item.ref}: ${result.data.did}`);
         await renderView({ fresh: true });
       } catch (error) {
-        state.decisionError = error.message;
+        state.decisionError = { ref: item.ref, message: error.message };
+        // The operator may have moved on, and this pane with them.
+        if (state.decisionRef !== item.ref) showToast(`${item.ref}: ${error.message}`, true);
         controls.hidden = true;
         button.disabled = false;
-        const previous = actionArea.querySelector('.refusal[role="alert"]');
-        previous?.remove();
-        actionArea.insertBefore(el('div', { class: 'refusal', role: 'alert' }, [el('strong', { text: 'Action refused · nothing changed' }), el('p', { text: `${error.message} Refresh the evidence and try again only if it is still current.` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh evidence', onclick: () => { state.decisionError = null; void renderView({ fresh: true }); } })]), controls);
+        actionArea.querySelector('.refusal[role="alert"]')?.remove();
+        actionArea.insertBefore(refusal(error.message), controls);
       }
     };
-    controls.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: act(item.action), ...(board.stale || missingEvidence ? { disabled: '' } : {}) }));
+    controls.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: act(item.action), ...(held || missingEvidence ? { disabled: '' } : {}) }));
     const alternative = ALTERNATIVE[item.action];
-    if (alternative) controls.append(el('button', { class: 'secondary', type: 'button', 'data-action': alternative, text: ACTION_LABEL[alternative], onclick: act(alternative), ...(board.stale ? { disabled: '' } : {}) }));
+    if (alternative) controls.append(el('button', { class: 'secondary', type: 'button', 'data-action': alternative, text: ACTION_LABEL[alternative], onclick: act(alternative), ...(held ? { disabled: '' } : {}) }));
   }
   controls.append(el('button', { class: 'secondary', type: 'button', text: 'Next decision →', onclick: () => {
     const items = decisionItems(board);
@@ -734,16 +750,20 @@ function decisionDetail(data, board) {
       selectDecision(next.ref);
     }
   } }));
-  if (state.decisionError) controls.hidden = true;
+  if (refused) controls.hidden = true;
   actionArea.append(controls);
-  section.append(el('header', { class: 'decision-detail-head' }, [back, el('span', { class: 'small muted', text: `${item.ref} · ${board.stale ? 'older evidence' : saved ? 'saved read' : 'latest read'}` })]),
+  section.append(el('header', { class: 'decision-detail-head' }, [back, el('span', { class: 'small muted', text: `${item.ref} · ${gone ? 'as you last saw it' : board.stale ? 'older evidence' : saved ? 'saved read' : 'latest read'}` })]),
     el('p', { class: 'eyebrow', text: DECISION_GROUPS.find(([key]) => key === decisionGroup(item))?.[1] || 'Decision' }), title,
     el('p', { class: 'decision-because', text: item.because }), meta,
-    el('div', { class: 'decision-evidence' }, decisionEvidence(data)), actionArea);
+    el('div', { class: 'decision-evidence' }, decisionEvidence(data, gone)), actionArea);
   return section;
 }
 /** The selected decision's evidence, or why it cannot be shown; undefined when the screen has moved on. */
-async function decisionPane(current, ref, board) {
+async function decisionPane(current, ref, board, gone) {
+  if (gone) {
+    const data = app.querySelector(`[data-key="detail:${ref}"]`)?.shown;
+    return data ? decisionDetail(data, board, true) : el('section', { class: 'decision-detail pending', id: 'decision-detail', 'aria-label': 'Selected decision' }, [el('p', { text: `${ref} is no longer waiting for you. Pick another decision to continue.` })]);
+  }
   try {
     const data = await api(`/api/console/inspect?ref=${encodeURIComponent(ref)}&refresh=none`);
     return current() && state.decisionRef === ref && data.item.ref === ref ? decisionDetail(data, board) : undefined;
@@ -758,7 +778,10 @@ async function renderBoard(current, mode) {
   if (!current()) return;
   const { board } = view;
   const decisions = decisionItems(board);
-  if (!decisions.some((item) => item.ref === state.decisionRef)) state.decisionRef = decisions[0]?.ref || null;
+  const listed = decisions.some((item) => item.ref === state.decisionRef);
+  // A repaint nobody asked for never puts another decision's buttons under the cursor.
+  const gone = !listed && mode.quiet && Boolean(state.decisionRef);
+  if (!listed && !gone) state.decisionRef = decisions[0]?.ref || null;
   const unknown = board.stale && !board.snapshotAt;
   const counts = Object.fromEntries(DECISION_GROUPS.map(([key]) => [key, key === 'all' ? decisions.length : decisions.filter((item) => decisionGroup(item) === key).length]));
   const heading = el('header', { class: 'workspace-heading' }, [
@@ -769,7 +792,7 @@ async function renderBoard(current, mode) {
       el('small', { text: unknown ? 'Merge readiness unknown · Store not yet read' : `${board.counts['Ready to merge']} ready for the merge stage · ${board.freshness?.saved ? 'Saved snapshot from' : 'Store read'} ${when(board.snapshotAt)}` }),
     ]),
   ]);
-  if (!decisions.length) {
+  if (!decisions.length && !gone) {
     paint(current, mode, () => [staleBanner(board), pausedBanner(board), heading, panel(unknown ? 'Store unavailable' : 'No decisions waiting', [
       el('p', { text: unknown ? 'The store could not be read. Refresh to try again; no decision count is known.' : 'No decisions need you right now.' }),
       el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: () => renderView({ fresh: true }) }),
@@ -810,7 +833,7 @@ async function renderBoard(current, mode) {
   const screen = [staleBanner(board), pausedBanner(board), heading, layout, outside];
   // A repaint changes the screen once, evidence and all; a visit shows the queue while the evidence loads.
   if (!mode.quiet) paint(current, mode, () => screen);
-  const pane = selectedRef ? await decisionPane(current, selectedRef, board) : undefined;
+  const pane = selectedRef ? await decisionPane(current, selectedRef, board, gone) : undefined;
   if (mode.quiet) {
     if (pane) layout.replaceChild(pane, layout.lastElementChild);
     paint(current, mode, () => screen);
@@ -857,13 +880,12 @@ function verdictFields(item) {
   };
 }
 
-async function performAction(item, action, extra, row) {
+/** `expected` is the token of the row that was clicked: what the operator was looking at, not what is held now. */
+async function performAction(item, action, expected, extra, row) {
   row.classList.add('busy');
-  state.busy += 1;
   delete state.refusals[item.ref];
   try {
-    const inspected = await api(`/api/console/inspect?ref=${encodeURIComponent(item.ref)}&refresh=none`);
-    const result = await api('/api/console/actions', { method: 'POST', body: JSON.stringify({ ref: item.ref, action, expected: inspected.actionToken, ...extra }) });
+    const result = await api('/api/console/actions', { method: 'POST', body: JSON.stringify({ ref: item.ref, action, expected, ...extra }) });
     delete state.answerDraft[item.ref];
     showToast(`${item.ref}: ${result.data.did}${result.data.verdict ? ` · verdict ${result.data.verdict.verdict} recorded` : ''}`);
     await renderView({ fresh: true });
@@ -871,16 +893,17 @@ async function performAction(item, action, extra, row) {
     // Kept, so a repaint does not wipe the reason away.
     state.refusals[item.ref] = error.message;
     row.classList.remove('busy');
-    const slot = row.querySelector('.refusal');
+    const slot = row.querySelector('.refusal[role="alert"]');
     slot.textContent = error.message;
     slot.hidden = false;
-  } finally {
-    state.busy -= 1;
+    // The row may not be there after it is read again.
+    showToast(`${item.ref}: ${error.message}`, true);
+    await renderView({ quiet: true, fresh: true });
   }
 }
 
 /** `assessment` is what is known of the evidence an `apply-auto` grant needs: unknown until it has been read. */
-function inboxRow(item, stale = false, assessment = undefined) {
+function inboxRow(item, held = false, assessment = undefined, expected = undefined) {
   const missingAssessment = item.action === 'apply-auto' && assessment !== true;
   const row = el('li', { class: `inbox-row${item.column === 'Ready to merge' ? ' ready' : ''}`, 'data-ref': item.ref });
   const verdict = verdictFields(item);
@@ -893,13 +916,13 @@ function inboxRow(item, stale = false, assessment = undefined) {
   if (item.action === 'open') {
     buttons.append(el('a', { class: 'secondary button-link', href: item.url, target: '_blank', rel: 'noreferrer', text: ACTION_LABEL.open }));
   } else {
-    buttons.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: () => performAction(item, item.action, {
+    buttons.append(el('button', { class: 'primary', type: 'button', 'data-action': item.action, text: ACTION_LABEL[item.action], onclick: () => performAction(item, item.action, expected, {
       ...(answer ? { text: state.answerDraft[item.ref] || answer.value } : {}), ...(verdict.read() ? { verdict: verdict.read() } : {}),
     }, row) }));
     const alt = ALTERNATIVE[item.action];
-    if (alt) buttons.append(el('button', { class: 'secondary', type: 'button', 'data-action': alt, text: ACTION_LABEL[alt], onclick: () => performAction(item, alt, verdict.read() ? { verdict: verdict.read() } : {}, row) }));
+    if (alt) buttons.append(el('button', { class: 'secondary', type: 'button', 'data-action': alt, text: ACTION_LABEL[alt], onclick: () => performAction(item, alt, expected, verdict.read() ? { verdict: verdict.read() } : {}, row) }));
   }
-  if (stale) for (const button of buttons.querySelectorAll('button[data-action]')) button.disabled = true;
+  if (held) for (const button of buttons.querySelectorAll('button[data-action]')) button.disabled = true;
   if (missingAssessment) buttons.querySelector('button[data-action="apply-auto"]').disabled = true;
   row.append(
     el('div', { class: 'inbox-main' }, [
@@ -925,10 +948,15 @@ async function renderInbox(current, mode) {
   const assessmentAvailable = new Map();
   if (!mode.quiet) state.refusals = {};
   // Without the records a ticket with a run in flight still looks like it waits on you.
-  const held = Boolean(view.board.stale) || Boolean(view.board.freshness?.readingRecords);
-  const rows = (list) => list.map((item) => inboxRow(item, held, assessmentAvailable.get(item.ref)));
+  const saved = Boolean(view.board.freshness?.saved);
+  const held = Boolean(view.board.stale) || saved || Boolean(view.board.freshness?.readingRecords);
+  const why = view.board.stale || !held ? null
+    : saved ? 'Actions are unavailable while this is a saved snapshot. They open once the store has been read.'
+      : 'Actions are unavailable until the local runs are read.';
+  const rows = (list) => list.map((item) => inboxRow(item, held, assessmentAvailable.get(item.ref), view.actionTokens?.[item.ref]));
   const screen = () => [
     staleBanner(view.board),
+    why ? el('p', { class: 'refusal', text: why }) : null,
     el('div', { class: 'section-head' }, [el('h2', { text: unknown ? 'Needs you (unknown)' : `Needs you (${items.length})` }), el('button', { class: 'secondary', type: 'button', text: 'Refresh', onclick: () => renderView({ fresh: true }) })]),
     items.length ? el('ol', { class: 'inbox' }, rows(items))
       : el('section', { class: 'panel quiet' }, [el('p', { text: unknown ? 'The store could not be read, so what waits on you is unknown. Refresh to try again.' : 'Inbox zero. Nothing waits on you.' })]),

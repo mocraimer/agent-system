@@ -6,7 +6,7 @@ import { createCoordinatorCommands } from '../dist/commands.js';
 import { createConsoleCommands } from '../dist/console/commands.js';
 import { FileStore } from '../dist/console/file-store.js';
 import { consoleTarget } from '../dist/console/service.js';
-import { FIXTURE_SLUG } from '../dist/console/testkit.js';
+import { ACCOUNT, FIXTURE_SLUG } from '../dist/console/testkit.js';
 import { GitRepo } from '../dist/loop/git.js';
 import { loopDir } from '../dist/loop/pass.js';
 import { startUiServer } from '../dist/ui/server.js';
@@ -36,7 +36,8 @@ test('the saved board is painted while the store is still being read, then updat
   const store = populatedStore();
   const f = consoleFixture(root, store, lastPass('progress', 'shape 2/2 produced'), fixtureCards());
   process.env['AGENTSYS_STATE'] = f.state;
-  const saved: StoreSnapshot = { ...store, takenAt: new Date(Date.now() - 3 * 3_600_000).toISOString() };
+  // As a read of the loop's own account saves it; without one no marker is believed.
+  const saved: StoreSnapshot = { ...store, account: ACCOUNT, takenAt: new Date(Date.now() - 3 * 3_600_000).toISOString() };
   mkdirSync(loopDir(FIXTURE_SLUG), { recursive: true });
   writeFileSync(join(loopDir(FIXTURE_SLUG), 'console-snapshot.json'), JSON.stringify(saved));
 
@@ -58,6 +59,14 @@ test('the saved board is painted while the store is still being read, then updat
     await page.locator('.decision-row[data-ref="#652"]').click();
     const detail = page.locator('#decision-detail');
     await expect(detail.locator('.decision-meta')).toContainText('Saved snapshot · 3 h old');
+    const decide = detail.locator('button[data-action]').first();
+    await expect(decide).toBeDisabled();
+    await expect(detail.locator('.decision-action')).toContainText('Actions are unavailable while this is a saved snapshot');
+    await page.getByRole('button', { name: /^Inbox/ }).click();
+    await expect(page.locator('.inbox-row[data-ref="#652"] button[data-action="answer-escalation"]')).toBeDisabled();
+    await expect(page.locator('#app')).toContainText('Actions are unavailable while this is a saved snapshot');
+    await page.getByRole('button', { name: /^Board/ }).click();
+    await page.locator('.decision-row[data-ref="#652"]').click();
     const answer = detail.getByRole('textbox', { name: 'Answer posted on the ticket' });
     await answer.fill('Reproduce it on the tablet build');
     await answer.press('Home');
@@ -69,6 +78,7 @@ test('the saved board is painted while the store is still being read, then updat
     await source.answer(retitled(saved, 300, 'Sync: merged while the page was open'));
     await expect(page.locator('.decision-row[data-ref="#300"]')).toContainText('merged while the page was open');
     await expect(freshness).toHaveText('Read just now');
+    await expect(decide).toBeEnabled();
     await expect(answer).toHaveValue('Reproduce it on the tablet build');
     await expect(answer).toBeFocused();
     expect(await answer.evaluate((node: HTMLTextAreaElement) => node.selectionStart)).toBe(9);

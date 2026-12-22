@@ -81,6 +81,8 @@ export interface ConsoleView {
   /** Legacy active runs without a repo or a scorecard link cannot be assigned to this board. */
   unattributedRuns: number;
   policy: { source: string; stopLines: PolicyRow[]; tiers: PolicyRow[]; limits: PolicyRow[]; ladder: string[] };
+  /** By ref, the decision token of each actionable item as this board shows it; none while the store or records are not current. */
+  actionTokens: Record<string, string>;
 }
 
 export interface TrustView {
@@ -372,7 +374,10 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
 
     async view(options = {}) {
       const r = await answer(options.refresh ?? 'behind', false);
-      return { board: r.board, unattributedRuns: unattributedRuns(r.records), policy: policyRows(r.policy, r.proposals) };
+      // A list acts on the token of the row it showed, so each row's comes with the board it is drawn from.
+      const current = !r.board.stale && r.snapshot && !r.freshness.saved && !r.freshness.readingRecords;
+      const actionTokens = current ? Object.fromEntries(r.board.items.filter((i) => i.action).map((i) => [i.ref, actionToken(i, r)])) : {};
+      return { board: r.board, unattributedRuns: unattributedRuns(r.records), policy: policyRows(r.policy, r.proposals), actionTokens };
     },
 
     async inspect(ref, options = {}) {
