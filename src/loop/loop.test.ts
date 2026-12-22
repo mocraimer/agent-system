@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -1699,6 +1699,32 @@ describe('the loop lock', () => {
     }
   });
 
+  it('takes over a lock file that is empty or cut off, as a power cut leaves it', () => {
+    left({});
+    const whole = readFileSync(lock(), 'utf8');
+    for (const text of ['', whole.slice(0, whole.length / 2)]) {
+      writeFileSync(lock(), text);
+      const release = acquireLoopLock('example-org/larkspur');
+      assert.equal((JSON.parse(readFileSync(lock(), 'utf8')) as { pid: number }).pid, process.pid);
+      release();
+      assert.equal(existsSync(lock()), false);
+    }
+  });
+
+  it('refuses on a lock file it cannot read, and names it', () => {
+    // A folder in its place cannot be read by any user, whoever runs the test.
+    mkdirSync(lock(), { recursive: true });
+    assert.throws(() => acquireLoopLock('example-org/larkspur'), (err: Error) => err.message.startsWith(`Could not read the loop's lock ${lock()}: `));
+    assert.ok(existsSync(lock()));
+  });
+
+  it('never leaves its own lock file half-written', () => {
+    left({ boot: EARLIER });
+    const before = statSync(lock()).ino;
+    acquireLoopLock('example-org/larkspur');
+    assert.notEqual(statSync(lock()).ino, before, 'a new file is moved into place, and the old one is not written over');
+  });
+
   it('lets one of two loops that start together take over a stale lock', { timeout: 60_000 }, async () => {
     left({ boot: EARLIER });
     // The holder's number is free as well, so the lock is stale on a host with no boot id too.
@@ -1709,7 +1735,7 @@ describe('the loop lock', () => {
       import { syncBuiltinESMExports } from 'node:module';
       const write = fs.writeFileSync;
       fs.writeFileSync = (path, ...args) => {
-        if (String(path).endsWith('.pid')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
+        if (String(path).includes('.pid')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
         write(path, ...args);
       };
       syncBuiltinESMExports();

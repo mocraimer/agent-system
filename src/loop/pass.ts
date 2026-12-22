@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { admit } from '../core/admission.js';
 import { authorizeDispatch } from '../core/authorize.js';
@@ -85,6 +85,15 @@ export class LoopBusyError extends Error {
 
 const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
 
+/** The lock as it stands. One that is empty or cut off, as a power cut leaves it, names no holder. */
+function readLock(path: string): (Machine & { pid: number; startedAt: string }) | undefined {
+  try {
+    return readJson(path);
+  } catch (err) {
+    if (err instanceof SyntaxError) return undefined;
+    throw new Error(`Could not read the loop's lock ${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+}
 
 /**
  * One loop per target repository, held for the life of the loop process.
@@ -100,14 +109,14 @@ export function acquireLoopLock(slug: string): () => void {
   mkdirSync(join(stateRoot(), 'locks'), { recursive: true });
   const here = thisMachine();
   withLock(`loop-${slugDir(slug)}`, () => {
-    const held = readJson<Machine & { pid: number; startedAt: string }>(path);
+    const held = readLock(path);
     if (held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid)) {
       throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
     }
-    writeFileSync(path, JSON.stringify({ ...here, pid: process.pid, startedAt: new Date().toISOString() }), 'utf8');
+    writeJson(path, { ...here, pid: process.pid, startedAt: new Date().toISOString() });
   });
   return () => {
-    const current = readJson<{ pid: number }>(path);
+    const current = readLock(path);
     if (current?.pid === process.pid) rmSync(path, { force: true });
   };
 }
