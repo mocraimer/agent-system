@@ -344,6 +344,8 @@ export interface WindowInput {
   subscription: string;
   policy: SubscriptionPolicy;
   reading?: UsageReading;
+  /** Why the reading is not the newest written. */
+  error?: string;
   /** The reservations still holding room. */
   reservations: Reservation[];
 }
@@ -355,7 +357,7 @@ const tenth = (n: number): number => Math.round(n * 10) / 10;
 
 /** One gauge per declared window that the newest reading carries. */
 export function windowPictures(inputs: WindowInput[], now: Date): WindowPicture[] {
-  return inputs.flatMap(({ subscription, policy, reading, reservations }) => !reading ? [] : policy.applicableWindows.flatMap((kind) => {
+  return inputs.flatMap(({ subscription, policy, reading, reservations, error }) => !reading ? [] : policy.applicableWindows.flatMap((kind) => {
     const window = windowOf(reading, kind);
     if (!window) return [];
     const reserved = reservedPercent(reservations, kind);
@@ -372,6 +374,7 @@ export function windowPictures(inputs: WindowInput[], now: Date): WindowPicture[
       ...(resets ? { resetsAt: resets.toISOString() } : {}),
       readAt: reading.observedAt,
       stale: ageSeconds(reading, now.getTime()) > policy.maxReadingAgeSeconds,
+      ...(error !== undefined ? { error } : {}),
     }];
   }));
 }

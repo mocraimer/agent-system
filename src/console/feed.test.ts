@@ -182,6 +182,7 @@ describe('the live picture is kept in memory', () => {
       refresh: async (): Promise<void> => { await windowsHeld; await real.refresh(); },
       windows: () => real.windows(),
       history: (from: number, to: number) => real.history(from, to),
+      problem: () => real.problem(),
     };
     const [found] = await findProjects([{ repoPath: path, storeFile }], async () => []);
     const feed = open({ projects: [new WorkerProject(found!, records)], records, headroom, watchMs: 3_600_000, armed: async () => [] });
@@ -435,4 +436,49 @@ describe('an armed record that cannot be read, or whose checkout git cannot read
     answer();
     await until(() => projects(feed)[0]!.loop.state, (s) => s === 'not-armed', 5000);
   });
+});
+
+describe('a usage file that cannot be read', () => {
+  const readingAt = (observedAt: string, text?: string): string => {
+    mkdirSync(join(box.root, 'usage-readings'), { recursive: true });
+    const path = join(box.root, 'usage-readings', `claude-max-${observedAt.replace(/[:.]/g, '-')}.json`);
+    writeFileSync(path, text ?? JSON.stringify({ subscriptionId: 'claude-max', observedAt, source: 'fixture', windows: [{ kind: 'weekly', usedPercent: 97, vendorLabel: 'week' }] }));
+    return path;
+  };
+  const weekly = (): void => { savePolicy({ ...getPolicy('claude-max'), applicableWindows: ['weekly'] }); };
+  const picture = (feed: Feed): LivePicture => feed.live() as LivePicture;
+  const before = new Date(Date.now() - 300_000).toISOString();
+
+  it('gives the older reading with its own time where the newest is cut off', async () => {
+    weekly();
+    readingAt(before);
+    const cut = readingAt(new Date().toISOString(), '');
+    const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
+    const shown = await until(() => picture(feed), (l) => l.windows.length === 1, 5000);
+    assert.deepEqual([shown.windows[0]!.usedPercent, shown.windows[0]!.readAt, shown.windows[0]!.error, shown.windowsError],
+      [97, before, `A newer reading cannot be read: ${cut}`, undefined]);
+  });
+
+  for (const what of ['policies', 'reservations']) {
+    it(`${what}: says the windows could not be read, once, and is not reading for ever`, async (t) => {
+      const said: string[] = [];
+      t.mock.method(console, 'error', (line: string) => { said.push(line); });
+      weekly();
+      readingAt(before);
+      const dirOf = join(box.root, what);
+      mkdirSync(dirOf, { recursive: true });
+      const cut = join(dirOf, what === 'policies' ? 'claude-max.json' : 'res_cut.json');
+      writeFileSync(cut, '{');
+      const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
+      const shown = await until(() => picture(feed), (l) => l.windowsError !== undefined, 5000);
+      assert.ok(shown.windowsError!.includes(cut), shown.windowsError);
+      await sleep(200);
+      assert.deepEqual([picture(feed).windowsReading, picture(feed).windows.length], [undefined, what === 'policies' ? 0 : 1]);
+      assert.equal(said.filter((l) => l.startsWith('The usage windows could not be read')).length, 1);
+      assert.equal((await feed.history(1)).projects.length, 1);
+      rmSync(cut);
+      if (what === 'policies') weekly();
+      await until(() => picture(feed), (l) => l.windowsError === undefined && l.windows.length === 1, 5000);
+    });
+  }
 });

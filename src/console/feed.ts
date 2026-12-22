@@ -33,7 +33,7 @@ const OPENING = { everyMs: 200, looks: 150 };
 export interface FeedOptions {
   projects: Project[];
   records?: () => Promise<Records>;
-  headroom?: Pick<Headroom, 'refresh' | 'windows' | 'history'>;
+  headroom?: Pick<Headroom, 'refresh' | 'windows' | 'history' | 'problem'>;
   armed?: (options?: ListArmed) => Promise<ArmedLoop[]>;
   now?: () => Date;
   watchMs?: number;
@@ -83,6 +83,7 @@ export class Feed {
   private readonly held: Held[];
   private readonly headroom: NonNullable<FeedOptions['headroom']>;
   private headroomReady = false;
+  private windowsError: string | undefined;
   /** Reads in flight, each shared by the looks that come while it runs. */
   private readonly reading = new Map<'records' | 'headroom', Promise<void>>();
   private readonly tails = new Map<string, EventTail>();
@@ -182,7 +183,9 @@ export class Feed {
       stopped: this.stopped(project.repo),
       passes: await passesSince(loopDir(project.repo), project.repo, from),
     })));
-    return historyPicture({ from, to, projects, windows: await this.headroom.history(from, to) });
+    // What cannot be read of the windows costs the runs and passes nothing.
+    const windows = await this.headroom.history(from, to).catch(() => []);
+    return historyPicture({ from, to, projects, windows });
   }
 
   async improve(): Promise<ImprovePicture> {
@@ -271,12 +274,17 @@ export class Feed {
   }
 
   private async readHeadroom(): Promise<void> {
+    let error: string | undefined;
     try {
       await this.headroom.refresh();
-      this.headroomReady = true;
+      error = this.headroom.problem();
     } catch (err) {
-      console.error(`The usage windows could not be read: ${describe(err)}`);
+      error = describe(err);
     }
+    if (error !== undefined && error !== this.windowsError) console.error(`The usage windows could not be read: ${error}`);
+    this.windowsError = error;
+    // Tried is read: what failed is said, not awaited.
+    this.headroomReady = true;
   }
 
   /** Never waited for by a look: an older record's checkout is asked of git, which can hang. */
@@ -461,7 +469,7 @@ export class Feed {
     const projects = this.held.map((h) => this.pictureOf(h, running, now));
     for (const id of this.tails.keys()) if (!running.has(id)) this.tails.delete(id);
     const windows = windowPictures(this.headroom.windows(), now);
-    const unread = this.headroomReady ? {} : { windowsReading: true as const };
+    const unread = !this.headroomReady ? { windowsReading: true as const } : this.windowsError !== undefined ? { windowsError: this.windowsError } : {};
     const revision = digest({ projects, windows, ...unread });
     if (revision !== this.current.revision) this.current = { revision, at: now.toISOString(), projects, windows, ...unread };
   }
