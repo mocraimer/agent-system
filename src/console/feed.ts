@@ -31,6 +31,7 @@ const OPENING = { everyMs: 200, looks: 150 };
 export interface FeedOptions {
   projects: Project[];
   records?: () => Promise<Records>;
+  headroom?: Pick<Headroom, 'refresh' | 'windows' | 'history'>;
   armed?: () => Promise<ArmedLoop[]>;
   now?: () => Date;
   watchMs?: number;
@@ -59,9 +60,12 @@ const same = <T>(a: T[], b: T[]): boolean => a.length === b.length && a.every((x
 
 export class Feed {
   private readonly held: Held[];
-  private readonly headroom = new Headroom();
+  private readonly headroom: NonNullable<FeedOptions['headroom']>;
+  private headroomReady = false;
+  /** Reads in flight, each shared by the looks that come while it runs. */
+  private readonly reading = new Map<'records' | 'headroom', Promise<void>>();
   private readonly tails = new Map<string, EventTail>();
-  private readonly options: Required<Omit<FeedOptions, 'projects'>>;
+  private readonly options: Required<Omit<FeedOptions, 'projects' | 'headroom'>>;
   private records: Records = { runs: [], scorecards: [] };
   private recordsReady = false;
   private recordsError: string | undefined;
@@ -73,7 +77,8 @@ export class Feed {
   private timer: NodeJS.Timeout | undefined;
   private ticking: Promise<void> | undefined;
 
-  constructor({ projects, ...options }: FeedOptions) {
+  constructor({ projects, headroom = new Headroom(), ...options }: FeedOptions) {
+    this.headroom = headroom;
     this.options = {
       records: consoleRecords, armed: listArmed, now: () => new Date(), watchMs: 2000, storeMs: 60_000, watchedMs: 120_000, ...options,
     };
@@ -97,9 +102,10 @@ export class Feed {
     opening.unref();
   }
 
-  /** Every project that can be read has been, and so have the records. */
+  /** The records and the usage windows have been read, and so has every project that can be. */
   private opened(): boolean {
-    return this.recordsReady && this.held.every((h) => h.project.failure() !== undefined || (h.freshness !== undefined && !h.freshness.refreshing));
+    return this.recordsReady && this.headroomReady && this.held.every((h) => h.project.failure() !== undefined
+      || (h.freshness !== undefined && !h.freshness.refreshing && !h.freshness.readingRecords));
   }
 
   async close(): Promise<void> {
@@ -154,7 +160,8 @@ export class Feed {
     return historyPicture({ from, to, projects, windows: await this.headroom.history(from, to) });
   }
 
-  improve(): ImprovePicture {
+  async improve(): Promise<ImprovePicture> {
+    await this.readRecords();
     const runs = new Map(this.records.runs.map((r) => [r.id, r]));
     const lost = new Set(this.records.runs.filter((r) => lostDispatcher(r)).map((r) => r.id));
     return improvePicture(this.held.filter((h) => h.project.repo).map(({ project, facts }) => {
@@ -208,18 +215,44 @@ export class Feed {
   }
 
   private async look(): Promise<void> {
-    await Promise.all([this.readRecords().catch(() => undefined), this.readShared()]);
+    await Promise.all([
+      this.read('records', () => this.readRecords(), this.recordsReady),
+      this.read('headroom', () => this.readHeadroom(), this.headroomReady),
+      this.readArmed(),
+    ]);
+    this.syncAll();
+  }
+
+  private syncAll(): void {
     // Not awaited: a project that answers slowly holds back only itself.
     for (const held of this.held) void this.sync(held);
     this.compose();
   }
 
-  private async readShared(): Promise<void> {
+  /**
+   * A first read of months of records takes seconds, so a look does not wait for it: the boards are
+   * shown without, and the picture is composed again when it lands. Later reads are waited for.
+   */
+  private read(what: 'records' | 'headroom', start: () => Promise<void>, ready: boolean): Promise<void> | undefined {
+    let pending = this.reading.get(what);
+    if (!pending) {
+      pending = start().catch(() => undefined).finally(() => { this.reading.delete(what); });
+      this.reading.set(what, pending);
+      if (!ready) void pending.then(() => { if (this.timer) this.syncAll(); });
+    }
+    return ready ? pending : undefined;
+  }
+
+  private async readHeadroom(): Promise<void> {
     try {
       await this.headroom.refresh();
+      this.headroomReady = true;
     } catch (err) {
       console.error(`The usage windows could not be read: ${describe(err)}`);
     }
+  }
+
+  private async readArmed(): Promise<void> {
     const stamp = fileStamp(join(stateRoot(), 'loop'));
     const armedStamp = `${stamp}|${this.held.map((h) => fileStamp(join(loopDir(h.project.repo || '-'), 'armed.json'))).join('|')}`;
     if (armedStamp === this.armedStamp) return;
@@ -362,7 +395,8 @@ export class Feed {
     const projects = this.held.map((h) => this.pictureOf(h, running, now));
     for (const id of this.tails.keys()) if (!running.has(id)) this.tails.delete(id);
     const windows = windowPictures(this.headroom.windows(), now);
-    const revision = digest({ projects, windows });
-    if (revision !== this.current.revision) this.current = { revision, at: now.toISOString(), projects, windows };
+    const unread = this.headroomReady ? {} : { windowsReading: true as const };
+    const revision = digest({ projects, windows, ...unread });
+    if (revision !== this.current.revision) this.current = { revision, at: now.toISOString(), projects, windows, ...unread };
   }
 }

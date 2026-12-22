@@ -20,6 +20,8 @@ export interface LivePicture {
   unchanged?: false;
   projects: ProjectPicture[];
   windows: WindowPicture[];
+  /** The usage windows have not been read yet: `windows` being empty says nothing. */
+  windowsReading?: true;
 }
 
 export interface ProjectPicture {

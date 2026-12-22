@@ -10,16 +10,18 @@ import type { Sandbox } from '../core/testkit.js';
 import { getPolicy, savePolicy } from '../core/admission.js';
 import { saveScorecard } from '../eval/scorecard.js';
 import { noteCurrent } from '../loop/current.js';
-import { acquireLoopLock } from '../loop/pass.js';
+import { acquireLoopLock, loopDir } from '../loop/pass.js';
 import { fixtureStoreConfig } from '../loop/testkit.js';
 import { Feed } from './feed.js';
+import { Headroom } from './headroom.js';
 import type { FeedOptions } from './feed.js';
 import type { LivePicture, LoopPicture } from './live.js';
 import type { Freshness } from './reader.js';
 import { findProjects, WorkerProject } from './projects.js';
 import { consoleRecords } from './records.js';
+import type { Records } from './records.js';
 import type { Project, ProjectConsole } from './projects.js';
-import { card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile, pull } from './testkit.js';
+import { ACCOUNT, card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile, pull } from './testkit.js';
 
 const REPO = 'example-org/larkspur';
 
@@ -135,6 +137,52 @@ describe('the live picture is kept in memory', () => {
     assert.equal((feed.live() as LivePicture).projects[0]!.records, 'reading');
   });
 
+  it('shows the boards while the records and the usage windows are still being read, then everything', async () => {
+    const root = join(dir, 'w');
+    mkdirSync(root);
+    const { path } = fixtureTargetRepo(root, fixtureStoreConfig({ typeRows: ['| `type:bug` | 3 |'] }));
+    const storeFile = join(root, 'store.json');
+    const held = snapshot({ issues: [issue(12, { body: 'b', comments: [proposal('b')] })] });
+    writeStoreFile(storeFile, held);
+    // What an earlier console saved: the board that can be shown before anything is read.
+    mkdirSync(loopDir(REPO), { recursive: true });
+    writeFileSync(join(loopDir(REPO), 'console-snapshot.json'), JSON.stringify({ ...held, account: ACCOUNT, takenAt: new Date(Date.now() - 3_600_000).toISOString() }));
+    saveRun(running('run_live', { loop: { stage: 'review', item: 'PR #1', workType: 'bug' } }));
+    savePolicy({ ...getPolicy('claude-max'), applicableWindows: ['weekly'] });
+    mkdirSync(join(box.root, 'usage-readings'), { recursive: true });
+    writeFileSync(join(box.root, 'usage-readings', `claude-max-${new Date().toISOString().replace(/[:.]/g, '-')}.json`), JSON.stringify(
+      { subscriptionId: 'claude-max', observedAt: new Date().toISOString(), source: 'fixture', windows: [{ kind: 'weekly', usedPercent: 10, vendorLabel: 'week' }] }));
+
+    // Neither read ends until the test says so.
+    let landRecords = (): void => undefined;
+    let landWindows = (): void => undefined;
+    const recordsHeld = new Promise<void>((resolve) => { landRecords = resolve; });
+    const windowsHeld = new Promise<void>((resolve) => { landWindows = resolve; });
+    const records = async (): Promise<Records> => { await recordsHeld; return consoleRecords(); };
+    const real = new Headroom();
+    const headroom = {
+      refresh: async (): Promise<void> => { await windowsHeld; await real.refresh(); },
+      windows: () => real.windows(),
+      history: (from: number, to: number) => real.history(from, to),
+    };
+    const [found] = await findProjects([{ repoPath: path, storeFile }], async () => []);
+    const feed = open({ projects: [new WorkerProject(found!, records)], records, headroom, watchMs: 3_600_000, armed: async () => [] });
+    const live = (): LivePicture => feed.live() as LivePicture;
+    const shown = (l: LivePicture): unknown[] => {
+      const p = l.projects[0]!;
+      return [p.store.state, p.records, p.waiting.count, p.stations.flatMap((s) => s.runs.map((r) => r.id)), l.windows.length, l.windowsReading];
+    };
+
+    const early = await until(live, (l) => l.projects[0]!.waiting.count === 1);
+    assert.deepEqual(shown(early), ['saved', 'reading', 1, [], 0, true]);
+    landRecords();
+    landWindows();
+    const all = await until(live, (l) => l.projects[0]!.records === 'ready' && l.windowsReading === undefined
+      && l.projects[0]!.store.state === 'fresh' && l.projects[0]!.stations.some((s) => s.runs.length > 0));
+    assert.deepEqual(shown(all), ['fresh', 'ready', 1, ['run_live'], 1, undefined]);
+    assert.notEqual(all.revision, early.revision);
+  });
+
   it('moves its revision within five seconds of a new run record', async () => {
     const feed = open({ projects: [noting([])], armed: async () => [] });
     const before = await until(() => feed.live() as LivePicture, (p) => p.projects[0]!.records === 'ready');
@@ -198,7 +246,7 @@ describe('the live picture is kept in memory', () => {
     assert.ok(points.length > 150 && points.length <= 201, `${points.length} points`);
     assert.equal(points.at(-1)![1], 1, 'the newest reading of the last slice');
 
-    const improve = feed.improve();
+    const improve = await feed.improve();
     assert.deepEqual(improve.projects[0]!.stages.map((s) => [s.stage, s.variants[0]!.marks.map((m) => m.run)]), [['shape', ['run_live']]]);
     assert.deepEqual(improve.projects[0]!.proposals.map((o) => o.ref), ['PR #41']);
   });

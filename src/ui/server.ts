@@ -61,7 +61,7 @@ export interface ConsoleFeed {
   project(id: string): { console: ProjectRoutes } | undefined;
   live(since?: string): LiveAnswer;
   history(hours: number): Promise<HistoryPicture>;
-  improve(): ImprovePicture;
+  improve(): Promise<ImprovePicture>;
   run(id: string, runId: string): Promise<RunDetail | undefined>;
   /** An action went through this project: its store is read again. */
   acted(id: string): Promise<void>;
@@ -360,7 +360,7 @@ async function feedRead(ctx: RequestContext, options: HandlerOptions): Promise<b
     if (!HISTORY_HOURS.includes(hours)) throw new HttpError(422, 'invalid-hours', `hours must be ${HISTORY_HOURS.join(', ')}.`);
     return send(await feed.history(hours));
   }
-  if (path === '/api/improve') return send(requireFeed(options).improve());
+  if (path === '/api/improve') return send(await requireFeed(options).improve());
 
   const match = PROJECT_PATH.exec(path);
   if (!match) return false;

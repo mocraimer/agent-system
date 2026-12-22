@@ -328,7 +328,7 @@ describe('console routes act only through the console command layer', () => {
     project: (id) => (commands && id === 'larkspur' ? { console: commands } : undefined),
     live: (since) => (since === picture.revision ? { revision: picture.revision, at: picture.at, unchanged: true } : picture),
     history: async (hours) => ({ from: String(hours), to: 'now', projects: [], windows: [] }),
-    improve: () => ({ projects: [] }),
+    improve: async () => ({ projects: [] }),
     run: async (id, runId) => (id === 'larkspur' && runId === 'run_abc' ? detail : undefined),
     acted: async (id) => { acted.push(id); },
     start: () => commands?.start(),
