@@ -252,14 +252,17 @@ export function documents(data, item) {
   docs.push(...(data.evidence || []).map((evidence, i) => ({
     key: `${evidence.kind}-${i}`, heading: EVIDENCE_HEADING[evidence.kind] || 'Evidence', text: evidence.text,
     current: evidence.current, at: evidence.createdAt,
+    // The text reads without the loop's markers, so what the review's marker states is said above it.
+    note: evidence.kind === 'review' && data.review?.commentId === evidence.commentId ? data.review.marker : undefined,
   })));
-  if (!docs.length && data.review) docs.push({ key: 'review', heading: 'Review and findings', text: data.review.text });
+  if (!docs.length && data.review) docs.push({ key: 'review', heading: 'Review and findings', text: data.review.text, note: data.review.marker });
   if (docs.length) {
     return docs.map((doc) => h('section', { class: 'document', 'data-key': `${item.ref}-${doc.key}`, 'aria-label': doc.heading },
       h('h2', null, doc.heading,
         doc.current === undefined ? null : h('span', { class: `currency ${doc.current === true ? 'yes' : doc.current === false ? 'no' : 'unknown'}` },
           doc.current === true ? 'current' : doc.current === false ? 'outdated' : 'not confirmed current'),
         doc.at ? h('span', { class: 'posted' }, `${age(ctx.now() - Date.parse(doc.at))} ago`) : null),
+      doc.note ? h('p', { class: 'dim mono', 'data-key': 'note' }, doc.note) : null,
       h('div', { class: 'prose', 'data-keep': true }, markdown(doc.text))));
   }
   if (data.item.action === 'answer-escalation' && item.url) {
