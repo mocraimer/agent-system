@@ -73,6 +73,15 @@ const running = (id: string, over: Partial<RunRecord> = {}): RunRecord => ({
 });
 
 describe('the live picture is kept in memory', () => {
+  it('answers with the time it was asked, moved or not', async () => {
+    let clock = Date.parse('2026-09-18T12:00:00.000Z');
+    const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [], now: () => new Date(clock) });
+    const first = await until(() => feed.live() as LivePicture, (l) => l.projects[0]!.store.state === 'fresh', 5000);
+    clock += 3_600_000;
+    assert.deepEqual(feed.live(first.revision), { revision: first.revision, at: '2026-09-18T13:00:00.000Z', unchanged: true });
+    assert.equal(feed.live().at, '2026-09-18T13:00:00.000Z');
+  });
+
   it('sees a loop only while the process that holds it runs, in this boot', async () => {
     const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
     const state = (): string => (feed.live() as LivePicture).projects[0]!.loop.state;
@@ -93,7 +102,8 @@ describe('the live picture is kept in memory', () => {
     assert.deepEqual(first.projects.map((p) => [p.id, p.store.state, p.records]), [['larkspur', 'fresh', 'ready']]);
     await sleep(40);
     // Time passing alone moves nothing.
-    assert.deepEqual(feed.live(first.revision), { revision: first.revision, at: first.at, unchanged: true });
+    const again = feed.live(first.revision);
+    assert.deepEqual([again.revision, again.unchanged], [first.revision, true]);
     await until(() => asked.filter((a) => a === 'behind').length, (n) => n >= 2);
 
     await sleep(400);

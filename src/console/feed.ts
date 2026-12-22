@@ -101,11 +101,13 @@ export class Feed {
     return this.held.find((h) => h.project.id === id)?.project;
   }
 
-  /** Answered from memory. */
+  /** Answered from memory, at the time of asking: the page counts every age from `at`. */
   live(since?: string): LiveAnswer {
-    this.polled = this.options.now().getTime();
-    const { revision, at } = this.current;
-    return since === revision ? { revision, at, unchanged: true } : this.current;
+    const now = this.options.now();
+    this.polled = now.getTime();
+    const { revision } = this.current;
+    const at = now.toISOString();
+    return since === revision ? { revision, at, unchanged: true } : { ...this.current, at };
   }
 
   /** An action was taken through this project: read its store again now. */
