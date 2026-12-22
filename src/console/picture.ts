@@ -5,7 +5,7 @@ import type { RunRecord } from '../core/run.js';
 import type { UsageReading } from '../core/usage.js';
 import { ageSeconds, resetInstant, windowOf } from '../core/usage.js';
 import type { Scorecard } from '../eval/scorecard.js';
-import type { LoopPolicy } from '../loop/policy.js';
+import type { LoopPolicy, Tier } from '../loop/policy.js';
 import { resolveStopLine, tierRowsOf } from '../loop/policy.js';
 import type { LoopState, PassReport } from '../loop/supervisor.js';
 import { trustReport } from '../loop/trust.js';
@@ -438,6 +438,12 @@ export function improvePicture(projects: ImproveInput[]): ImprovePicture {
   return { projects: projects.map(improveProject) };
 }
 
+/** The review stage runs on its ladder, at the efforts the size table gives; every other stage on its tier rows. */
+function tiersNamed(policy: LoopPolicy | undefined, stage: StageName): Tier[] {
+  if (!policy) return [];
+  return stage === 'review' ? [...policy.reviewLadder, ...policy.effortBands] : policy.stageTiers.get(tierRowsOf(stage)) ?? [];
+}
+
 function improveProject(p: ImproveInput): ImprovePicture['projects'][number] {
   const stopped = new Set(p.cards.flatMap((c) => c.stops?.map((s) => s.runId) ?? []));
   const verdictOf = new Map<string, VerdictRecord>();
@@ -457,7 +463,7 @@ function improveProject(p: ImproveInput): ImprovePicture['projects'][number] {
       variants.set(stage, ofStage);
       const variant = ofStage.get(key) ?? {
         provider: providerOf(run.runtime), model: modelOf(run), ...effortOf(run), ...(prompt ? { prompt } : {}),
-        inUse: (p.policy?.stageTiers.get(tierRowsOf(stage)) ?? []).some((t) => t.model === modelOf(run) && t.effort === run.settings.resolved.effort),
+        inUse: tiersNamed(p.policy, stage).some((t) => t.model === modelOf(run) && t.effort === run.settings.resolved.effort),
         marks: [],
       };
       ofStage.set(key, variant);

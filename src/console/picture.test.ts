@@ -323,4 +323,15 @@ describe('the deeper views', () => {
     assert.deepEqual(p.proposals, [{ ref: 'PR #5', title: 'improve review', url: 'https://github.com/example-org/larkspur/pull/5', stage: 'review' }]);
     assert.deepEqual(p.trust.map((t) => [t.workType, t.stopAfter, t.stages.map((s) => s.stage)]), [['bug', 'review', ['review']]]);
   });
+  it('counts a review model as in use from the review ladder and its effort by size', () => {
+    const policy = parseStoreConfig(fixtureStoreConfig({ effortBandRows: ['| pi-local | model-other-1 | low | 10 | any | 0 | 1 |'] }));
+    const inUse = (model: string, effort: string): boolean => {
+      const r = ended('review', 10, { settings: { requested: { model, effort }, resolved: { model, effort }, observed: { model: 'unknown', effort: 'unknown' } } });
+      return improvePicture([{
+        id: 'larkspur', repo: 'example-org/larkspur', cards: [card('card_a', { stage: 'review', item: 'PR #1', workType: 'bug' }, { runIds: [r.id] })],
+        runs: new Map([[r.id, r]]), lost: new Set(), policy, verdicts: [], pulls: [],
+      }]).projects[0]!.stages[0]!.variants[0]!.inUse;
+    };
+    assert.deepEqual([inUse('model-other-1', 'high'), inUse('model-other-1', 'low'), inUse('model-other-2', 'low')], [true, true, false]);
+  });
 });
