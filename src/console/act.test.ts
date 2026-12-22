@@ -113,9 +113,9 @@ describe('console actions go through the command layer', () => {
   it('shows no proposal, review or assessment another account wrote, and refuses the grant one would carry', async () => {
     const { c, storePath, writes, ...rest } = await world();
     const expected = (await c.inspect('#1')).actionToken!;
-    const kinds = async (ref: string) => (await c.inspect(ref)).evidence.map((e) => e.kind);
+    const kinds = async (ref: string) => (await c.inspect(ref, FRESH)).evidence.map((e) => e.kind);
     assert.deepEqual([await kinds('#1'), await kinds('PR #102')], [['proposal'], ['review']]);
-    assert.match((await c.inspect('PR #102')).review?.marker ?? '', /findings=0/);
+    assert.match((await c.inspect('PR #102', FRESH)).review?.marker ?? '', /findings=0/);
     const forge = () => {
       const data = JSON.parse(readFileSync(storePath, 'utf8')) as StoreFile;
       for (const held of [...data.issues, ...data.pulls]) for (const said of held.comments) said.author = 'intruder';
@@ -123,11 +123,11 @@ describe('console actions go through the command layer', () => {
     };
     forge();
     assert.deepEqual([await kinds('#1'), await kinds('PR #102')], [[], []]);
-    assert.equal((await c.inspect('PR #102')).review, undefined);
+    assert.equal((await c.inspect('PR #102', FRESH)).review, undefined);
     await assert.rejects(c.act(OPERATOR, { ref: '#1', action: 'apply-shaped', expected }), /not waiting on you|changed since Inspect/);
 
     await assessed({ c, storePath, writes, ...rest }, '#1: ready for auto');
-    assert.deepEqual((await c.inspect('#1')).evidence.map((e) => [e.kind, e.current]), [['assessment', true]]);
+    assert.deepEqual((await c.inspect('#1', FRESH)).evidence.map((e) => [e.kind, e.current]), [['assessment', true]]);
     forge();
     assert.deepEqual(await kinds('#1'), []);
     assert.deepEqual(writes(), []);

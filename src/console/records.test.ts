@@ -69,6 +69,8 @@ describe('the console record cache', () => {
   it('stats nothing but the directory and the running runs while the directory has not moved', async () => {
     writeJson(join(dir, 'a.json'), run('a'));
     writeJson(join(dir, 'b.json'), run('b', 'running'));
+    // So the rename below moves the mtime: on the fake clock no real time passes between the writes.
+    age();
     const { read, wait } = counted();
     await read();
     wait();
