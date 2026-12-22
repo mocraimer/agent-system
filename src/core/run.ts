@@ -149,8 +149,23 @@ export function dispatchOwnerPresent(run: RunRecord): boolean {
   }
 }
 
+/**
+ * Whether a run that ended on a usage limit or a setup gap is known to have stopped.
+ *
+ * Only a dispatch whose adapter returned writes an end, no owner and one of these
+ * statuses on a dispatched run. Local Claude returns them once its process exited or
+ * never started; the cloud adapters return `setup-blocked` before they submit
+ * anything. Pi is the exception: an older version could record `setup-blocked` with
+ * Pi already started, and only an operator's stop attestation settles that record.
+ */
+export function endedBlocked(run: RunRecord): boolean {
+  return run.runtimeDispatched === true && run.endedAt !== undefined && run.dispatchOwner === undefined
+    && (run.status === 'quota-waiting' || (run.status === 'setup-blocked' && run.runtime !== 'pi-local'));
+}
+
 /** Includes uncertain effects, not just a worker still being watched. */
 export function holdsRunCapacity(run: RunRecord): boolean {
+  if (endedBlocked(run)) return false;
   return run.status === 'running' || run.status === 'remote-uncertain'
     || (run.runtimeDispatched === true && ![
       'completed', 'checks-failed', 'refused', 'unsupported-settings', 'attempts-exhausted',

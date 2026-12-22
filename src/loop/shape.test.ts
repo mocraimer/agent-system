@@ -131,6 +131,17 @@ describe('the shape stage, when the store lets it grant', () => {
     assert.ok((t.store.commentsBy.get(9) ?? []).some((c) => c.body.startsWith(SHAPE_QUESTIONS_MARKER) && /no usable verdict 2 times/.test(c.body)));
   });
 
+  it('names its cause when a review gives no verdict, and lists the other family it passed over', async () => {
+    const causes = async (t: ReturnType<typeof setup>) =>
+      ((await t.pass()).stages[0]?.items.find((i) => i.ref === '#9')?.causes ?? []).map((c) => [c.key, c.runtime, c.passedOver === true]);
+    assert.deepEqual(await causes(setup('auto', () => 'No verdict line.')), [['the shape review gave no usable verdict', 'pi-local', false]]);
+    assert.deepEqual(await causes(setup('auto', () => undefined)), [['the shape run on pi-local finished without output', 'pi-local', false]]);
+    const t = setup('auto', () => 'No verdict line.');
+    t.commands.deniedRuntimes.add('pi-local');
+    const [over, own] = await causes(t);
+    assert.deepEqual([over!.slice(1), own], [['pi-local', true], ['the shape review gave no usable verdict', 'claude-local', false]]);
+  });
+
   it('counts no attempt for a review that never reached a runtime', async () => {
     const t = setup('auto', () => CLEAN_SIMPLE);
     t.commands.deniedRuntimes.add('pi-local');

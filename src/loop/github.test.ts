@@ -224,16 +224,24 @@ process.stdout.write('7');
   // The recorded line, with placeholder names; Pi prints the extension's whole path.
   const line = (home: string) => `Error: Failed to load extension "${home}/pi-plugins/packages/extensions/btw/index.ts": requires Pi 1.0.0 or newer; running Pi is 0.99.2.`;
 
-  it('names no home directory in any comment or issue, and keeps the rest of the line word for word', async () => {
+  it('names no home directory in any comment, issue or pull request, and keeps the rest of the line word for word', async () => {
     const store = new GhStore('owner/repo');
     const body = `Pi exited at startup: ${line('/home/operator')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is /home/operator.`;
     const published = `Pi exited at startup: ${line('~')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is ~.`;
     for (const write of [
       () => store.createComment(1, body), () => store.updateComment(1, body),
       () => store.createIssue({ title: 't', body, labels: [] }), () => store.updateIssueBody(1, body),
+      () => store.createPull({ base: 'main', head: 'dev', title: 't', body }), () => store.updatePullBody(1, body),
     ]) {
       await write();
       assert.equal(sent(), published);
+    }
+    const title = (): string => (JSON.parse(readFileSync(join(dir, 'body.json'), 'utf8')) as { title: string }).title;
+    for (const write of [
+      () => store.createIssue({ title: `no ${homedir()}/x`, body, labels: [] }), () => store.createPull({ base: 'main', head: 'dev', title: `no ${homedir()}/x`, body }),
+    ]) {
+      await write();
+      assert.equal(title(), 'no ~/x');
     }
   });
 

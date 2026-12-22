@@ -1062,7 +1062,7 @@ describe('the sweep stage', () => {
 });
 
 describe('the supervisor', () => {
-  it('calls a stage stalled after the configured passes with nothing produced, and opens one issue for it', async () => {
+  it('calls a stage stalled after the configured passes with nothing produced, and opens one issue for each cause', async () => {
     const store = new FakeStore();
     store.addIssue({ number: 1, labels: ['effort', 'effort:home'] });
     store.addIssue({ number: 20, labels: ['type:bug', 'effort:home'] });
@@ -1079,8 +1079,8 @@ describe('the supervisor', () => {
     const third = await runPass(d, { dryRun: false, stages: ['review'] });
     assert.equal(third.classification, 'stalled');
     const opened = store.writes.filter((w) => w.kind === 'issue');
-    assert.equal(opened.length, 1, 'the same stall does not become two issues');
-    assert.equal(store.writes.filter((w) => w.kind === 'update-issue' && w.target === opened[0]!.target).length, 1);
+    assert.equal(opened.length, 2, 'one for each runtime that refused, and the third pass opens no more');
+    for (const { target } of opened) assert.equal(store.writes.filter((w) => w.kind === 'update-issue' && w.target === target).length, 1);
   });
 });
 

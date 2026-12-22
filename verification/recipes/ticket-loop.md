@@ -37,6 +37,11 @@ merge grant in place; and the shape stage's review and labels where the `shape g
 (`shape.test.ts`: each verdict to its labels, questions comment and state line, the review retry, the
 reshape after a person removes `loop:needs-human`, no `auto` on a same-family review, and nothing new
 with the row missing or `none`).
+A refusal with a known end is `waiting` and moves no stall streak: a missing grant, or a window whose
+reset will let the job in. Any other cause stalls, except a runtime that cannot start: its own issue
+covers it, and an item stalls on whatever else holds it. Each cause has one issue, however its numbers
+move. Its title names the stage and the cause, with no local path. Its body lists each item with the
+reason every option gave. An issue closes only after two passes that could have shown its cause and did not.
 
 ### dry-run-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js loop --repo "$VERIFY_TARGET_REPO" --once --dry-run`

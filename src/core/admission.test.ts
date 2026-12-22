@@ -316,6 +316,19 @@ describe('reservations', () => {
     assert.equal(activeReservations(SUB)[0]?.state, 'outstanding');
   });
 
+  it('says which part of the reserved room belongs to runs with an unconfirmed end', async () => {
+    box = sandbox();
+    const est = { ...ESTIMATE, fiveHourPercent: 10, uncertaintyPercent: 1 };
+    const take = (runId: string) => admit(req({ taskId: `task_${runId}`, runId, estimate: est, readUsage: () => ({ ok: true, reading: reading(5, 5) }) }));
+    const first = await take('run_a');
+    const second = await take('run_b');
+    assert.equal(second.windows[0]?.outstanding, undefined, 'a run in flight is not one with an unconfirmed end');
+    markOutstanding(first.reservationId!, 'its end was not confirmed');
+    const five = (await take('run_c')).windows.find((w) => w.kind === 'five-hour')!;
+    assert.equal(five.reservedPercent, 22);
+    assert.deepEqual(five.outstanding, { percent: 11, runs: ['run_a'] });
+  });
+
   for (const transition of [markOutstanding, releaseReservation]) {
     it(`${transition.name} leaves a released reservation unchanged`, async (t) => {
       box = sandbox();

@@ -1,5 +1,6 @@
-import { chooseOption, HUMAN_LABEL, noOption, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
-import type { ChoiceRequest } from '../context.js';
+import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
+import type { Choice, ChoiceRequest } from '../context.js';
+import { passedOver, stageCause } from '../causes.js';
 import type { Comment, Issue } from '../github.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, SHAPED_LABEL } from '../labels.js';
 import { parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER } from '../markers.js';
@@ -99,7 +100,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
         } else {
           const picked = await chooseOption(ctx, request);
           if (!picked.tier) return noOption(picked);
-          const shaped = await draftProposal(ctx, issue, picked.tier, taskId, stopLine.workType, stopLine.rung);
+          const shaped = await draftProposal(ctx, issue, { ...picked, tier: picked.tier }, taskId, stopLine.workType, stopLine.rung);
           if ('produced' in shaped) return shaped;
           draft = fit(shaped.draft, DRAFT_CHARS);
           shapeState = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
@@ -137,8 +138,9 @@ export function nextStep(grants: ShapeGrants, proposal: Comment | undefined, cur
 }
 
 async function draftProposal(
-  ctx: PassContext, issue: Issue, tier: Tier, taskId: string, workType: string, stopLine: number,
+  ctx: PassContext, issue: Issue, choice: Choice & { tier: Tier }, taskId: string, workType: string, stopLine: number,
 ): Promise<{ draft: string } | ActResult> {
+  const { tier } = choice;
   const dir = worktreeDir(ctx, `shape-${issue.number}`);
   await ctx.repo.addWorktree(dir, ctx.policyRef);
   try {
@@ -149,7 +151,7 @@ async function draftProposal(
       prompt: shapePrompt({ repo: ctx.slug, issue, outputPath: out }),
     });
     const draft = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
-    if (!draft) return { produced: false, summary: `no proposal: ${whyNot(result)}`, ...(result.runtimeDispatched ? {} : { blocked: whyNot(result) }) };
+    if (!draft) return { produced: false, summary: `no proposal: ${whyNot(result)}`, ...noResult('shape', tier, result, choice) };
     return { draft };
   } finally {
     await ctx.repo.removeWorktree(dir);
@@ -185,8 +187,9 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   if (!picked.tier) {
     const same = options.filter((t) => familyOf(t.runtime) === r.state.shaper);
     const fallback = await chooseOption(ctx, { ...base, options: same });
-    if (!fallback.tier) return noOption({ ...picked, reason: `${picked.reason ?? 'no other-family tier'}; same family: ${fallback.reason ?? 'none'}` });
-    picked = fallback;
+    const causes = [...picked.causes ?? [], ...fallback.causes ?? []];
+    if (!fallback.tier) return noOption({ ...picked, causes, reason: `${picked.reason ?? 'no other-family tier'}; same family: ${fallback.reason ?? 'none'}` });
+    picked = { ...fallback, causes };
     independent = false;
   }
   const tier = picked.tier!;
@@ -195,6 +198,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   const dir = worktreeDir(ctx, `shape-review-${r.issue.number}`);
   await ctx.repo.addWorktree(dir, ctx.policyRef);
   let text: string | undefined;
+  let unread: Pick<ActResult, 'causes' | 'heldBy'> = { causes: [...passedOver(picked.causes), stageCause('the shape review gave no usable verdict', tier)] };
   try {
     const out = outputPath(ctx, taskId);
     const result = await runModel(ctx, {
@@ -204,8 +208,9 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
       prompt: shapeReviewPrompt({ repo: ctx.slug, issue: r.issue, proposal: r.draft, grantRuleHeading: GRANT_RULE_HEADING, outputPath: out }),
     });
     // A review that never reached a runtime is not an attempt: the next pass asks again.
-    if (!result.runtimeDispatched) return { produced: false, summary: `review not dispatched: ${whyNot(result)}`, blocked: whyNot(result) };
+    if (!result.runtimeDispatched) return { produced: false, summary: `review not dispatched: ${whyNot(result)}`, ...noResult('shape', tier, result, picked) };
     text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
+    if (text === undefined) unread = noResult('shape', tier, result, picked);
   } finally {
     await ctx.repo.removeWorktree(dir);
   }
@@ -220,7 +225,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     const attempts = r.state.attempts + 1;
     if (attempts < SHAPE_REVIEW_ATTEMPTS) {
       await write({ ...r.state, attempts });
-      return { produced: false, summary: `review by ${tierLabel(tier)} gave no usable verdict (attempt ${attempts} of ${SHAPE_REVIEW_ATTEMPTS}); the next pass reviews again` };
+      return { produced: false, summary: `review by ${tierLabel(tier)} gave no usable verdict (attempt ${attempts} of ${SHAPE_REVIEW_ATTEMPTS}); the next pass reviews again`, ...unread };
     }
     const asked = await askPerson(ctx, r.issue.number, [], [`The shape review gave no usable verdict ${attempts} times. Read the proposal, correct the ticket if it needs it, and remove \`${NEEDS_HUMAN_LABEL}\` to have it shaped again.`], text);
     await write({ ...r.state, state: 'needs-human', attempts, labels: [NEEDS_HUMAN_LABEL], reviewer, independent });

@@ -150,11 +150,10 @@ export interface StoreWriter {
 
 export type Store = StoreReader & StoreWriter;
 
-/** Run `gh`, optionally feeding stdin, and return stdout. */
 /**
  * A text as it may leave this machine: the home directory becomes `~` and nothing else
  * changes, so a runtime's own error line stays recognisable without naming the operator's
- * account. Every comment and issue body goes through here; the local pass log does not.
+ * account. Every comment, title and body goes through here; the local pass log does not.
  */
 export function publishable(text: string, home = homedir()): string {
   const prefix = home.replace(/\/+$/, '');
@@ -162,6 +161,7 @@ export function publishable(text: string, home = homedir()): string {
   return text.replace(new RegExp(`(?<![\\w.-])${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-]|\\.\\w)`, 'g'), '~');
 }
 
+/** Run `gh`, optionally feeding stdin, and return stdout. */
 export function runGh(args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn('gh', args, { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -437,7 +437,7 @@ export class GhStore implements Store {
 
   async createIssue(input: { title: string; body: string; labels: string[] }): Promise<number> {
     const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/issues`, '--input', '-', '--jq', '.number'],
-      JSON.stringify({ ...input, body: publishable(input.body) }));
+      JSON.stringify({ ...input, title: publishable(input.title), body: publishable(input.body) }));
     return Number(out.trim());
   }
 
@@ -446,12 +446,13 @@ export class GhStore implements Store {
   }
 
   async createPull(input: { base: string; head: string; title: string; body: string }): Promise<number> {
-    const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/pulls`, '--input', '-', '--jq', '.number'], JSON.stringify(input));
+    const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/pulls`, '--input', '-', '--jq', '.number'],
+      JSON.stringify({ ...input, title: publishable(input.title), body: publishable(input.body) }));
     return Number(out.trim());
   }
 
   async updatePullBody(number: number, body: string): Promise<void> {
-    await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/pulls/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body }));
+    await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/pulls/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }));
   }
 
   async addLabel(number: number, label: string): Promise<void> {

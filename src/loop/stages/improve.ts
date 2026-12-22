@@ -15,12 +15,13 @@ import { derivationContext, verdictsFor } from '../../console/verdicts.js';
 import type { RuntimeId } from '../../core/authority.js';
 import { getRun } from '../../core/run.js';
 import type { Store } from '../github.js';
-import { chooseOption, noOption, outputPath, readOutput, runModel, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, noOption, noResult, outputPath, readOutput, runModel, whyNot, worktreeDir } from '../context.js';
 import type { LoopPolicy, Sourced, Tier } from '../policy.js';
 import { parseStoreConfig, PolicyError, STORE_CONFIG_PATH, tierRowsOf } from '../policy.js';
 import type { PromptStage } from '../prompts.js';
 import { improvePrompt, promptDigestOf, promptTemplate, promptTemplatePath, PROMPT_STAGES, renderTemplate } from '../prompts.js';
-import type { Item, PassContext, StagePlan } from '../types.js';
+import { stageCause } from '../causes.js';
+import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
 
 /**
  * The improve stage: from the loop's own scorecards, pick the one knob — a stage
@@ -305,7 +306,7 @@ export async function planImprove(ctx: PassContext, deps: ImproveDeps | undefine
   return plan;
 }
 
-async function actOnKnob(ctx: PassContext, deps: ImproveDeps, row: KnobRow, template: PromptStage, settings: ImproveSettings, ranked: KnobRow[]): Promise<{ produced: boolean; summary: string; blocked?: string }> {
+async function actOnKnob(ctx: PassContext, deps: ImproveDeps, row: KnobRow, template: PromptStage, settings: ImproveSettings, ranked: KnobRow[]): Promise<ActResult> {
   const taskId = `loop-improve-${slugOf(row.key).slice(0, 60)}-${Date.now().toString(36)}`;
   const picked = await chooseOption(ctx, { stage: 'improve', subject: `knob ${row.key}`, taskId, actions: ['review'] });
   if (!picked.tier) return noOption(picked);
@@ -324,14 +325,20 @@ async function actOnKnob(ctx: PassContext, deps: ImproveDeps, row: KnobRow, temp
     }),
   });
   const text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
-  if (!text) return { produced: false, summary: `no draft: ${whyNot(result)}`, ...(result.runtimeDispatched ? {} : { blocked: whyNot(result) }) };
+  if (!text) return { produced: false, summary: `no draft: ${whyNot(result)}`, ...noResult('improve', tier, result, picked) };
   let draft: Draft;
   try {
     draft = parseDraft(text, current);
   } catch (err) {
-    return { produced: false, summary: `the draft was refused: ${err instanceof Error ? err.message : String(err)}` };
+    const why = err instanceof Error ? err.message : String(err);
+    // The error quotes the draft in brackets, or as the kind it names; those words are the model's and leave the key.
+    const refused = err instanceof SyntaxError ? 'it is not valid JSON' : why.replace(/ is [\s\S]*, not prompt or tier$/, ' is not prompt or tier').split(' (', 1)[0]!;
+    return { produced: false, summary: `the draft was refused: ${why}`, causes: [stageCause(`the improve draft was refused: ${refused}`, tier)] };
   }
-  if (draft.kind === 'tier' && !tierRow) return { produced: false, summary: `the draft proposes a tier, but the ${row.stage} stage has no tier row to change` };
+  if (draft.kind === 'tier' && !tierRow) {
+    const why = `the draft proposes a tier, but the ${row.stage} stage has no tier row to change`;
+    return { produced: false, summary: why, causes: [stageCause(why, tier)] };
+  }
 
   const trial = await trials(ctx, deps, row, template, draft);
   const body = renderImproveBody({ ctx, deps, row, draft, trial, settings, ranked, taskId, runId: result.run?.id });

@@ -1,4 +1,5 @@
-import { chooseOption, HUMAN_LABEL, noOption, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir } from '../context.js';
+import { passedOver, refusalCauses, stageCause } from '../causes.js';
 import type { ChoiceRequest } from '../context.js';
 import { findingsAcceptedAt, markerAt, newestReview, reviewMatchesBody } from '../markers.js';
 import { rung, stageOptions } from '../policy.js';
@@ -62,9 +63,15 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
       triggerSource: ctx.triggerSource, taskId,
     });
     // Merging is a person's grant: with no option's runtime holding it, the check would run for nothing.
-    const denials = options.map((o) => mergeAuthority(o.runtime)).filter((a) => !a.allowed);
+    const denials = options.flatMap((tier) => {
+      const asked = mergeAuthority(tier.runtime);
+      return asked.allowed ? [] : [{ tier, outcome: asked.outcome }];
+    });
     if (denials.length === options.length) {
-      plan.items.push({ ref, stopLine, decision: { kind: 'blocked', reason: `no authority for merge-dev: ${denials[0]!.outcome.summary}` } });
+      plan.items.push({ ref, stopLine, decision: {
+        kind: 'blocked', reason: `no authority for merge-dev: ${denials[0]!.outcome.summary}`,
+        causes: denials.flatMap((d) => refusalCauses('merge', d.tier, { ...d.outcome, by: 'authority', actions: ['merge-dev'] })),
+      } });
       continue;
     }
     const request: ChoiceRequest = { stage: 'merge', subject: ref, taskId, actions: ['review'], alsoAuthorized: ['merge-dev'] };
@@ -87,7 +94,10 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
           });
           const verdict = result.outcome.kind === 'completed' ? readOutput(undefined, result) : undefined;
           if (!checkPrPassed(verdict)) {
-            return { produced: false, summary: `check-pr did not pass: ${verdict ? verdict.split('\n').slice(0, 4).join(' ') : whyNot(result)}`, ...(result.runtimeDispatched ? {} : { blocked: whyNot(result) }) };
+            return {
+              produced: false, summary: `check-pr did not pass: ${verdict ? verdict.split('\n').slice(0, 4).join(' ') : whyNot(result)}`,
+              ...(verdict ? { causes: [...passedOver(picked.causes), stageCause('check-pr did not pass', tier)] } : noResult('merge', tier, result, picked)),
+            };
           }
 
           // Re-read the PR and review after check-pr. A body-only edit cannot
@@ -102,7 +112,7 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
             return { produced: false, summary: 'the pull request changed between the check and the merge; the next pass reads it again' };
           }
           const recheck = mergeAuthority(tier.runtime);
-          if (!recheck.allowed) return { produced: false, summary: 'merge-dev authority was withdrawn', blocked: recheck.outcome.summary };
+          if (!recheck.allowed) return { produced: false, summary: 'merge-dev authority was withdrawn', blocked: recheck.outcome.summary, causes: refusalCauses('merge', tier, { ...recheck.outcome, by: 'authority', actions: ['merge-dev'] }) };
 
           await ctx.store.mergePull(pr.number, head, { into: ctx.base, never: releaseBranch });
           const at = new Date().toISOString();

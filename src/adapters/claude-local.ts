@@ -217,7 +217,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
           taskId: input.taskId,
           runId: input.runId,
           summary: 'Claude refused the run on a usage or rate limit.',
-          nextAction: 'Wait for the window to reset (`agentsys usage --runtime claude-local`), then dispatch again. This did not spend an attempt.',
+          nextAction: 'Wait for the window to reset (`agentsys usage --runtime claude-local`), then dispatch again. This run counts as one of the task\'s attempts.',
           details,
         },
       };

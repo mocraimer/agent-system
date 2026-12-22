@@ -1,4 +1,4 @@
-import { chooseOption, noOption, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { rung, stageOptions } from '../policy.js';
 import { assessPrompt } from '../prompts.js';
@@ -88,7 +88,7 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
             }),
           });
           const text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
-          if (!text) return { produced: false, summary: `no assessment: ${whyNot(result)}`, ...(result.runtimeDispatched ? {} : { blocked: whyNot(result) }) };
+          if (!text) return { produced: false, summary: `no assessment: ${whyNot(result)}`, ...noResult('assess', tier, result, picked) };
           const id = await post(text);
           ctx.commands.recordLoop(taskId, { stage: 'assess', item: `#${tracking.number}`, workType: 'tracking', wrote: `comment ${id}` });
           return { produced: true, summary: `assessment comment ${id} ${prior ? 'updated' : 'posted'}, fingerprint ${short(decision.fingerprint)}` };
