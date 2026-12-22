@@ -1,7 +1,7 @@
 /* The narrow screen's map: each line turned on its side, one row per station. */
 import { age, h } from './draw.js';
 import { askWords, capsuleFace, foldedMark, itemNumber, runName, runTimes, runWord, splitRuns } from './marks.js';
-import { headRows, lineClass, oldestWaiting } from './map.js';
+import { headRows, lineClass, loopClass, oldestWaiting } from './map.js';
 
 function pileButton(project, st, at, now, oldestAt) {
   const pile = at === 'held' ? st.held : st.pile;
@@ -54,7 +54,7 @@ function station(project, index, st, now, oldestAt) {
 export function drawStrips({ width, projects, now }) {
   const oldestAt = oldestWaiting(projects)?.at;
   return projects.map((project, index) => h('section', {
-    class: `strip-line ${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${project.loop.state === 'not-armed' ? ' unarmed' : ''}`, 'data-key': project.id, 'aria-label': project.name,
+    class: `strip-line ${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${loopClass(project)}`, 'data-key': project.id, 'aria-label': project.name,
   },
   h('div', { class: 'line-head', 'data-key': 'head' }, headRows(project, index, now, { strip: true, width: Math.min(width - 32, 360) })),
   h('ol', { class: 'stops', 'data-key': 'stops' }, project.stations.map((st) => station(project, index, st, now, oldestAt)))));

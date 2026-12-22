@@ -23,6 +23,9 @@
 .unarmed .siding-track { stroke-width: 2; opacity: .45; }
 .unarmed .depot { opacity: .45; }
 .station.unarmed:not(.flagged, .passing, .paused) i { border-width: 2px; opacity: .55; }
+/* The loop's state cannot be told: a dotted line, neither running nor switched off. */
+.unsure .track { stroke-dasharray: 3 5; }
+.unsure .siding-track { stroke-dasharray: 2 4; }
 .stem { stroke: var(--you); stroke-width: 3; }
 .stem.held { stroke-width: 2; stroke-dasharray: 4 3; }
 
@@ -55,7 +58,11 @@
 .loop-line, .store-line { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .store-line { color: var(--mute); }
 .loop-line.off { font-weight: 700; }
-.store-line.bad { color: var(--bad-text); font-weight: 700; }
+.store-line.bad, .loop-line.bad { color: var(--bad-text); font-weight: 700; }
+.damaged-mark { display: inline-flex; align-items: center; gap: 3px; flex: none; height: 24px; padding: 0 6px; border-radius: 6px; font: 700 14px var(--cond); color: var(--you-text); border: 1.5px solid var(--you-text); }
+.damaged-mark svg { fill: none; stroke: currentcolor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.damaged-mark:hover { background: var(--sunk); }
+.pop-files { margin: 0; padding: 0; list-style: none; font-size: 13px; overflow-wrap: anywhere; }
 .head-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .siding { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .siding-label { font-size: 12px; color: var(--mute); border-bottom: 4px solid var(--line); line-height: 1.1; }
@@ -127,6 +134,9 @@
 .cap.quiet .cap-face { border-style: dashed; background: var(--ground); }
 .cap.lost .cap-face { border: 2px dashed var(--you); background: var(--ground); color: var(--you-text); }
 .cap.uncertain .cap-face { border: 2px dashed var(--edge); background: var(--ground); color: var(--mute); }
+.cap.old .cap-face { border: 2px dotted var(--edge); background: var(--ground); color: var(--mute); }
+.pop-run.old { color: var(--mute); }
+.tag.old { color: var(--mute); }
 .cap.tight { font-size: 12.5px; }
 .cap.tight .cap-face { gap: 3px; }
 .cap.tight .glyph { width: 9px; height: 9px; }
@@ -173,6 +183,7 @@
 .gauge-used.stale { color: var(--mute); }
 .gauge-limit { font-weight: 600; color: var(--ink); white-space: nowrap; }
 .gauge-name, .gauge-reset { white-space: nowrap; }
+.gauge-failed { font-weight: 700; color: var(--bad-text); white-space: nowrap; }
 .gauge-hold { font-size: 13px; font-weight: 700; text-align: center; color: var(--bad-text); line-height: 1.2; }
 .tube { display: block; position: relative; flex: 1; width: 22px; min-height: 30px; margin: 5px 0; }
 .tube-glass { position: absolute; inset: 0; overflow: hidden; border-radius: 11px; background: var(--faint); }
@@ -242,6 +253,7 @@
 .key-line .track { stroke-width: 11; }
 .key-line .track.past { stroke-width: 3; }
 .key-unarmed { stroke: var(--line); stroke-width: 3; opacity: .45; }
+.key-unsure { stroke: var(--line); stroke-width: 11; stroke-dasharray: 3 5; }
 .key-card .spinner { animation: none; }
 
 /* ---------------------------------------------------------------- the station card */
@@ -300,6 +312,7 @@
 .stop-row.beyond::before { left: 19px; width: 3px; background: repeating-linear-gradient(var(--line) 0 8px, transparent 8px 13px); }
 .stop-row .station { position: relative; margin: 0; width: 44px; height: 44px; align-self: start; }
 .strip-line.unarmed .stop-row::before { left: 19px; width: 3px; opacity: .45; }
+.strip-line.unsure .stop-row::before { background: repeating-linear-gradient(var(--line) 0 3px, transparent 3px 8px); }
 .strip-line.unarmed .station:not(.flagged, .passing, .paused) i { border-width: 2px; opacity: .55; }
 .stop-body { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; padding: 12px 8px 8px 4px; }
 .stop-name { display: flex; align-items: center; gap: 8px; font: 600 16px var(--cond); }
@@ -312,5 +325,6 @@
 .run-row { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .run-row .cap { width: 120px; }
 .run-note { font-weight: 600; color: var(--run); }
+.run-note.old { color: var(--mute); }
 .row-blocked { text-align: left; min-height: 32px; font-weight: 600; color: var(--bad-text); }
 .stop-row .queue { position: static; transform: none; align-items: flex-start; padding: 0; min-height: 24px; justify-content: center; }

@@ -25,7 +25,8 @@ export function drawBand({ history, projects, now, width, left }) {
   const x = (t) => left + Math.max(0, Math.min(1, (t - from) / (now - from))) * (right - left);
   const groups = projects.map((project, index) => {
     const runs = (history?.projects.find((p) => p.id === project.id)?.runs || [])
-      .map((run) => {
+      .map((read) => {
+        const run = project.records === 'failed' && read.end === 'running' ? { ...read, end: 'uncertain' } : read;
         const start = Date.parse(run.startedAt);
         const end = run.endedAt ? Date.parse(run.endedAt) : run.end === 'running' ? now : start;
         return { ...run, from: start, to: end };

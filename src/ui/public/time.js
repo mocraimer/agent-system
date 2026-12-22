@@ -153,9 +153,10 @@ function pack(runs, most, gap) {
   return runs.map((run) => {
     let row = ends.findIndex((end) => end <= run.x);
     if (row < 0 && ends.length < most) row = ends.push(0) - 1;
-    if (row < 0) row = ends.indexOf(Math.min(...ends));
+    const over = row < 0;
+    if (over) row = ends.indexOf(Math.min(...ends));
     ends[row] = run.x + run.w + gap;
-    return { ...run, row };
+    return { ...run, row, over };
   });
 }
 
@@ -363,7 +364,9 @@ function passStrip(passes, stalls, words, y, scale, now) {
 function prepare(project, index, history, scale, now) {
   const record = history.projects.find((p) => p.id === project.id) || { runs: [], passes: [] };
   const opened = open.opened.has(project.id);
-  const all = record.runs.map((run) => {
+  const all = record.runs.map((read) => {
+    // From records that can no longer be read, nothing is still running.
+    const run = project.records === 'failed' && read.end === 'running' ? { ...read, end: 'uncertain' } : read;
     const from = Date.parse(run.startedAt);
     const to = run.endedAt ? Date.parse(run.endedAt) : run.end === 'running' ? now : from;
     return { ...run, from, to };
@@ -373,20 +376,20 @@ function prepare(project, index, history, scale, now) {
     return { ...run, x, w: Math.max(THIN, Math.min(scale.now, scale.x(run.to)) - x) };
   });
   const lengths = runs.map((r) => scale.x(r.to) - scale.x(r.from)).sort((a, b) => a - b);
-  const dense = runs.length > 12 && (lengths[Math.floor(lengths.length / 2)] ?? 0) < THIN;
-
-  const lanes = [];
-  if (opened) {
-    for (const stage of [...STAGES, 'other']) {
-      const here = runs.filter((r) => (r.stage || 'other') === stage);
-      if (here.length) lanes.push({ stage, runs: dense ? here : pack(here, 3, 1) });
-    }
-  } else lanes.push({ runs: dense ? runs : pack(runs, 5, 1) });
+  const groups = opened
+    ? [...STAGES, 'other'].map((stage) => ({ stage, runs: runs.filter((r) => (r.stage || 'other') === stage) })).filter((g) => g.runs.length)
+    : [{ runs }];
+  const packed = groups.map((g) => ({ ...g, runs: pack(g.runs, opened ? 3 : 5, 1) }));
+  // Columns for runs too short to see one by one, and for more at once than the rows hold: bars over one another hide how many there are.
+  const crowded = packed.flatMap((g) => g.runs).filter((r) => r.over).length > runs.length / 4;
+  const dense = runs.length > 12 && ((lengths[Math.floor(lengths.length / 2)] ?? 0) < THIN || crowded);
+  const lanes = dense ? groups : packed;
   for (const lane of lanes) lane.rows = dense ? (opened ? 1.4 : 3) : Math.max(1, ...lane.runs.map((r) => r.row + 1));
   const stalls = stallsOf(record.passes, scale);
   const words = stallWords(stalls, scale);
   // A line under the strip for the words of a stall too short to hold them.
-  const under = [...words.values()].some((w) => !w.inside) ? 14 : 0;
+  // And one for what is said of the records themselves, which the strip would cross.
+  const under = ([...words.values()].some((w) => !w.inside) ? 14 : 0) + (project.records === 'ready' ? 0 : 14);
   return { project, index, record, opened, all, runs, dense, lanes, stalls, words, under, rows: lanes.reduce((n, lane) => n + lane.rows, 0) };
 }
 
@@ -424,7 +427,8 @@ function group(prepared, scale, now, stacked) {
       marks,
       passStrip(record.passes, stalls, words, passY, scale, now),
       // An empty lane says why once, where the passes would be.
-      project.records === 'reading' ? s('text', { class: 't-unarmed t-reading', 'data-key': 'reading', x: 4, y: passY + 11 }, 'reading records…')
+      project.records === 'failed' ? s('text', { class: 't-unarmed t-failed', 'data-key': 'failed', x: 4, y: height - 3 }, 'run records can’t be read')
+        : project.records === 'reading' ? s('text', { class: 't-unarmed t-reading', 'data-key': 'reading', x: 4, y: height - 3 }, 'reading records…')
         : project.loop.state === 'not-armed' && !record.passes.some((p) => Date.parse(p.startedAt) >= scale.from && Date.parse(p.startedAt) <= scale.to)
           ? s('text', { class: 't-unarmed', 'data-key': 'unarmed', x: 4, y: passY + 11 }, 'loop not armed') : null,
       nextX ? s('path', { class: 't-next', d: `M${nextX} ${passY}l5 6l-5 6`, 'data-tip': `Next pass ${next > now ? `in ${span(Math.max(MINUTE, next - now))}` : 'due'}` }) : null));
@@ -523,6 +527,7 @@ export function draw(width) {
     h('div', { class: `t-body${stacked ? ' stacked' : ''}`, 'data-key': 'body', style: { '--t-label': `${label}px` } },
       h('div', { class: 't-axis-row', 'data-key': 'axis' }, stacked ? null : h('span'), axis(scale)),
       prepared.map((p) => group(p, scale, now, stacked)),
+      picture.windowsError ? h('p', { class: 'view-note bad', 'data-key': 'windows-error', role: 'status' }, `Subscription windows can’t all be read: ${picture.windowsError}`) : null,
       windows.length ? h('div', { class: 't-windows', 'data-key': 'windows' }, windows.map((w) => windowRow(w, live(w), scale, now))) : null,
       !windows.length && picture.windowsReading ? h('div', { class: 'loading t-windows-reading', 'data-key': 'windows-reading', role: 'status', 'aria-label': 'Reading the subscription windows' }, h('i'), h('i')) : null),
     legend(prepared.some((p) => p.dense)),

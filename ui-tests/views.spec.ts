@@ -8,7 +8,7 @@ import { createGrant } from '../dist/core/authority.js';
 import { listRuns } from '../dist/core/run.js';
 import { card, FIXTURE_SLUG } from '../dist/console/testkit.js';
 import type { StoreFile } from '../src/console/file-store.js';
-import { consoleFixture, fixtureCards, JourneyAdapter, lastPass, OPERATOR, passesWithAGap, quickRuns, populatedStore, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
+import { consoleFixture, crowdedRuns, fixtureCards, JourneyAdapter, lastPass, OPERATOR, passesWithAGap, quickRuns, populatedStore, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
 
 /** `agentsys ui` over the populated store, after `seed` has put what it needs into the coordinator's state. */
 async function consoleOn(page: Page, run: (f: ConsoleFixture) => Promise<void>, seed?: (f: ConsoleFixture) => void | Promise<void>): Promise<void> {
@@ -123,6 +123,15 @@ test('time hatches a gap between recorded passes only, and says why a project ha
     await expect(page.locator('.t-gap')).toHaveCount(1);
     await expect(page.locator('.t-unarmed')).toHaveCount(0);
   }, passesWithAGap);
+});
+
+test('time draws more runs at once than its rows hold as columns, not as bars over one another', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    await page.getByRole('button', { name: '12 h', exact: true }).click();
+    await expect(page.locator('#time-view .t-column').first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('#time-view .t-run')).toHaveCount(0);
+  }, crowdedRuns);
 });
 
 test('improve draws a column too tall for marks as a bar of one slice per run, and lists the settings run too few times', async ({ page }) => {

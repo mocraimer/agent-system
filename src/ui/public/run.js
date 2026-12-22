@@ -93,9 +93,9 @@ export function afterDraw(root) {
 const END_WORDS = { running: 'running', confirmed: 'done and confirmed', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'end unknown' };
 
 /** One line when what was asked is what ran; a difference is marked. */
-function settings(run, running, now) {
+function settings(run, running, now, old) {
   const { requested, ran } = run.settings;
-  const started = `started ${clock(run.startedAt)} (${age(now - Date.parse(run.startedAt))} ago)`;
+  const started = `started ${clock(run.startedAt)}${old ? '' : ` (${age(now - Date.parse(run.startedAt))} ago)`}`;
   const differ = requested && ran && requested !== ran;
   const words = differ ? null : ran ? `${ran}${requested ? ', as asked' : ''}` : requested ? `${requested} asked${running ? ', what ran is reported when it ends' : ', what ran was not recorded'}` : 'not recorded';
   return h('section', { class: 'settings-line', 'data-key': 'settings', 'aria-label': 'Settings' },
@@ -160,12 +160,15 @@ export function draw() {
       : h('div', { class: 'loading', 'aria-label': 'Reading the run' }, h('i'), h('i'), h('i')))];
   }
   const running = run.end === 'running';
+  // From records that can no longer be read: that it was running is old news, and no time is counted on.
+  const old = project.records === 'failed' && (running || ENDED_AWAY.has(run.end));
   const ended = run.endedAt ? Date.parse(run.endedAt) : ctx.now();
   const elapsed = Math.max(0, ended - Date.parse(run.startedAt));
   // A run nobody knows the end of has no duration to draw: its age is what is known.
-  const away = ENDED_AWAY.has(running ? run.state : run.end);
+  const away = old || ENDED_AWAY.has(running ? run.state : run.end);
   const over = !away && run.usual && elapsed - run.usual.ms >= 60_000 ? `${span(elapsed - run.usual.ms)} over usual` : undefined;
   const state = !running ? END_WORDS[run.end]
+    : old && running ? 'as last read: run records can’t be read'
     : run.state === 'quiet' ? `quiet${run.lastHeardAt ? ` for ${span(ctx.now() - Date.parse(run.lastHeardAt))}` : ''}`
       : run.state === 'lost' ? 'lost: its dispatcher is gone' : run.state === 'uncertain' ? 'end unknown' : 'running';
 
@@ -173,8 +176,8 @@ export function draw() {
     h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, run.title || (run.ref ? `${run.stage || 'run'} on ${run.ref}` : run.id)),
     h('p', { class: 'model', 'data-key': 'model' }, glyph(run.provider, 14), [PROVIDERS[run.provider], run.model, run.effort].filter(Boolean).join(' · ')),
     h('div', { class: 'elapsed', 'data-key': 'elapsed' },
-      h('strong', null, away ? `${age(ctx.now() - Date.parse(run.startedAt))} ago` : span(elapsed)),
-      h('span', { class: `run-state ${running ? run.state : run.end}` }, running && run.state === 'working' ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, state),
+      h('strong', null, old ? clock(run.startedAt) : away ? `${age(ctx.now() - Date.parse(run.startedAt))} ago` : span(elapsed)),
+      h('span', { class: `run-state ${old ? 'old' : running ? run.state : run.end}` }, running && !old && run.state === 'working' ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, state),
       over ? h('span', { class: 'run-over' }, over) : away || run.usual ? null : h('span', { class: 'dim' }, 'no usual time yet')),
     away ? null : h('div', { 'data-key': 'timeline' }, timeline(run, elapsed)),
     !away && run.past?.length ? h('p', { class: 'legend-line', 'data-key': 'legend' }, `${run.past.length} past runs of this stage and model, one dot each`) : null,
@@ -184,7 +187,7 @@ export function draw() {
     run.steps?.length ? h('ol', { class: 'steps', 'data-key': 'steps', 'aria-label': 'Last steps, newest first' },
       run.steps.map((step, i) => h('li', { 'data-key': `${step.at}-${i}` }, h('time', null, clock(step.at)), h('span', { dir: 'auto' }, step.what)))) : null,
     run.summary ? h('p', { class: 'summary', 'data-key': 'summary', dir: 'auto' }, run.summary) : null,
-    settings(run, running, ctx.now()),
+    settings(run, running, ctx.now(), old),
     run.files?.length ? h('section', { 'data-key': 'files' }, h('h2', null, 'Files'),
       h('ul', { class: 'files' }, run.files.map((name) => h('li', { 'data-key': name },
         h('button', { class: 'link', type: 'button', 'data-do': 'file', 'data-name': name, 'aria-expanded': open.files.has(name) ? 'true' : 'false' }, name),
@@ -198,7 +201,7 @@ export function draw() {
       h('div', { class: 'action-row', 'data-key': 'confirm' },
         h('button', { class: 'danger', type: 'button', 'data-key': 'stop', 'data-do': 'stop', disabled: open.busy }, 'Yes, stop it'),
         h('button', { class: 'secondary', type: 'button', 'data-key': 'keep', 'data-do': 'keep' }, 'Keep running')));
-  } else if (run.canStop || run.canRedispatch) {
+  } else if (!old && (run.canStop || run.canRedispatch)) {
     buttons.push(h('div', { class: 'action-row', 'data-key': 'buttons' },
       run.canStop ? h('button', { class: 'secondary danger-text', type: 'button', 'data-key': 'ask-stop', 'data-do': 'ask-stop' }, 'Stop run') : null,
       run.canRedispatch ? h('button', { class: 'secondary', type: 'button', 'data-key': 'redispatch', 'data-do': 'redispatch', disabled: open.busy }, 'Re-dispatch') : null));

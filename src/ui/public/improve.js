@@ -198,10 +198,12 @@ const promptWords = (v) => (v.prompt ? `prompt ${v.prompt}` : 'prompt not record
 
 function variantName(variant) {
   const n = variant.marks.length;
+  // The server sends the latest sixty of a setting, so sixty is not a total.
+  const runs = n >= 60 ? `latest ${n} runs` : `${n} run${n === 1 ? '' : 's'}`;
   return h('p', { class: 'variant-name', 'data-key': 'name' },
     h('b', { 'data-tip': `${PROVIDERS[variant.provider]} ${variant.model}, ${promptWords(variant)}` }, nameOf(variant)),
     variant.inUse ? h('span', { class: 'in-use-tag' }, 'in use') : null,
-    h('span', { class: 'variant-runs' }, `${n} run${n === 1 ? '' : 's'}`));
+    h('span', { class: 'variant-runs' }, runs));
 }
 
 function variantRow(project, stage, variant, width, scale) {
@@ -281,7 +283,7 @@ function trust(project) {
     h('p', { class: 'trust-legend' }, h('i', { class: 'm-run' }), ' runs ', h('i', { class: 'm-review' }), ' reviews ', h('i', { class: 'm-finding' }), ' findings ', h('i', { class: 'm-escalation' }), ' escalations'));
 }
 
-const readingRecords = (picture, id) => picture.projects.find((p) => p.id === id)?.records === 'reading';
+const recordsOf = (picture, id) => picture.projects.find((p) => p.id === id)?.records;
 
 function block(picture, data, index, width) {
   const live = picture.projects.find((p) => p.id === data.id);
@@ -296,6 +298,8 @@ function block(picture, data, index, width) {
     h('header', { 'data-key': 'head' },
       h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, [...name][0].toUpperCase()),
       h('h2', { dir: 'auto' }, name),
+      data.error ? h('span', { class: 'imp-error', 'data-tip': data.error, role: 'status' }, 'its files can’t all be read: pause and last improvement not known') : null,
+      recordsOf(picture, data.id) === 'failed' ? h('span', { class: 'imp-error', role: 'status' }, 'run records can’t be read') : null,
       data.paused ? h('span', { class: 'imp-paused', 'data-tip': `By ${data.paused.by}` }, `Improve paused ${age(ctx.now() - Date.parse(data.paused.at))} ago`) : null,
       h('span', { class: 'dim' }, data.lastAt ? `last improved ${age(ctx.now() - Date.parse(data.lastAt))} ago` : '')),
     loose.map((p) => proposal(picture, data, p)),
@@ -304,7 +308,7 @@ function block(picture, data, index, width) {
         h('h3', { 'data-key': 'name' }, st.stage),
         data.proposals.filter((p) => p.stage === st.stage).map((p) => proposal(picture, data, p)),
         stageOf(data, st, column, scale))))
-      : readingRecords(picture, data.id) ? h('div', { class: 'loading', 'data-key': 'reading', role: 'status', 'aria-label': 'Reading the records' }, h('i'), h('i'), h('i'))
+      : recordsOf(picture, data.id) === 'failed' ? null : recordsOf(picture, data.id) === 'reading' ? h('div', { class: 'loading', 'data-key': 'reading', role: 'status', 'aria-label': 'Reading the records' }, h('i'), h('i'), h('i'))
         : h('p', { class: 'dim', 'data-key': 'none' }, 'No run to compare yet.'),
     trust(data));
 }
@@ -315,7 +319,7 @@ export function draw(width) {
     return [open?.error ? h('p', { class: 'view-note bad', 'data-key': 'error', role: 'alert' }, `The runs could not be read: ${open.error}. Trying again.`)
       : h('div', { class: 'loading imp-loading', 'data-key': 'loading', 'aria-label': 'Reading the runs' }, h('i'), h('i'), h('i'))];
   }
-  const shown = open.data.projects.filter((p) => p.stages.length || p.proposals.length || p.trust.length || p.paused || readingRecords(picture, p.id));
+  const shown = open.data.projects.filter((p) => p.stages.length || p.proposals.length || p.trust.length || p.paused || p.error || (recordsOf(picture, p.id) || 'ready') !== 'ready');
   const key_ = (mark, words) => h('span', null, mark, words);
   return [
     h('p', { class: 'imp-legend', 'data-key': 'legend' },

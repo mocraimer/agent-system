@@ -6,7 +6,7 @@
 import { api, post, projectPath } from './api.js';
 /* global window */
 import { age, clamp, h, HOUR, keep, s, span } from './draw.js';
-import { faultFlag, headRows, otherRuns } from './map.js';
+import { faultFlag, headRows, loopClass, otherRuns } from './map.js';
 import { askWords, capsuleFace, ENDED_AWAY, foldedMark, itemNumber, passStrip, runName, runTimes, spinner, splitRuns } from './marks.js';
 
 let ctx;
@@ -213,7 +213,7 @@ function cardMarks(item, run, blocked, queued, now) {
   if (run) {
     const times = runTimes(run, now);
     list.push(h('span', { class: `mk run ${run.state}` }, run.state === 'working' ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null,
-      run.state === 'lost' ? 'lost' : run.state === 'uncertain' ? 'end unknown' : run.state === 'quiet' ? 'quiet' : `running ${span(times.elapsed)}`));
+      { lost: 'lost', uncertain: 'end unknown', quiet: 'quiet', old: 'run as last read' }[run.state] || `running ${span(times.elapsed)}`));
   }
   if (item.ask && !item.held) list.push(h('span', { class: 'mk ask' }, askWords(item.ask).short || askWords(item.ask).verb));
   if (item.held) list.push(h('span', { class: 'mk held' }, 'held'));
@@ -256,7 +256,9 @@ function card(project, stage, item, context) {
 
 const CARD = 92;
 
-function pauseButton(st, now, key) {
+/** With the loop's state unknown nothing is said of what is paused, and nothing is offered. */
+function pauseButton(project, st, now, key) {
+  if (project.loop.state === 'unknown') return null;
   const confirm = open.confirm?.stage === st.stage;
   return h('button', {
     type: 'button', class: `pj-pause${st.paused ? ' on' : ''}`, 'data-key': key, 'data-do': 'ask-pause', 'data-stage': st.stage,
@@ -306,7 +308,7 @@ function columns(project, now, small) {
         h('h3', null, st.stage, ' ', h('span', null, here.length)),
         uncarded(project, st, now),
         splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
-        tierChips(project, st.stage, 'col'), pauseButton(st, now, 'pause'), confirmPause(st)) : null,
+        tierChips(project, st.stage, 'col'), pauseButton(project, st, now, 'pause'), confirmPause(st)) : null,
       h('ul', { 'data-key': 'items' }, shown.map((item) => card(project, st.stage, item, {
         now, run: runs.get(item.ref), blocked: st.blocked.find((b) => b.ref === item.ref), queued: st.queued.includes(item.ref),
       }))),
@@ -340,7 +342,7 @@ function station(project, st, i, now, small) {
     }, h('i')),
     small ? null : uncarded(project, st, now),
     small ? null : splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
-    small ? null : pauseButton(st, now, 'pause'),
+    small ? null : pauseButton(project, st, now, 'pause'),
     small ? null : confirmPause(st));
 }
 
@@ -414,6 +416,8 @@ function lastPass(project, now) {
   const { loop } = project;
   // Whether a pass is running follows from the runs, so nothing is said before they are read.
   if (project.records === 'reading') return 'Reading records…';
+  if (project.records === 'failed') return 'Run records can’t be read: what runs here now is not known.';
+  if (loop.state === 'unknown') return `What the loop is doing is not known${loop.error ? `: ${loop.error}` : ''}.`;
   if (loop.state === 'in-pass') return `A pass is running${loop.stagesNow.length ? ` at ${loop.stagesNow.join(' and ')}` : ''}.`;
   if (!loop.lastPass) return 'No pass recorded yet.';
   return `Last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago: ${loop.lastPass.because}.`;
@@ -448,7 +452,7 @@ export function draw(width) {
     open.error || oldItems ? h('p', { class: 'view-note bad', 'data-key': 'note', role: 'status' },
       open.error ? `The items could not be read: ${open.error}` : `The latest store read failed: the items are ${oldItems.ageSeconds ? `${age(oldItems.ageSeconds * 1000)} old` : 'older than shown'}.`) : null,
     open.said ? h('p', { class: 'view-note', 'data-key': 'said', role: 'status' }, open.said) : null,
-    h('div', { class: `pj-grid l${index % 6}`, 'data-key': 'grid' },
+    h('div', { class: `pj-grid l${index % 6}${loopClass(project)}`, 'data-key': 'grid' },
       small ? null : h('div', { class: 'pj-line', 'data-key': 'line', ...across }, project.stations.map((st, i) => station(project, st, i, now, small))),
       small ? null : h('div', { class: 'pj-tiers', 'data-key': 'tiers', role: 'group', 'aria-label': 'Who runs each stage', ...across }, tiers(project)),
       h('div', { class: 'pj-reaches', 'data-key': 'reaches', role: 'group', 'aria-label': 'How far each kind of work may go' }, reach(project, widths, small)),

@@ -15,13 +15,16 @@ const MIN_LANE = 124;
 const WORD_ROW = 60;
 const RUN_ROW = 36;
 
+/** How a line looks for its loop: pale with none armed, dotted when its state cannot be told. */
+export const loopClass = (project) => ({ 'not-armed': ' unarmed', unknown: ' unsure' }[project.loop.state] || '');
+
 export const bullet = (project, index) => h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, initial(project.name));
 
 /** The oldest wait anywhere, which gets the tallest flag and the header's count. */
 export function oldestWaiting(projects) {
   let found;
   for (const project of projects) {
-    const at = project.waiting.oldestAt;
+    const at = project.waiting?.oldestAt;
     if (at && (!found || at < found.at)) found = { at, project, ref: project.waiting.oldestRef };
   }
   return found;
@@ -31,10 +34,11 @@ export function oldestWaiting(projects) {
 
 function loopLine(project, now) {
   if (project.records === 'reading') return { text: 'reading records…' };
+  if (project.records === 'failed') return { text: 'run records can’t be read', tip: project.recordsError, bad: true };
   const { loop } = project;
   if (loop.state === 'in-pass') return { text: `pass running${loop.passStartedAt ? ` ${span(now - Date.parse(loop.passStartedAt))}` : ''}`, on: true };
   if (loop.state === 'not-armed') return { text: 'loop not armed' };
-  if (loop.state === 'unknown') return { text: 'loop: not known now' };
+  if (loop.state === 'unknown') return { text: 'loop: not known now', tip: loop.error };
   const last = loop.lastPass ? `last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago` : undefined;
   if (loop.state === 'off') return { text: 'loop not running', after: last, off: true };
   // A loop that says nothing of the pass it is planning leaves its next start in the past.
@@ -52,6 +56,17 @@ function storeLine(project, now) {
   return { text: read || 'read', quiet: true };
 }
 
+/** Files left out because they are damaged: a small warning with their number; pressing it lists them. */
+function damagedMark(project) {
+  const n = project.damaged?.length;
+  if (!n) return null;
+  // The console names five at most.
+  const count = n < 5 ? String(n) : '5+';
+  const words = `${count} damaged file${n === 1 ? '' : 's'} left out on ${project.name}`;
+  return h('button', { class: 'damaged-mark', type: 'button', 'data-key': `damaged-${project.id}`, 'data-act': 'station', 'data-project': project.id, 'data-stage': 'damaged', 'aria-label': `${words}. List them`, 'data-tip': words },
+    s('svg', { width: 14, height: 13, viewBox: '0 0 14 13', 'aria-hidden': 'true' }, s('path', { d: 'M7 1 13 12H1Z M7 5v3.5 M7 10v.5' })), count);
+}
+
 export const stallWords = (stall) => `stalled ${stall.passes} pass${stall.passes === 1 ? '' : 'es'}, ${stall.stages.join(' and ')}`;
 
 function stripLabel(project) {
@@ -61,7 +76,7 @@ function stripLabel(project) {
   return project.passes.length ? `Last ${project.passes.length} passes: ${words}` : 'No pass recorded yet';
 }
 
-const quietLine = (project) => project.store.state !== 'none' && project.records === 'ready' && !project.waiting.count && !project.otherRuns.length && !project.loop.stall
+const quietLine = (project) => project.store.state !== 'none' && project.records === 'ready' && project.waiting && !project.waiting.count && !project.otherRuns.length && !project.loop.stall
   && project.stations.every((st) => !st.runs.length && !st.queued.length && !st.blocked.length);
 
 /* ---------------------------------------------------------------- the line's head */
@@ -97,10 +112,11 @@ export function headRows(project, index, now, { strip, width, compact, link = tr
     h('div', { class: 'name-row', 'data-key': 'name' },
       bullet(project, index), h('h2', { dir: 'auto', 'data-tip': link ? `Open ${project.repo}` : project.repo },
         link ? h('button', { class: 'project-link', type: 'button', 'data-key': `open-${project.id}`, 'data-go': `project/${encodeURIComponent(project.id)}`, 'aria-label': `Open project ${project.name}` }, project.name) : project.name),
-      project.records === 'reading' ? spinner('Reading the records') : project.store.refreshing ? spinner('Reading the store now') : null),
+      project.records === 'reading' ? spinner('Reading the records') : project.store.refreshing ? spinner('Reading the store now') : null,
+      damagedMark(project)),
     strip ? passStrip(project.passes, width, compact ? 24 : 34, { label: stripLabel(project), key: 'strip' }) : null,
     stall ? h('p', { class: 'stall-line', 'data-key': 'stall', 'data-tip': stall.because }, stallWords(stall)) : null,
-    h('p', { class: `loop-line${loop.off ? ' off' : ''}`, 'data-key': 'loop', 'data-tip': project.loop.lastPass?.because },
+    h('p', { class: `loop-line${loop.off ? ' off' : ''}${loop.bad ? ' bad' : ''}`, 'data-key': 'loop', 'data-tip': loop.tip || project.loop.lastPass?.because },
       loop.on ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, loop.text, loop.after && !compact ? ` · ${loop.after}` : ''),
     h('p', { class: `store-line${store.bad ? ' bad' : ''}`, 'data-key': 'store', 'data-tip': store.tip }, store.text),
     project.faults || project.otherRuns.length
@@ -341,7 +357,7 @@ function lane(project, index, geo, top, height, now, ctx) {
 
   const unread = project.records === 'reading' || project.store.state === 'none';
   // A line with no loop armed for it is drawn pale: nothing runs there by itself.
-  const state = `${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${unread ? ' unread' : ''}${project.loop.state === 'not-armed' ? ' unarmed' : ''}`;
+  const state = `${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${unread ? ' unread' : ''}${loopClass(project)}`;
   const depot = X(0) - col * 0.45;
   const beyond = stations.findIndex((st) => st.beyondStop);
   const stopX = beyond < 0 ? undefined : beyond === 0 ? depot + 8 : (X(beyond - 1) + X(beyond)) / 2 + 4;

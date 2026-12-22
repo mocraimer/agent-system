@@ -7,6 +7,7 @@ import * as decide from './decide.js';
 import { drawGauges } from './gauges.js';
 import { drawKey } from './key.js';
 import { drawMap, geometry, oldestWaiting } from './map.js';
+import { ENDED_AWAY } from './marks.js';
 import * as improve from './improve.js';
 import * as more from './more.js';
 import * as project from './project.js';
@@ -41,25 +42,37 @@ let returnTo;
 const now = () => Date.now() + skew;
 const offline = () => failures >= 3;
 
+/** A run from records that can no longer be read: that it was there is known, nothing about it now, not even its age. */
+const asLastRead = (run) => ({ ...run, old: true, state: ENDED_AWAY.has(run.state) ? run.state : 'old', usual: undefined, doing: undefined, lastHeardAt: undefined, canStop: false });
+
+/** One project, claiming no more than is known of it. */
+function asKnown(project) {
+  const old = project.records === 'failed';
+  const unsure = project.loop.state === 'unknown';
+  if (!old && !unsure) return project;
+  return {
+    ...project,
+    loop: unsure ? { state: 'unknown', error: project.loop.error, stagesNow: [], lastPass: project.loop.lastPass, stall: project.loop.stall } : { ...project.loop, stagesNow: [] },
+    stations: project.stations.map((st) => ({ ...st, paused: unsure ? undefined : st.paused, runs: old ? st.runs.map(asLastRead) : st.runs })),
+    otherRuns: old ? project.otherRuns.map(asLastRead) : project.otherRuns,
+  };
+}
+
 /**
  * The picture as it may be shown. While the console does not answer, nothing read
  * earlier claims to be current: the stores read as old and the loops as unknown.
  */
-let stale;
+let shownPicture;
 function current() {
-  if (!offline() || !picture) return picture;
-  if (stale?.of !== picture) {
-    stale = {
-      of: picture,
-      picture: {
-        ...picture,
-        projects: picture.projects.map((p) => (p.store.state === 'none' ? p : {
-          ...p, store: { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' }, loop: { state: 'unknown', stagesNow: [], stall: p.loop.stall },
-        })),
-      },
-    };
+  if (!picture) return picture;
+  const off = offline();
+  if (shownPicture?.of !== picture || shownPicture.off !== off) {
+    const projects = picture.projects.map((p) => (!off || p.store.state === 'none' ? p : {
+      ...p, store: { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' }, loop: { state: 'unknown', stagesNow: [], stall: p.loop.stall },
+    }));
+    shownPicture = { of: picture, off, picture: { ...picture, projects: projects.map(asKnown) } };
   }
-  return stale.picture;
+  return shownPicture.picture;
 }
 
 const VIEWS = { project, time, improve, more };
@@ -88,17 +101,27 @@ function header() {
   const projects = picture?.projects || [];
   button.hidden = !projects.length;
   if (button.hidden) return;
-  const count = projects.reduce((n, p) => n + p.waiting.count, 0);
+  const count = projects.reduce((n, p) => n + (p.waiting?.count ?? 0), 0);
   const unread = projects.every((p) => p.store.state === 'none');
+  // A project without a board has no number to add: the total says it is a part.
+  const missing = projects.filter((p) => !p.waiting);
+  const unknown = missing.length === projects.length;
+  const total = `${count}${missing.length ? '+' : ''}`;
   const oldest = oldestWaiting(projects);
   const waited = oldest ? age(now() - Date.parse(oldest.at)) : undefined;
   button.disabled = unread || count === 0;
   button.classList.toggle('none', button.disabled);
+  const why = missing.length && !unread && !unknown ? `At least ${count} wait for you: ${missing.map((p) => p.name).join(' and ')} has no board to count` : undefined;
+  for (const name of ['aria-label', 'data-tip']) {
+    if (why) button.setAttribute(name, why);
+    else button.removeAttribute(name);
+  }
   patch(button, unread ? h('span', { 'data-key': 'unread' }, 'Store not read yet')
-    : count === 0 ? h('span', { 'data-key': 'nothing' }, 'Nothing waits for you')
-      : [h('b', { 'data-key': 'count' }, count), h('span', { 'data-key': 'words', class: 'waiting-words' }, count === 1 ? 'waits for you' : 'wait for you'),
-        waited ? h('span', { 'data-key': 'oldest', class: 'waiting-oldest' }, `oldest ${waited}`) : null]);
-  document.title = count ? `(${count}) Agent system control` : 'Agent system control';
+    : unknown ? h('span', { 'data-key': 'unknown' }, 'What waits is not known')
+      : count === 0 && !missing.length ? h('span', { 'data-key': 'nothing' }, 'Nothing waits for you')
+        : [h('b', { 'data-key': 'count' }, total), h('span', { 'data-key': 'words', class: 'waiting-words' }, total === '1' ? 'waits for you' : 'wait for you'),
+          waited ? h('span', { 'data-key': 'oldest', class: 'waiting-oldest' }, `oldest ${waited}`) : null]);
+  document.title = count ? `(${total}) Agent system control` : 'Agent system control';
 }
 
 function banner() {
@@ -121,13 +144,13 @@ function coveredProject() {
 function drawHome(covered) {
   const shown = current();
   if (!shown) return;
-  const { windows, windowsReading: reading } = shown;
+  const { windows, windowsReading: reading, windowsError: error } = shown;
   const projects = covered ? shown.projects.filter((p) => p.id === covered) : shown.projects;
   const at = now();
   const small = narrow.matches;
   document.body.classList.toggle('narrow', small);
-  patch(railEl, drawGauges(windows, at, { horizontal: small, reading }));
-  railEl.hidden = !windows.length && !reading;
+  patch(railEl, drawGauges(windows, at, { horizontal: small, reading, error }));
+  railEl.hidden = !windows.length && !reading && !error;
   bandEl.hidden = !projects.length;
   bandEl.classList.toggle('many', projects.length > 3);
   const width = mapEl.clientWidth;
@@ -345,7 +368,7 @@ function openPile(element) {
 
 function openOldest(element) {
   const { projects } = current();
-  const oldest = oldestWaiting(projects) || { project: projects.find((p) => p.waiting.count) };
+  const oldest = oldestWaiting(projects) || { project: projects.find((p) => p.waiting?.count) };
   const { project: holder, ref } = oldest;
   if (!holder) return;
   if (route.view !== 'map') go('map');

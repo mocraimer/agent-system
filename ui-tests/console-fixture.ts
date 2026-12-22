@@ -240,6 +240,16 @@ export function journeyStore() {
 export { comment };
 
 /** A run record written as the coordinator leaves it, for a state no dispatch in a test can reach. */
+/** Forty long runs within one hour: each wide enough to draw, together far more than five rows hold. */
+export function crowdedRuns(f: ConsoleFixture): void {
+  const start = Date.now() - 3 * 3_600_000;
+  for (let i = 0; i < 40; i++) {
+    const at = start + i * 60_000;
+    const ended = new Date(at + 3_600_000).toISOString();
+    runRecord(f, `run_crowd_${i}`, { stage: 'sweep', item: '#636' }, at, 'model-sweep', { status: 'completed', endedAt: ended, timing: { dispatchStartedAt: new Date(at).toISOString(), providerEndedAt: ended } });
+  }
+}
+
 function runRecord(f: ConsoleFixture, id: string, loop: { stage: string; item: string } | undefined, startedAt: number, model: string, more: object): void {
   mkdirSync(join(f.state, 'runs'), { recursive: true });
   const settings = { model, effort: 'low' };

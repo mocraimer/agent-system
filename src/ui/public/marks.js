@@ -121,7 +121,7 @@ export function runTimes(run, now) {
 }
 
 /** The word under a capsule that is not simply working. */
-export const runWord = (run, times) => times.quiet || (run.state === 'lost' ? 'lost' : run.state === 'uncertain' ? 'end unknown' : undefined);
+export const runWord = (run, times) => times.quiet || { lost: 'lost', uncertain: 'end unknown', old: 'as last read' }[run.state];
 
 /**
  * The capsule's content. A tint fills it by the share of the usual time that has
@@ -135,14 +135,14 @@ export function capsuleFace(run, now) {
   return h('span', { class: `cap-face${over ? ' over' : ''}`, style: filled && !over ? { '--done': `${Math.round(times.fraction * 100)}%` } : undefined },
     glyph(run.provider),
     run.ref ? h('span', { class: 'cap-ref' }, itemNumber(run.ref)) : null,
-    h('span', { class: 'cap-time' }, runFor(run, times.elapsed).split(' ')[0]));
+    run.old ? null : h('span', { class: 'cap-time' }, runFor(run, times.elapsed).split(' ')[0]));
 }
 
 export function runName(run, now) {
   const t = runTimes(run, now);
   return [
     `${PROVIDERS[run.provider]} run${run.stage ? `, ${run.stage}` : ''}${run.ref ? ` on ${run.ref}` : ''}`,
-    ENDED_AWAY.has(run.state) ? `started ${age(t.elapsed)} ago` : `${span(t.elapsed)}${t.usual ? ` of usual ${span(t.usual)}` : ''}`,
+    run.old ? undefined : ENDED_AWAY.has(run.state) ? `started ${age(t.elapsed)} ago` : `${span(t.elapsed)}${t.usual ? ` of usual ${span(t.usual)}` : ''}`,
     runWord(run, t),
   ].filter(Boolean).join(', ');
 }

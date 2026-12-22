@@ -375,11 +375,12 @@ export function draw() {
     h('button', { type: 'button', class: 'close', 'data-key': 'close', 'data-act': 'close', 'aria-label': 'Close' }, '×'));
 
   if (!open.ref) {
-    const left = picture.projects.reduce((n, p) => n + p.waiting.count, 0);
+    const left = picture.projects.reduce((n, p) => n + (p.waiting?.count ?? 0), 0);
+    const uncounted = picture.projects.some((p) => !p.waiting);
     return [top, h('div', { class: 'pile-done', 'data-key': 'done' },
       open.said ? h('p', { class: 'said' }, open.said) : null,
       h('h1', { tabindex: -1, 'data-key': 'title' }, 'That pile is done'),
-      left ? h('button', { class: 'primary', type: 'button', 'data-act': 'oldest' }, 'Next oldest') : h('p', null, 'Nothing else waits for you.'))];
+      left ? h('button', { class: 'primary', type: 'button', 'data-act': 'oldest' }, 'Next oldest') : h('p', null, uncounted ? 'Nothing else is known to wait; a project without a board is not counted.' : 'Nothing else waits for you.'))];
   }
 
   const data = open.data;

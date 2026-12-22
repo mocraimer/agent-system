@@ -32,6 +32,8 @@ export function drawKey() {
     ['On the line', [
       [station(), 'A stage'],
       [line(s('line', { class: 'key-unarmed', x1: 0, x2: 64, y1: 16, y2: 16 })), 'Pale line: no loop runs here'],
+      [line(s('line', { class: 'key-unsure', x1: 0, x2: 64, y1: 16, y2: 16 })), 'Dotted: the loop’s state is not known'],
+      [h('span', { class: 'damaged-mark' }, '2'), 'Damaged files left out; press to list'],
       [station(' passing'), 'The pass is here'],
       [station(' paused'), 'Paused: nothing new starts'],
       [line(s('line', { class: 'track', x1: 0, x2: 30, y1: 16, y2: 16 }), s('g', { class: 'buffer' }, s('rect', { x: 30, y: 2, width: 7, height: 28, rx: 1.5 })), s('line', { class: 'track past', x1: 40, x2: 64, y1: 16, y2: 16 })), 'Stop-line: past it is yours'],

@@ -167,3 +167,94 @@ test('a pass is said to be running or due, with and without the loop’s word on
     await expect(page.locator('#map .station.passing')).toHaveCount(0);
   });
 });
+
+/**
+ * The live picture with a second project beside the healthy one, a copy of it
+ * with something that cannot be read.
+ */
+async function beside(page: Page, change: (second: LivePicture['projects'][number], picture: LivePicture) => void): Promise<void> {
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.route('**/api/live*', async (route) => {
+    const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
+    const second = Object.assign(structuredClone(picture.projects[0]!), { id: 'meridian', name: 'meridian' });
+    // Run ids are the coordinator's own, so no two projects share one.
+    for (const run of [...second.stations.flatMap((st) => st.runs), ...second.otherRuns]) run.id = `${run.id}_m`;
+    change(second, picture);
+    picture.projects.push(second);
+    await route.fulfill({ json: { ...picture, revision: String(Math.random()) } });
+  });
+  await page.reload();
+  await expect(page.locator('#map [data-key="head-meridian"]')).toBeVisible();
+}
+
+test('what cannot be read of one project is said of it, and the healthy one beside it looks as before', async ({ page }) => {
+  test.setTimeout(90_000);
+  await consoleOn(page, async () => {
+    const id = (await live(page)).projects[0]!.id;
+    const head = (of: string) => page.locator(`#map [data-key="head-${of}"]`);
+    const going = (of: string) => page.locator(`#map .cap[data-project="${of}"][data-run="run_going${of === 'meridian' ? '_m' : ''}"]`);
+    const untouched = async (): Promise<void> => {
+      await expect(head(id)).not.toContainText(/can’t be read|not known/);
+      await expect(head(id).locator('.damaged-mark')).toHaveCount(0);
+      await expect(going(id).locator('.cap-time')).toHaveText(/\d+m/);
+    };
+
+    await beside(page, (second) => Object.assign(second, { records: 'failed', recordsError: 'runs: permission denied' }));
+    await expect(head('meridian').locator('.loop-line')).toHaveText('run records can’t be read');
+    await expect(going('meridian')).toHaveClass(/\bold\b/);
+    await expect(going('meridian').locator('.cap-time')).toHaveCount(0);
+    await expect(going('meridian')).not.toHaveAttribute('aria-label', /\d+m|running/);
+    await untouched();
+
+    await beside(page, (second) => { second.damaged = ['runs/run_broken.json', 'scorecards/card_broken.json']; });
+    const mark = head('meridian').locator('.damaged-mark');
+    await expect(mark).toHaveText('2');
+    await mark.click();
+    await expect(page.getByRole('dialog', { name: 'Damaged files on meridian' })).toContainText('scorecards/card_broken.json');
+    await page.keyboard.press('Escape');
+    await untouched();
+
+    await beside(page, (second) => { delete second.waiting; delete second.offTheLine; });
+    const count = (await live(page)).projects[0]!.waiting!.count;
+    await expect(page.locator('#waiting b')).toHaveText(`${count}+`);
+    await expect(page.locator('#waiting')).toHaveAttribute('aria-label', /meridian has no board/);
+    await expect(head('meridian')).not.toContainText('all quiet');
+
+    await beside(page, (second) => { second.loop = { state: 'unknown', error: 'loop/armed.json is damaged', stagesNow: [], stall: undefined }; second.stations[2]!.paused = { by: 'x', at: new Date().toISOString() }; });
+    await expect(head('meridian').locator('.loop-line')).toHaveText('loop: not known now');
+    const station = (of: string) => page.locator(`#map [data-key="station-${of}-sweep"]`);
+    await expect(page.locator('#map g.unsure').first()).toBeAttached();
+    await expect(station('meridian')).toHaveClass(/\bunsure\b/);
+    await expect(station('meridian')).not.toHaveClass(/unarmed/);
+    await expect(station('meridian')).not.toHaveClass(/paused/);
+    // Over the capsule that covers the station's middle.
+    const open = async (of: string): Promise<void> => station(of).click({ position: { x: (await station(of).boundingBox())!.width / 2, y: 4 } });
+    await open('meridian');
+    await expect(page.locator('.pop')).toContainText('Whether it is paused is not known');
+    await expect(page.locator('.pop [data-do="pause"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await open(id);
+    await expect(page.locator('.pop [data-do="pause"]')).toHaveText('Pause sweep');
+    await page.keyboard.press('Escape');
+    await untouched();
+
+    await beside(page, (_second, picture) => {
+      picture.windowsError = 'usage: cannot read';
+      picture.windows = [{ provider: 'claude', subscription: 'a', kind: 'weekly', usedPercent: 40, limitPercent: 70, reservedPercent: 0, roomPercent: 30, readAt: new Date().toISOString(), stale: true, error: 'the newest reading is damaged' }];
+    });
+    await expect(page.locator('#rail')).toContainText('40%');
+    await expect(page.locator('#rail .gauge-failed')).toHaveText('read failed');
+    await beside(page, (_second, picture) => { picture.windowsError = 'usage: permission denied'; picture.windows = []; });
+    await expect(page.locator('#rail')).toContainText('can’t be read');
+
+    // With one project and no board there is no number to give, not even 0.
+    await page.unrouteAll({ behavior: 'wait' });
+    await page.route('**/api/live*', async (route) => {
+      const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
+      delete picture.projects[0]!.waiting;
+      await route.fulfill({ json: { ...picture, revision: String(Math.random()) } });
+    });
+    await page.reload();
+    await expect(page.locator('#waiting')).toHaveText('What waits is not known');
+  }, { seed: oldRuns });
+});
