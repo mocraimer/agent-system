@@ -95,8 +95,8 @@ function days(f: ConsoleFixture): void {
 
 const picture = async (page: Page, name: string): Promise<void> => {
   await page.mouse.move(0, 0);
-  // The slide of a panel and a first layout are over.
-  await page.waitForTimeout(600);
+  // The slide of a panel and a first layout are over, and buttons just drawn have armed.
+  await page.waitForTimeout(1500);
   await page.screenshot({ path: join('test-results', 'console-screens', `${name}.png`) });
 };
 
