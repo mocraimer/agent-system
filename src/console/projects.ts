@@ -25,6 +25,8 @@ export interface FoundProject extends ProjectSource {
   /** `owner/name`; empty when the path could not be read as a GitHub checkout. */
   repo: string;
   error?: string;
+  /** For a project that stands for a damaged record: that file, and why it cannot be read. */
+  loopError?: string;
 }
 
 /** A project's console commands, across a thread boundary: plain data in and out. */
@@ -41,6 +43,8 @@ export interface Project {
   repo: string;
   /** The checkout it was opened from. */
   repoPath: string;
+  /** The damaged record this project stands for, where it is one. */
+  loopError?: string;
   console: ProjectConsole;
   /** Why the project cannot be used; undefined while it can. */
   failure(): string | undefined;
@@ -87,7 +91,7 @@ export async function findProjects(named: ProjectSource[], armed: (options?: Lis
     // A project that is shown anyway says it in its loop's state; otherwise this entry is all there is of it.
     if (record.dir !== undefined && [...found.values()].some((p) => p.repo && slugDir(p.repo).toLowerCase() === record.dir!.toLowerCase())) continue;
     found.set(record.path, {
-      repoPath: '', repo: '', name: record.dir ?? 'armed loop',
+      repoPath: '', repo: '', name: record.dir ?? 'armed loop', loopError: `${record.path}: ${record.because}`,
       error: `The armed record ${record.path} cannot be read (${record.because}), so what it armed cannot be shown. Arm that repository again, or move the file aside.`,
     });
   }
@@ -124,6 +128,7 @@ export class WorkerProject implements Project {
   readonly name: string;
   readonly repo: string;
   readonly repoPath: string;
+  readonly loopError?: string;
   readonly console: ProjectConsole;
   private worker: Worker | undefined;
   private broken: string | undefined;
@@ -139,6 +144,7 @@ export class WorkerProject implements Project {
     this.name = project.name;
     this.repo = project.repo;
     this.repoPath = project.repoPath;
+    if (project.loopError !== undefined) this.loopError = project.loopError;
     this.console = Object.fromEntries(METHODS.map((method) => [method, (...args: unknown[]) => this.call(method, args)])) as unknown as ProjectConsole;
     this.broken = project.error;
     if (!this.broken) this.spawn();

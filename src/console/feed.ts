@@ -449,7 +449,11 @@ export class Feed {
       now,
     };
     const nothing = { runs: [], usual: new Map(), paused: {}, loop: {}, passes: [] };
-    if (!project.repo) return projectPicture({ ...base, ...nothing });
+    // With no repository there are no files to tell its loop from, which is not the same as none being armed.
+    if (!project.repo) {
+      const unreadable = project.loopError ?? `${project.repoPath}: ${project.failure() ?? 'not a GitHub checkout'}`;
+      return projectPicture({ ...base, ...nothing, loop: { unreadable } });
+    }
     try {
       const runs: RunFact[] = this.runsOf(project.repo)
         .filter((r) => r.status === 'running' || r.status === 'remote-uncertain')
