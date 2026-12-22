@@ -44,7 +44,6 @@ check deferral; `readiness` printing a broken Pi's error line, and ready after t
 
 ## Gotchas
 
-- The CLI integration tests run an installed `claude` or `codex` read-only for readiness and usage
-  reads, so their timing depends on the machine. `pi` is a stand-in on their `PATH`: one of them
-  dispatches for real whenever allowance permits, so without it the suite starts a model run.
+- No scenario here starts an installed `pi`, `claude` or `codex`: the `--import` in each Run line puts
+  failing stand-ins for them first on `PATH`. A test that needs an answer brings a fake of its own.
 - A real dispatch is the dispatch-real recipe, which is ask-first.
