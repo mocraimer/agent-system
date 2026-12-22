@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { Outcome } from '../core/outcome.js';
 import type { SkillEvidence } from '../core/run.js';
 import { killGroup } from '../core/proc.js';
@@ -335,7 +336,7 @@ export class PiAdapter implements RuntimeAdapter {
     // A Pi that exits answers nothing more: every wait below ends on exit too.
     let exited = false;
     proc.on('exit', () => { exited = true; });
-    let stderrText = '';
+    const stderrLines = new StderrLines();
     // ChildProcess 'close' waits for the leader to exit. The pipes can drain
     // while a stubborn leader/group is still alive, and that is useful recovery
     // evidence in its own right.
@@ -385,7 +386,7 @@ export class PiAdapter implements RuntimeAdapter {
     let settled = false;
 
     proc.stderr.on('data', (d: Buffer) => {
-      if (stderrText.length < 16_384) stderrText += d.toString('utf8');
+      stderrLines.push(d);
       if (evidenceError) return;
       const stderrLog = join(input.evidenceDir, 'pi-stderr.log');
       try {
@@ -407,6 +408,8 @@ export class PiAdapter implements RuntimeAdapter {
      */
     const closeChild = async (marker?: 'stopped' | 'unacknowledged'): Promise<void> => {
       proc.stdin.end();
+      // A Pi that exited may have left a process of its group still writing why.
+      if (exited) await waitFor(streamsDrained, LAST_WORDS_MS);
       if (proc.pid !== undefined) killGroup(proc.pid);
       else proc.kill();
       const processStopped = await waitForProcessExit(proc, this.teardownTimeoutMs);
@@ -504,17 +507,18 @@ export class PiAdapter implements RuntimeAdapter {
       viaSkill ? skillCommand : undefined,
     );
     if (startFailure) {
-      const probe = describeStart(responses.get('cmds'), exited, proc.exitCode, stderrText);
+      const { exitCode } = proc;
+      const exitedOnItsOwn = exited;
       // Nothing was sent but `get_commands`, so a confirmed stop ends the run final
       // whichever way the start failed; an unconfirmed one throws and stays uncertain.
       await closeChild('stopped');
-      if (!probe.errorLine && errorLineOf(stderrText)) probe.errorLine = errorLineOf(stderrText)!;
+      const probe = describeStart(commandsResponse, exitedOnItsOwn, exitCode, stderrLines.errorLine);
       return {
         outcome: {
           kind: 'checks-failed',
           taskId: input.taskId,
           runId: input.runId,
-          summary: `${startFailureSummary(startFailure, probe, skillCommand, this.bin, this.waits.commandsMs)} No task prompt was sent.`,
+          summary: `${sentence(startFailureSummary(startFailure, probe, skillCommand, this.bin, this.waits.commandsMs))} No task prompt was sent.`,
           nextAction: startFailureNextAction(startFailure, `${this.bin} ${args.join(' ')}`),
           promptNotSent: true,
           details: {
@@ -550,14 +554,15 @@ export class PiAdapter implements RuntimeAdapter {
         };
       }
       // Why, read before the stop below ends the process either way.
+      const exitedUnasked = exited && !promptResponse;
       const why = promptResponse ? 'its response carried no boolean success flag'
-        : exited ? `Pi exited (exit code ${proc.exitCode ?? 'unknown'}) before acknowledging it`
+        : exitedUnasked ? `Pi exited (exit code ${proc.exitCode ?? 'unknown'}) before acknowledging it`
           : `no response within ${this.waits.promptAckMs / 1000}s`;
       // Final on equal proof (docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md):
       // the stop below proves what the success path proves, so the run ends
       // checks-failed. A stop it cannot prove throws and the run stays uncertain.
       await closeChild('unacknowledged');
-      const errorLine = exited && !promptResponse ? errorLineOf(stderrText) : undefined;
+      const errorLine = exitedUnasked ? stderrLines.errorLine : undefined;
       return {
         outcome: {
           kind: 'checks-failed',
@@ -585,7 +590,11 @@ export class PiAdapter implements RuntimeAdapter {
     const state = responses.get('state')?.data;
     if (typeof state?.['sessionId'] === 'string') observedSessionId = state['sessionId'];
 
+    // Read before the stop below ends the process either way.
+    const ownExit = exited ? `exited (exit code ${proc.exitCode ?? 'unknown'})` : undefined;
     await closeChild('stopped');
+    const errorLine = ownExit ? stderrLines.errorLine : undefined;
+    const pisWords = errorLine ? `: ${errorLine}` : '';
 
     const skill: SkillEvidence = {
       distributionPath: this.distributionRoot,
@@ -604,17 +613,19 @@ export class PiAdapter implements RuntimeAdapter {
             kind: 'completed',
             taskId: input.taskId,
             runId: input.runId,
-            summary: 'Pi run settled.',
+            // Without its state the settings Pi ran with stay unknown, and this says why.
+            summary: ownExit && !state ? `Pi run settled. Pi then ${ownExit} before it answered get_state${pisWords}` : 'Pi run settled.',
             nextAction: 'Review the generated manifest and the run evidence.',
-            details: { eventLog, ...(manifestPath ? { manifestPath } : {}) },
+            details: { eventLog, ...(manifestPath ? { manifestPath } : {}), ...(errorLine ? { stderr: errorLine } : {}) },
           }
         : {
             kind: 'checks-failed',
             taskId: input.taskId,
             runId: input.runId,
-            summary: 'The local Pi process ended without reporting `agent_settled`.',
+            summary: ownExit ? `Pi ${ownExit} without reporting \`agent_settled\`${pisWords}`
+              : 'The local Pi process ended without reporting `agent_settled`.',
             nextAction: 'Read the retained event log and inspect what the local run changed before dispatching again.',
-            details: { eventLog },
+            details: { eventLog, ...(errorLine ? { stderr: errorLine } : {}) },
           },
       settings: snapshot(this.capabilities, input.settings, resolved, {
         ...(typeof state?.['thinkingLevel'] === 'string' ? { effort: state['thinkingLevel'] } : {}),
@@ -784,14 +795,46 @@ function startFailureNextAction(failure: PiStartFailure, commandLine: string): s
   }
 }
 
-/** Pi reports a failed start on one `Error:` line; keep it word for word. */
-function errorLineOf(stderr: string): string | undefined {
-  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
-  return lines.find((l) => l.startsWith('Error:')) ?? lines[lines.length - 1];
+/** Close a text that ends in Pi's own words, which need not end as a sentence. */
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/** How long a Pi that exited may still have something to say through a process it left behind. */
+const LAST_WORDS_MS = 500;
+
+/** No line Pi reports a failure on is this long; past it the rest of a line is dropped. */
+const STDERR_LINE_MAX = 16_384;
+
+/**
+ * What Pi's stderr says went wrong, kept line by line as it streams: the first `Error:`
+ * line word for word, however much was written around it, else the last line written.
+ */
+class StderrLines {
+  private readonly decoder = new StringDecoder('utf8');
+  private partial = '';
+  private firstError: string | undefined;
+  private last: string | undefined;
+
+  push(chunk: Buffer): void {
+    const lines = (this.partial + this.decoder.write(chunk)).split('\n');
+    this.partial = lines.pop()!.slice(0, STDERR_LINE_MAX);
+    for (const line of lines) this.keep(line);
+  }
+
+  private keep(line: string): void {
+    const text = line.slice(0, STDERR_LINE_MAX).trim();
+    if (text === '') return;
+    this.last = text;
+    if (text.startsWith('Error:')) this.firstError ??= text;
+  }
+
+  /** Read once the pipe is drained: a last line without a newline counts too. */
+  get errorLine(): string | undefined {
+    this.keep(this.partial);
+    return this.firstError ?? this.last;
+  }
 }
 
-function describeStart(response: RpcResponse | undefined, exited: boolean, exitCode: number | null, stderr: string): StartObservation {
-  const errorLine = errorLineOf(stderr);
+function describeStart(response: RpcResponse | undefined, exited: boolean, exitCode: number | null, errorLine: string | undefined): StartObservation {
   return {
     answered: response !== undefined, commands: extractCommandNames(response), exited, exitCode,
     ...(errorLine ? { errorLine } : {}),
@@ -801,6 +844,10 @@ function describeStart(response: RpcResponse | undefined, exited: boolean, exitC
 /**
  * Start Pi with `args`, ask `get_commands`, and stop it: the readiness probe. It sends
  * no prompt; what else Pi leaves behind is up to the caller's `args`.
+ *
+ * It runs in the coordinator's own folder and environment, unlike a dispatch: the question
+ * is whether this installation starts, asked before any repository or worker state exists.
+ * What a repository's own Pi settings break is met by the dispatch's own `get_commands`.
  */
 async function probeCommands(bin: string, args: string[], answerMs: number, teardownMs: number): Promise<StartObservation> {
   let proc: ChildProcess;
@@ -811,12 +858,14 @@ async function probeCommands(bin: string, args: string[], answerMs: number, tear
   }
   let spawnError: string | undefined;
   let exited = false;
-  let stderr = '';
+  const stderr = new StderrLines();
+  let drained = false;
   let response: RpcResponse | undefined;
   proc.on('error', (err: Error) => { spawnError = err.message; });
   proc.on('exit', () => { exited = true; });
   proc.stdin!.on('error', () => { /* Pi may exit before reading the request. */ });
-  proc.stderr!.on('data', (d: Buffer) => { if (stderr.length < 16_384) stderr += d.toString('utf8'); });
+  proc.stderr!.on('data', (d: Buffer) => { stderr.push(d); });
+  proc.stderr!.on('end', () => { drained = true; });
   const framer = new LineFramer();
   proc.stdout!.on('data', (d: Buffer) => {
     for (const line of framer.push(d.toString('utf8'))) {
@@ -838,6 +887,7 @@ async function probeCommands(bin: string, args: string[], answerMs: number, tear
   const exitedOnItsOwn = exited;
   const exitCode = proc.exitCode;
   proc.stdin!.end();
+  if (exited) await waitFor(() => drained, LAST_WORDS_MS);
   if (proc.pid !== undefined) {
     killGroup(proc.pid);
     // A probe runs every pass and has no work to lose, so a Pi that ignores the
@@ -847,10 +897,11 @@ async function probeCommands(bin: string, args: string[], answerMs: number, tear
       await waitForProcessExit(proc, teardownMs);
     }
   }
-  // Let the last stderr chunk land before reading the error line.
-  await waitFor(() => proc.stderr!.readableEnded, 500);
+  // The last chunk can land after the exit. A process outside the group can hold the pipe
+  // open for good, so the wait is short.
+  await waitFor(() => drained, LAST_WORDS_MS);
   if (spawnError) return { answered: false, commands: [], exited: true, spawnError };
-  return describeStart(response, exitedOnItsOwn, exitCode, stderr);
+  return describeStart(response, exitedOnItsOwn, exitCode, stderr.errorLine);
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

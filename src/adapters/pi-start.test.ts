@@ -19,6 +19,12 @@ type Behaviour =
   | { kind: 'silent'; ignoresTerm?: boolean }
   | { kind: 'no-skill'; stderr?: string }
   | { kind: 'exit-after-prompt'; stderr: string }
+  /** Exits once it has acknowledged the prompt; or settles it or not, and exits when asked for its state. */
+  | { kind: 'exit-after-ack'; stderr: string }
+  | { kind: 'exit-on-state'; stderr: string; settles: boolean }
+  /** Exits at startup with the error between pages of warnings and one more, or leaves a process of its group to write the error. */
+  | { kind: 'exit-noisy'; stderr: string }
+  | { kind: 'exit-late-words'; stderr: string }
   /** Never acknowledges the prompt, and ignores the stop signal. */
   | { kind: 'mute-prompt' }
   | { kind: 'healthy' }
@@ -51,6 +57,8 @@ function stubPi(initial: Behaviour, waits: Partial<PiWaits> = {}, teardownMs = 5
     `appendFileSync(${JSON.stringify(starts)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
     `const b = JSON.parse(readFileSync(${JSON.stringify(behaviourFile)}, 'utf8'));`,
     "if (b.kind === 'exit-at-start') { process.stderr.write(\"Warning: No project session found; creating a new session.\\n\" + b.stderr + '\\n'); process.exit(b.code); }",
+    "if (b.kind === 'exit-noisy') { process.stderr.write('Warning: extension notice\\n'.repeat(3000) + b.stderr + '\\nWarning: shutting down\\n', () => process.exit(1)); return; }",
+    "if (b.kind === 'exit-late-words') { process.stderr.write('Warning: extension notice\\n'); require('node:child_process').spawn('sh', ['-c', 'sleep 0.2; printf \"%s\\\\n\" \"$0\" >&2', b.stderr], { stdio: ['ignore', 'ignore', 'inherit'] }).unref(); process.exit(1); }",
     "if (b.kind === 'no-skill' && b.stderr) process.stderr.write(b.stderr + '\\n');",
     "if (b.kind === 'silent') setInterval(() => {}, 1000);",
     "if (b.ignoresTerm || b.kind === 'mute-prompt') { setInterval(() => {}, 1000); process.on('SIGTERM', () => {}); }",
@@ -67,7 +75,11 @@ function stubPi(initial: Behaviour, waits: Partial<PiWaits> = {}, teardownMs = 5
     `    writeFileSync(${JSON.stringify(escaped)}, String(child.pid));`,
     "    if (!b.acknowledges) { reply({ type: 'agent_settled' }); return; }",
     '  }',
-    "  if (msg.type === 'prompt') { reply({ type: 'response', id: msg.id, command: msg.type, success: true }); reply({ type: 'agent_settled' }); }",
+    "  const die = () => process.stderr.write(b.stderr + '\\n', () => process.exit(1));",
+    "  if (msg.type === 'get_state' && b.kind === 'exit-on-state') return die();",
+    "  if (msg.type === 'prompt') reply({ type: 'response', id: msg.id, command: msg.type, success: true });",
+    "  if (msg.type === 'prompt' && b.kind === 'exit-after-ack') return die();",
+    "  if (msg.type === 'prompt' && b.settles !== false) reply({ type: 'agent_settled' });",
     "  if (msg.type === 'get_state') reply({ type: 'response', id: msg.id, command: msg.type, success: true, data: { sessionId: 'session-fixture' } });",
     '});',
   ].join('\n'), 'utf8');
@@ -164,6 +176,41 @@ describe('a Pi start that fails ends known and at once', () => {
     assert.match(result.outcome.summary, /exited \(exit code 1\) before acknowledging it: Error: provider connection reset/);
     assert.equal((await pi.adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'checks-failed');
   });
+});
+
+describe('a Pi that dies says why, whenever it dies', () => {
+  const CAUSE = 'Error: provider connection reset';
+
+  it('after acknowledging the prompt', { timeout: 5_000 }, async () => {
+    const pi = stubPi({ kind: 'exit-after-ack', stderr: CAUSE });
+    const { outcome } = await pi.adapter.dispatch(pi.input('prompt'));
+    assert.equal(outcome.kind, 'checks-failed');
+    assert.equal(outcome.summary, `Pi exited (exit code 1) without reporting \`agent_settled\`: ${CAUSE}`);
+    assert.equal(outcome.details?.['stderr'], CAUSE);
+  });
+
+  for (const settles of [true, false]) {
+    it(`before answering get_state, without waiting out the state deadline (${settles ? 'settled' : 'not settled'})`, { timeout: 10_000 }, async () => {
+      const pi = stubPi({ kind: 'exit-on-state', stderr: CAUSE, settles }, { stateMs: 8_000 });
+      const startedAt = Date.now();
+      const { outcome } = await pi.adapter.dispatch({ ...pi.input('prompt'), timeoutMs: 300 });
+      const elapsed = Date.now() - startedAt;
+      assert.ok(elapsed < 4_000, `returned after ${elapsed}ms`);
+      assert.equal(outcome.kind, settles ? 'completed' : 'checks-failed');
+      assert.ok(outcome.summary.includes(`exited (exit code 1)`) && outcome.summary.endsWith(CAUSE), outcome.summary);
+    });
+  }
+
+  for (const kind of ['exit-noisy', 'exit-late-words'] as const) {
+    it(`at startup, ${kind === 'exit-noisy' ? 'between more warnings than are kept' : 'through a process it left in its group'}, on dispatch and on readiness`, { timeout: 10_000 }, async () => {
+      const pi = stubPi({ kind, stderr: EXTENSION });
+      const { outcome } = await pi.adapter.dispatch(pi.input('prompt'));
+      assert.ok(outcome.summary.includes(EXTENSION), outcome.summary);
+      const notReady = await pi.adapter.checkReadiness('prompt');
+      assert.ok(notReady?.summary.includes(EXTENSION), notReady?.summary);
+      assert.equal(processGroupAbsent(pi.lastPid()), true);
+    });
+  }
 });
 
 // docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md
