@@ -358,13 +358,15 @@ const tiers = (project) => project.stations.map((st) => h('div', { class: 'pj-ti
 
 function limits(project) {
   const all = open.view?.policy.limits || [];
-  if (!all.length) return null;
+  const source = open.view?.policy.source;
+  if (!all.length && !source) return null;
   return h('section', { class: 'pj-limits', 'data-key': 'limits', 'aria-label': 'Loop limits' },
     h('h3', null, 'Loop limits'),
     all.map((row) => h('span', { class: 'limit', 'data-key': row.key },
       h('button', { type: 'button', 'data-key': `policy-${row.key}`, 'data-do': 'propose', 'data-kind': 'limit', 'data-row': row.key, 'aria-label': `${row.key} is ${row.live}. Propose a change` },
         h('span', null, row.key.replaceAll('_', ' ')), h('b', null, row.live)),
-      proposedMark(project, row))));
+      proposedMark(project, row))),
+    source ? h('p', { class: 'dim', 'data-key': 'source' }, `Policy read from ${source}`) : null);
 }
 
 function offTheLine(project, now) {

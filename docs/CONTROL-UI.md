@@ -16,8 +16,8 @@ node dist/cli/main.js ui --repo ~/src/larkspur
 `--repo` names the store the console watches: the target repository's checkout,
 whose `origin` is the GitHub repository. It is trusted startup configuration; the
 browser never names a repository or a path. Without `--repo` the map has no
-line to draw and says how to start it; More opens on Advanced, the coordinator's
-own views.
+line to draw and says how to start it; More still has the coordinator's own
+controls.
 `--store-file <file.json>` reads a fixture store from a file instead of GitHub,
 for tests and design reviews; nothing it does reaches GitHub. Give one for each
 `--repo`, in the same order. The page shows the first project.
@@ -57,9 +57,16 @@ operator from trusted startup state; the browser cannot select an operator or pa
 
 ## The views
 
-The header holds the views — **Map**, Time, Improve, **More** — the count of what
-waits for you with the oldest wait, and a light/dark switch. Time and Improve are
-disabled until they are built. The count opens the pile holding the oldest item.
+The header holds the views — **Map**, **Time**, **Improve**, **More** — the count
+of what waits for you with the oldest wait, and a light/dark switch. The count
+opens the pile holding the oldest item. Old addresses (`#inbox`, `#board`,
+`#activity`, `#steer`, `#inspect`, `#advanced`) lead to the matching new place.
+
+The page decides nothing about what a mark means: it draws what the server says
+(`src/console/live.ts`). It polls `GET /api/live` every 2 seconds while visible
+and every 15 when hidden. A poll never replaces what an operator is looking at.
+When polling fails, the page says it is not connected, stops calling anything
+current, disables decisions and recovers by itself.
 
 ### Map
 
@@ -74,74 +81,25 @@ the band below shows the last three hours of runs. **What the marks mean** draws
 every mark. A station opens its queue, blocked items and Pause or Resume. On a
 narrow screen each line runs top to bottom.
 
-The page decides nothing about what a mark means: it draws what `GET /api/live`
-says (`src/console/live.ts`), and polls it every 2 seconds while visible and every
-15 when hidden.
-
 ### Decide
 
 A flag opens its pile beside the map: the items by age, then the question, where the
 item is on its line, the evidence as marks, and the current proposal, assessment or
 review. The action buttons stay in one place. J and K or the arrows move through the
 pile, Esc closes; no single letter acts. After an action the next item opens with
-the focus on its title, and a held Enter acts once. **Full record** opens the item
-under More → Inspect.
+the focus on its title, and a held Enter acts once. **Full record** opens
+everything recorded about the item. An item that stops waiting while it is open
+stays, says so, and offers no action.
 
 Every action reads the item again, sends that read's decision token through the
-authenticated command boundary, and shows a refusal beside the evidence. A missing
-proposal or assessment cannot be accepted; the safe close alternative remains
-available. A failed store read disables the actions and says why.
+authenticated command boundary, and shows a refusal beside the evidence, on its
+item only. A missing proposal or assessment cannot be accepted; the safe close
+alternative remains available. Decisions are disabled, with the reason in words,
+while the project's store is `saved`, `none` or `failed`.
 
-### Run
-
-A capsule or a band opens the run: elapsed time against past runs of the same stage
-and model, activity, the last steps, the settings that ran, its files, Stop (asked
-once more in the panel) or Re-dispatch, and **Freeze as case**. A runtime that
-reports nothing until it ends is said to.
-
-### More
-
-The operator pages described below, for one project at a time, with a chooser when
-there are several. A state line separates the operator state from loop activity;
-**Needs you**, **Blocked**, and **Unknown** are not an idle, empty queue.
-
-### Board — decisions
-
-The Board is a grouped decision queue beside the selected item's evidence and
-next step. Find a title or number, or choose a group; select another decision
-without navigating away. Merge decisions, proposals, assessments, blockers and
-other decisions appear only when populated. On narrow screens the queue stacks
-above the evidence; Back to queue returns focus to the selected row. The detail
-sheet shows the reason, owner, snapshot age and current proposal, assessment or
-review text when available. A missing proposal or assessment cannot be accepted; the safe close alternative
-remains available. An assessment whose currentness is unknown is labelled as
-such, not called approved. Accepted findings are not a clean review or permission
-to merge.
-
-Working, review-pending and other non-decision items live under Activity, linked
-from the decision workspace. A failed read keeps the last snapshot with its age and
-error, disables local decision actions, and offers a refresh. With no prior read,
-the number of decisions is unknown, not zero.
-
-Actions send the inspected decision token through the authenticated command
-boundary. A changed head, fingerprint or unreadable store can refuse the action.
-The refusal stays beside the selected evidence; refresh it before deciding again.
-The Inbox sends the token of the row that was clicked, reads a refused row again,
-and disables an auto grant when no assessment can be read. The browser does not decide whether
-the refreshed item remains eligible; the server does.
-
-### Activity
-
-A separate read-only view of running, review-pending, queued and outside-loop
-items, each with its current reason. It does not call idle work a human decision.
-Select a row to open the full Inspect history.
-
-### Inbox
-
-Every Needs-you item, with what it waits for and its one action, and below them
-the Ready-to-merge items. Each action calls one function of the console command
-layer (`src/console/commands.ts`), which checks the configured operator first and
-refuses an action the item does not offer:
+Each action calls one function of the console command layer
+(`src/console/commands.ts`), which checks the configured operator first and refuses
+an action the item does not offer:
 
 | Action | What it does |
 |---|---|
@@ -161,45 +119,67 @@ coordinator worded it. Each action can carry an explicit verdict with a reason o
 one of the item's scorecards; it is recorded after the action succeeds, through the
 same command as `agentsys feedback`.
 
-### Steer
+### Run
 
-- **Stop-lines and stage tiers**: the live value from the store configuration on
-  the base branch, any value an open pull request proposes, and a field to propose
-  a new one. Proposing commits the one table row on a branch of its own
-  (`console/stop-line-<type>`, `console/tier-<stage>`) and opens a pull request
-  against the base branch — or updates the one already open. The loop reads only
-  merged policy, so the row shows *live* and *proposed* until a person merges it.
-- **Loop limits**: read only, with proposals shown.
-- **Stages**: pause or resume each stage. The next pass logs *stage paused by
-  operator* for a paused stage and dispatches nothing from it.
-- **Runs**: stop a run in flight — the runtime's process is signalled, the run's
-  dispatch records how it ended, and the stop is recorded on its scorecard with
-  your name — or redispatch a finished one: the same request, under the same
-  authority, as a new run with a new id.
+A capsule, a band or a bar in Time opens the run: elapsed time against past runs
+of the same stage and model, activity, the last steps, the settings that ran, its
+files, Stop (asked once more in the panel) or Re-dispatch, and **Freeze as case**.
+A runtime that reports nothing until it ends is said to.
 
-### Inspect
+### Project
 
-One item — from the Board's activity list, the Inbox, or by naming any ref of the
-store, a merged pull request too: where it stands and why, current proposal,
-assessment or review text with its currentness, scorecards with the tier and short
-prompt digest, recorded attempts (including interrupted and unverified ones),
-loaded build identity, available run evidence files, and the trust table for its
-type of work — runs, independent
-reviews, reviews, findings, fix rounds, escalations, merges, and the derived and
-explicit verdict counts in separate columns, with the stop-line in force beside
-them. The numbers are counts; there are no rates.
+A project's name opens its line large: every item as a card at its station, oldest
+first, and the items off the line folded below by reason. At the stations are
+Pause and Resume and the tier each stage runs on; on the line, how far each type of
+work may go. Stop-lines, tiers and loop limits can be proposed: proposing commits
+the one table row on a branch of its own and opens a pull request against the base
+branch, or updates the one already open. The loop reads only merged policy, so the
+value shows *live* and *proposed* until a person merges it.
 
-**Freeze as case** turns the item into an evaluation case: pick the kind and the
-expected outcome, state the expectation in your words, and — for a reviewer case —
-the words a finding must contain. The console pins the head, the base, the ticket
-body's hash, the review marker, and the prompt and tier behind the run, writes the
-case into a new `incidents-<n>` suite version, and freezes it.
+### Time
 
-### Advanced
+One linear axis over the last 3 hours, 12 hours, 3 days or 2 weeks: per project,
+runs as bars (one lane per stage when the project is opened) and the loop's passes
+as a strip under them; below all of it, the subscription windows with their limits
+and resets. Bar colour and shape say how a run ended. When runs are too many to
+draw one by one they become columns, and a column opens the hours around it.
+Filters: project, stage, model, only trouble. A hatched stretch has no record,
+which is not the same as idle.
 
-The coordinator's earlier views, unchanged: Overview, Work (dispatch, recovery,
-intake), Authority (approvals and grants), Safety (readiness, usage, policies,
-ledger, versions), and Evidence (checks, run evidence, feedback).
+### Improve
+
+Per project and stage, one row per variant (model, effort, prompt), each run a dot
+placed by its duration on a log scale. Solid dots are verdicts you gave, hollow
+ones derived; the counts are never added together and there are no rates. A variant
+with fewer than five runs is too few to compare. Proposed changes open their
+decision. Below, how far each type of work is allowed and the counts behind it.
+
+### Item record
+
+One item, opened from Decide, a project's card or More → Records, a merged pull
+request too: where it stands and why, the current proposal, assessment or review
+with its currentness, scorecards with tier and short prompt digest, recorded
+attempts (including interrupted and unverified ones), loaded build identity, run
+evidence files, and the trust table for its type of work. **Freeze as case** turns
+the item into an evaluation case: pick the kind and the expected outcome, state the
+expectation in your words and, for a reviewer case, the words a finding must
+contain. The console pins the head, the base, the ticket body's hash, the review
+marker, and the prompt and tier behind the run, writes the case into a new
+`incidents-<n>` suite version, and freezes it.
+
+### More
+
+The coordinator's controls, grouped by what you want to do:
+
+- **Start work**: dispatch an approved task, record a CI failure, recover
+  unsettled work; operations and jobs.
+- **Permissions**: standing grants (create, narrow, revoke) and approvals.
+- **Limits and safety**: runtime readiness, subscription windows and policy, the
+  paid-call allowance, required checks, versions.
+- **Records**: find any item, loop runs, coordinator runs and their evidence
+  files, scorecard feedback.
+
+Each opens with a summary; raw answers are behind **Show raw**.
 
 ## What it does not do
 
