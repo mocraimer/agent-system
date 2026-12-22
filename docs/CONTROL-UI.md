@@ -13,12 +13,26 @@ node dist/cli/main.js ui --repo ~/src/larkspur
 # or, after installing the package: agentsys ui --repo ~/src/larkspur
 ```
 
-`--repo` names the store the console watches: the target repository's checkout,
-whose `origin` is the GitHub repository. It is trusted startup configuration; the
-browser never names a repository or a path. Without `--repo` the UI opens on
-Advanced, the coordinator's own views, and the console views say how to start it.
+The console shows every repository a loop is armed for, and each one named with
+`--repo`, which takes a target repository's checkout whose `origin` is the GitHub
+repository and may be repeated. They are trusted startup configuration: a request
+selects a project by its id and never names a repository or a path. With no
+project at all the UI opens on Advanced, the coordinator's own views.
 `--store-file <file.json>` reads a fixture store from a file instead of GitHub,
-for tests and design reviews; nothing it does reaches GitHub.
+for tests and design reviews; nothing it does reaches GitHub. Give one for each
+`--repo`, in the same order. The page shows the first project.
+
+| Route | Answer |
+|---|---|
+| `GET /api/live?since=<revision>` | Every project's picture and the usage windows, or `unchanged` |
+| `GET /api/history?hours=3\|12\|72\|336` | Past runs, passes and usage over the span |
+| `GET /api/improve` | What the improve stage compares, and the trust numbers |
+| `GET /api/projects/<id>/runs/<runId>` | One run |
+| `/api/projects/<id>/console/…` | That project's console views and actions |
+
+The shapes are in `src/console/live.ts`. The picture is kept in memory: local
+files are looked at every two seconds, and a store is read again every 60 seconds
+while a page has asked in the last two minutes, and after an action.
 
 The server binds to `127.0.0.1` on a random port and prints a URL containing a
 one-time bootstrap token. Open that URL in the same machine's browser. The token

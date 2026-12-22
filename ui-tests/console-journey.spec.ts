@@ -20,7 +20,7 @@ import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities
 import type { Outcome } from '../src/core/outcome.js';
 import type { UsageResult } from '../src/core/usage.js';
 import type { StoreFile } from '../src/console/file-store.js';
-import { consoleFixture, lastPass, OPERATOR, populatedStore } from './console-fixture.js';
+import { consoleFixture, feedOver, lastPass, OPERATOR, populatedStore } from './console-fixture.js';
 
 const ACTOR = { kind: 'operator' as const, id: OPERATOR };
 
@@ -130,7 +130,7 @@ test('every inbox action goes through the command layer, records what it did, an
     target: await consoleTarget(repo, store), store, git: repo, coordinator: commands,
     mergeStage: (ref) => { stageCalls++; return actOnStageItem({ repo, store, commands: coordinatorCommands(() => fake) }, 'merge', ref); },
   });
-  const server = await startUiServer({ repoRoots: [root], commands, console: consoleCommands });
+  const server = await startUiServer({ repoRoots: [root], commands, feed: feedOver(f.repo, consoleCommands) });
   try {
     await page.goto(server.url);
     await expect(page.locator('.state-pill')).toHaveText('Needs you');
@@ -220,7 +220,7 @@ test('pause and resume a stage, stop a run in flight, and redispatch it', async 
   const repo = new GitRepo(f.repo);
   const store = new FileStore(f.storeFile);
   const consoleCommands = createConsoleCommands({ target: await consoleTarget(repo, store), store, git: repo, coordinator: commands, mergeStage: () => Promise.reject(new Error('unused')) });
-  const server = await startUiServer({ repoRoots: [root], commands, console: consoleCommands });
+  const server = await startUiServer({ repoRoots: [root], commands, feed: feedOver(f.repo, consoleCommands) });
   try {
     await page.goto(server.url);
     await page.getByRole('button', { name: 'Steer' }).click();

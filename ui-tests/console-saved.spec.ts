@@ -11,7 +11,7 @@ import { GitRepo } from '../dist/loop/git.js';
 import { loopDir } from '../dist/loop/pass.js';
 import { startUiServer } from '../dist/ui/server.js';
 import type { StoreSnapshot } from '../src/console/snapshot.js';
-import { consoleFixture, fixtureCards, lastPass, populatedStore } from './console-fixture.js';
+import { consoleFixture, feedOver, fixtureCards, lastPass, populatedStore } from './console-fixture.js';
 
 /** A store read that stays pending until the test answers it, so the page can be looked at meanwhile. */
 class Pending {
@@ -48,7 +48,7 @@ test('the saved board is painted while the store is still being read, then updat
     target: await consoleTarget(repo, source), store: new FileStore(f.storeFile), git: repo, coordinator,
     mergeStage: () => Promise.reject(new Error('unused')),
   });
-  const server = await startUiServer({ repoRoots: [f.repo], commands: coordinator, console: consoleCommands });
+  const server = await startUiServer({ repoRoots: [f.repo], commands: coordinator, feed: feedOver(f.repo, consoleCommands) });
   try {
     await page.goto(server.url);
     const freshness = page.locator('#freshness');

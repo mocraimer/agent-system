@@ -7,6 +7,9 @@ import {
   card, claim, comment, FIXTURE_SLUG, fixtureTargetRepo, issue, proposal, pull, review, writeStoreFile,
 } from '../dist/console/testkit.js';
 import { renderFaultMarker } from '../dist/loop/markers.js';
+import { Feed } from '../dist/console/feed.js';
+import type { ConsoleCommands } from '../src/console/commands.js';
+import type { ProjectConsole } from '../src/console/projects.js';
 import type { StoreSnapshot } from '../src/console/snapshot.js';
 import type { PassReport } from '../src/loop/supervisor.js';
 import type { Scorecard } from '../src/eval/scorecard.js';
@@ -18,6 +21,15 @@ import type { Scorecard } from '../src/eval/scorecard.js';
  */
 
 export const OPERATOR = 'octocat';
+
+/** One project answered by commands in this process, so a test can inject its adapters or its store. */
+export const feedOver = (repoPath: string, commands: ConsoleCommands): Feed => new Feed({
+  projects: [{
+    id: 'larkspur', name: 'larkspur', repo: FIXTURE_SLUG, repoPath, console: commands as unknown as ProjectConsole,
+    failure: () => undefined, close: async () => undefined,
+  }],
+  armed: async () => [],
+});
 export const STORE_CONFIG = fixtureStoreConfig({
   typeRows: ['| `type:bug` | 4 |', '| `type:chore` | 5 |'], defaultRung: 4,
   // Shape lists both families, as a real policy often does; the other stages keep one row.

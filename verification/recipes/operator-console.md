@@ -10,8 +10,9 @@ of stop-lines and tiers by pull request, and Inspect with Freeze as case.
 
 ## How a user reaches it
 
-- `agentsys ui --repo <checkout>`: prints a one-time URL on `127.0.0.1`. `--store-file <json>`
-  reads a fixture store instead of GitHub.
+- `agentsys ui [--repo <checkout>]...`: prints a one-time URL on `127.0.0.1` over every armed
+  repository and each named one. `--store-file <json>`, one per `--repo`, reads a fixture store
+  instead of GitHub.
 - `agentsys console --repo <checkout> --print`: the same board, read-only, in a terminal.
 - Views: Board, Inbox, Activity, Steer, Inspect.
 
@@ -21,7 +22,8 @@ of stop-lines and tiers by pull request, and Inspect with Freeze as case.
 Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/console/*.test.js dist/ui/server.test.js`
 Proves: the column facts (among them, a pull request at `loop:needs-human` with no review at its head
 under Needs you), derived verdicts, inbox actions, steering proposals, freezing a case, the
-last-snapshot cache, that markers another account wrote place, show and judge nothing, and the
+last-snapshot cache, that markers another account wrote place, show and judge nothing, the live picture
+(several projects in their own threads, what moves its revision and when a store is read), and the
 server's loopback bind, one-time token and session rules. Also the reading: only changed records and
 closed items are read again, a gateway error is asked once more, and the first view of a large state
 (900 runs, 700 scorecards) is answered while the store has not.

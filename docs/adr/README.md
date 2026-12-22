@@ -23,3 +23,4 @@
 | 2026-12-22 | [A grant covers only the ticket text the person read](20261222-a-grant-covers-the-text-the-person-read.md) | Accepted | Ticket loop |
 | 2026-12-22 | [A review's effort follows the size of the pull request](20261222-review-effort-follows-size.md) | Accepted | Ticket loop |
 | 2026-12-22 | [The console answers from what it holds, and decides only on a read begun after the request](20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read.md) | Accepted | Operator console |
+| 2026-12-22 | [One console shows several projects, each in a thread of its own](20261222-one-console-shows-several-projects.md) | Accepted | Operator console |
