@@ -15,7 +15,7 @@ import { FileStore } from './file-store.js';
 import type { StoreFile } from './file-store.js';
 import { consoleTarget } from './service.js';
 import type { SnapshotSource, StoreSnapshot } from './snapshot.js';
-import { card, FIXTURE_SLUG, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile } from './testkit.js';
+import { card, FIXTURE_SLUG, fixtureTargetRepo, issue, proposal, snapshot, until, writeStoreFile } from './testkit.js';
 
 /** A store read that stays pending until the test answers it. */
 class Pending implements SnapshotSource {
@@ -31,7 +31,7 @@ class Pending implements SnapshotSource {
   }
 
   private async next() {
-    while (this.waiting.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    await until(() => this.waiting.length > 0, 'a store read to start');
     return this.waiting.shift()!;
   }
 
@@ -69,7 +69,7 @@ async function restarted() {
 
 /** The revision once it has moved past `from`: a read, of the store or the records, has ended. */
 async function moved(c: { freshness(): { revision: number } }, from: number): Promise<number> {
-  while (c.freshness().revision <= from) await new Promise((resolve) => setTimeout(resolve, 5));
+  await until(() => c.freshness().revision > from, 'a read to end');
   return c.freshness().revision;
 }
 

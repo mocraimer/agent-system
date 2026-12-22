@@ -16,7 +16,7 @@ import { createConsoleCommands } from './commands.js';
 import { FileStore } from './file-store.js';
 import { consoleTarget } from './service.js';
 import type { StoreSnapshot } from './snapshot.js';
-import { card, FIXTURE_SLUG, fixtureTargetRepo, issue, snapshot, writeStoreFile } from './testkit.js';
+import { card, FIXTURE_SLUG, fixtureTargetRepo, issue, snapshot, until, writeStoreFile } from './testkit.js';
 
 /**
  * The console's speed, held as behaviour: with the state of a long-lived
@@ -68,9 +68,9 @@ describe('the first view of a large state', () => {
     assert.equal((await c.view({ refresh: 'none' })).board.freshness?.readingRecords, undefined);
 
     const from = c.freshness().revision;
-    while (!answer) await new Promise((resolve) => setTimeout(resolve, 5));
-    answer(saved);
-    while (c.freshness().revision === from) await new Promise((resolve) => setTimeout(resolve, 5));
+    await until(() => answer !== undefined, 'a store read to start');
+    answer!(saved);
+    await until(() => c.freshness().revision !== from, 'the store read to end');
     assert.equal(c.freshness().saved, false);
   });
 });
