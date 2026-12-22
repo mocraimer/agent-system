@@ -28,6 +28,8 @@ let skew = 0;
 let failures = 0;
 let connected = false;
 let view = 'map';
+/** More was asked for before there was a picture to show it from. */
+let moreDue = false;
 let keyOpen = false;
 let returnTo;
 let more;
@@ -180,9 +182,11 @@ async function begin() {
   $('#connect').hidden = true;
   $('#main').hidden = false;
   more ||= createMore($('#more-view'), () => picture?.projects || []);
+  // A new session re-reads a More that is already open.
+  moreDue ||= Boolean(picture);
   await poll();
-  // With no project there is nothing to map; the coordinator's own views are what there is.
-  if (view === 'more') more.show();
+  if (view === 'more' && moreDue) more.show();
+  moreDue = false;
 }
 
 /* ---------------------------------------------------------------- views and panels */
@@ -270,6 +274,7 @@ document.addEventListener('click', (event) => {
     setView(to);
     // Before the first picture there is no telling which projects exist; the start shows it then.
     if (to === 'more' && picture) more.show();
+    else if (to === 'more') moreDue = true;
     return;
   }
   if (doing) return void (popEl.contains(element) ? station.click(element) : panel()?.click(element));

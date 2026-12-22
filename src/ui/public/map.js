@@ -191,7 +191,7 @@ function flagPlan({ pile }, words, room, above) {
   // A tall lane has room for larger flags and titles.
   const large = above >= 230 && width >= Math.max(124, words.verb.length * 10.2 + count + 18);
   const fits = (letter, extra) => width >= words.verb.length * letter + count + extra;
-  const shape = large || (above >= 140 && fits(8.6, 18)) ? 'big' : fits(7.6, 46) ? 'slim' : 'tiny';
+  const shape = large || (above >= 140 && fits(8.6, 18)) ? 'big' : fits(7.6, 40) ? 'slim' : 'tiny';
   const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : 38;
   const lines = pile.count === 1 && pile.title && width >= 76 ? clamp(Math.floor((above - head - 34) / 16), 0, 3) : 0;
   return { width, shape, large, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
@@ -211,21 +211,36 @@ function flags(project, index, geo, top, ty, now, ctx) {
   const html = [];
   const stations = project.stations;
   const flagged = (i) => stations[i]?.pile || stations[i]?.held;
+  const after = (i) => {
+    let next = i + 1;
+    while (next < stations.length && !flagged(next)) next++;
+    return next;
+  };
+  const roomTo = (i, x) => (i < stations.length ? X(i) - 7 : W - 5) - x + 1.5;
+  /** The flag that has to stay under the one reaching across it. */
+  let under;
   stations.forEach((st, i) => {
     const pile = st.pile || st.held;
     if (!pile) return;
     const heldOnly = !st.pile;
     const x = X(i);
-    let next = i + 1;
-    while (next < stations.length && !flagged(next)) next++;
-    const room = (next < stations.length ? X(next) - 7 : W - 5) - x + 1.5;
-    const above = ty - top;
+    const next = after(i);
+    const above = under?.at === i ? under.above : ty - top;
     const words = heldOnly ? { verb: 'Held' } : askWords(pile.ask);
-    const plan = flagPlan({ pile }, words, room, above);
+    const oldest = !heldOnly && pile.oldestAt !== undefined && pile.oldestAt === ctx.oldestAt;
+    let plan = flagPlan({ pile }, words, roomTo(next, x), above);
+    // The oldest wait is never the small flag: where its neighbour crowds it, it reaches across and the neighbour sits lower.
+    if (oldest && next < stations.length && plan.width < 110) {
+      const wide = flagPlan({ pile }, words, roomTo(after(next), x), above);
+      const left = above - wide.height - 16;
+      if (left >= 92) {
+        plan = wide;
+        under = { at: next, above: left };
+      }
+    }
     const min = plan.height + 20;
     const max = Math.max(min, above - (pile.count > 1 ? 14 : 7));
     const wait = pile.oldestAt ? now - Date.parse(pile.oldestAt) : undefined;
-    const oldest = !heldOnly && pile.oldestAt !== undefined && pile.oldestAt === ctx.oldestAt;
     const off = min + rise(wait, ctx.longest) * (max - min);
     const waited = wait === undefined ? undefined : age(wait);
     const selected = ctx.selected?.project === project.id && ctx.selected.stage === st.stage && (ctx.selected.at === 'held') === heldOnly;

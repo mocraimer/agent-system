@@ -18,14 +18,16 @@ export function drawKey() {
       [flag(' stack', { verb: 'Approve', count: 18, wait: '3d' }), 'Items waiting for you: the ask, how many, the oldest. Higher means longer.'],
       [flag(' oldest', { verb: 'Merge', count: 1, wait: '3d' }), 'The oldest wait anywhere'],
       [flag(' held', { verb: 'Held', count: 2 }), 'Holds you placed'],
+      [h('span', { class: 'chip-flag sample' }, 'Fault'), 'A fault the loop reported, to read'],
     ]],
     ['Runs', [
-      [cap(run('working', { usual: { ms: 20 * 60_000 } })), 'Running: fill is time used of the usual'],
+      [cap(run('working', { usual: { ms: 15 * 60_000 } })), 'Running: fill is time used of the usual'],
       [cap(run('working')), 'Running, no usual time yet'],
       [cap(run('quiet')), 'Nothing heard for ten minutes'],
       [cap(run('lost')), 'Lost: its dispatcher is gone'],
       [cap(run('uncertain')), 'Ended, nobody knows how'],
       [h('span', { class: 'key-glyphs' }, ['claude', 'openai'].map((provider) => cap(run('working', { provider })))), 'Claude, OpenAI'],
+      [h('span', { class: 'more-runs sample' }, '+2'), 'More runs at this stage'],
     ]],
     ['On the line', [
       [station(), 'A stage'],

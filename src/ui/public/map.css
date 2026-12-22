@@ -211,7 +211,7 @@
 .key-card dd { margin: 0; line-height: 1.3; }
 .flag.sample { position: static; width: 130px; pointer-events: none; }
 .station.sample { position: static; margin: 0; }
-.queue.sample, .barrier.sample { position: static; transform: none; }
+.queue.sample, .barrier.sample, .more-runs.sample { position: static; transform: none; }
 .key-card .cap { width: 76px; }
 .key-glyphs { display: flex; gap: 6px; }
 .key-card .key-glyphs .cap { width: 62px; }
