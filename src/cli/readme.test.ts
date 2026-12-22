@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
+import { pathWithStubPi } from '../core/testkit.js';
 import {
   CLI_PREFIX, commandLines, escapeRe, fencedBlocks, headingSlugs, markdownLines, proseOf, readableTextBefore, sectionOf, shellLines, withoutComment, wordsIn,
 } from './docs-testkit.js';
@@ -146,7 +147,7 @@ async function runDocumented(line: string, state: string): Promise<Ran> {
   const argv = argvOf(line);
   try {
     const { stdout, stderr } = await run(process.execPath, [CLI, ...argv], {
-      env: { ...process.env, AGENTSYS_STATE: state },
+      env: { ...process.env, AGENTSYS_STATE: state, PATH: pathWithStubPi(state) },
       timeout: 120_000,
       maxBuffer: 16 * 1024 * 1024,
     });

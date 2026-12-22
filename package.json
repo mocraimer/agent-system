@@ -52,8 +52,8 @@
     "ui": "node dist/cli/main.js ui",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "npm run build && node --test \"dist/**/*.test.js\"",
-    "test:unit": "node --test \"dist/**/*.test.js\"",
+    "test": "npm run build && node --import ./scripts/test-guard/register.mjs --test \"dist/**/*.test.js\"",
+    "test:unit": "node --import ./scripts/test-guard/register.mjs --test \"dist/**/*.test.js\"",
     "test:ui": "npm run build && playwright test",
     "rungs:refresh": "npm run build && node dist/eval/refresh-rungs.js"
   },

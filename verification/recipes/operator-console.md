@@ -18,7 +18,7 @@ of stop-lines and tiers by pull request, and Inspect with Freeze as case.
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/console/*.test.js dist/ui/server.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/console/*.test.js dist/ui/server.test.js`
 Proves: the column facts, derived verdicts, inbox actions, steering proposals, freezing a case, the
 last-snapshot cache, and the server's loopback bind, one-time token and session rules.
 

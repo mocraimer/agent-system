@@ -18,23 +18,32 @@ assumed dead, and a CI failure event becomes one durable job however often it is
 ## Scenarios
 
 ### adapters
-Run: `npm run --silent build && node --test dist/adapters/*.test.js`
-Proves: each runtime's adapter against fake binaries and recorded fixtures — settings accepted or
-refused, observed settings left unknown where the vendor confirms nothing, and Pi's stop proof — and
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/adapters/*.test.js`
+Proves: each runtime's adapter against fake binaries and recorded fixtures — Claude's `/usage`
+window lines from two recorded reports, and session, all-models and per-model lines generated with
+zero, one or two segments before `resets` and with or without a reset or a zone; a `Current …` line
+without a readable percentage or reset kept on the reading, cleaned and bounded — settings accepted
+or refused, observed settings left unknown where the vendor confirms nothing; that every Pi start names
+the metered provider; that a Pi which exits at startup, never answers or answers without the skill is told
+apart, within 2 seconds of an exit, with its error line; that an unacknowledged Pi run ends final on the
+stop proof a completed run rests on, and stays uncertain without it — and
 that a local worker (`claude-local`, `pi-local`) starts with a state directory of its own, outside the
 coordinator's, which is recorded in the run's evidence and removed when the run ends.
 
 ### command-layer
-Run: `npm run --silent build && node --test dist/commands.test.js dist/core/intake.test.js dist/core/ci-intake.test.js dist/core/store.test.js`
-Proves: the typed command layer the CLI, UI and MCP share; duplicate deliveries reusing one job.
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/commands.test.js dist/core/intake.test.js dist/core/ci-intake.test.js dist/core/store.test.js`
+Proves: the typed command layer the CLI, UI and MCP share; duplicate deliveries reusing one job; an
+unacknowledged Pi run releasing its reservation and admitting a second attempt with no operator command.
 
 ### cli
-Run: `npm run --silent build && node --test dist/cli/cli.integration.test.js dist/cli/args.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/cli/cli.integration.test.js dist/cli/args.test.js`
 Proves: the built `agentsys` end to end on a temporary state directory: fresh install, authority,
-floor, admission, Pi stop, recovery and reconcile exit codes, check deferral.
+floor, admission (a fake `claude` printing the 2026-12 `/usage` format is admitted, and one with an
+unreadable session line is refused naming that line), Pi stop, recovery and reconcile exit codes,
+check deferral; `readiness` printing a broken Pi's error line, and ready after the repair.
 
 ## Gotchas
 
-- The CLI integration tests run an installed `claude` or `pi` read-only for readiness and usage
-  reads, so their timing depends on the machine; no task reaches a model.
+- No scenario here starts an installed `pi`, `claude` or `codex`: the `--import` in each Run line puts
+  failing stand-ins for them first on `PATH`. A test that needs an answer brings a fake of its own.
 - A real dispatch is the dispatch-real recipe, which is ask-first.

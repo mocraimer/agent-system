@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
-import { CLAUDE_WEB_CAPABILITIES, ClaudeWebAdapter, parseUsageWindows } from './claude-web.js';
+import { CLAUDE_WEB_CAPABILITIES, ClaudeWebAdapter, parseUsageReport } from './claude-web.js';
 
 /**
  * The verbatim report from a real `/usage` call on 2026-09-08, kept as a fixture
@@ -16,8 +16,11 @@ const REAL_REPORT = readFileSync(
   'utf8',
 );
 
+/** When the 2026-12 report was read. The reset text carries no year, so parsing needs it. */
+const OBSERVED = '2026-12-21T17:00:00Z';
+
 describe('parsing a real /usage report', () => {
-  const windows = parseUsageWindows(REAL_REPORT);
+  const { windows } = parseUsageReport(REAL_REPORT, '2026-09-08T18:00:00Z');
 
   it('finds the account-wide five-hour window', () => {
     const w = windows.find((x) => x.kind === 'five-hour');
@@ -48,8 +51,147 @@ describe('parsing a real /usage report', () => {
   });
 
   it('reports nothing rather than guessing when the report is empty', () => {
-    assert.deepEqual(parseUsageWindows(''), []);
-    assert.deepEqual(parseUsageWindows('some unrelated text'), []);
+    for (const report of ['', 'some unrelated text']) {
+      assert.deepEqual(parseUsageReport(report, OBSERVED), { windows: [], unrecognized: [] });
+    }
+  });
+});
+
+/**
+ * The verbatim window lines of a real `/usage` call on 2026-12-21. Around 2026-12-12 the
+ * vendor added a middle segment ("43m of 5h", "day 4 of 7") between `used` and `resets`;
+ * the old pattern dropped both account-wide lines, and admission refused every run.
+ */
+const DECEMBER_REPORT = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '__fixtures__', 'claude-usage-report-2026-12.txt'),
+  'utf8',
+);
+
+describe('parsing the /usage report with middle segments (2026-12)', () => {
+  const { windows, unrecognized } = parseUsageReport(DECEMBER_REPORT, OBSERVED);
+
+  it('reads the session line as the five-hour window, past the elapsed-time segment', () => {
+    assert.deepEqual(windows.find((w) => w.kind === 'five-hour'), {
+      kind: 'five-hour', usedPercent: 20, vendorLabel: 'Current session',
+      resetsAt: 'Dec 21, 11:30pm (Asia/Jerusalem)',
+    });
+  });
+
+  it('reads the all-models week as the weekly window, past the day segment', () => {
+    assert.deepEqual(windows.find((w) => w.kind === 'weekly'), {
+      kind: 'weekly', usedPercent: 9, vendorLabel: 'Current week (all models)',
+      resetsAt: 'Dec 25, 8:59am (Asia/Jerusalem)',
+    });
+  });
+
+  it('keeps a model-specific week as its own bucket', () => {
+    assert.deepEqual(windows.find((w) => w.vendorLabel === 'Current week (Fable)'), {
+      kind: 'other', usedPercent: 11, vendorLabel: 'Current week (Fable)',
+      resetsAt: 'Dec 25, 8:59am (Asia/Jerusalem)',
+    });
+    assert.equal(windows.length, 3);
+    assert.deepEqual(unrecognized, []);
+  });
+});
+
+describe('the generated /usage line forms', () => {
+  // Each window line is built from its parts, so a form the table names is read the same
+  // way whatever segments sit between `used` and `resets`.
+  const LABELS = [
+    { label: 'Current session', kind: 'five-hour' },
+    { label: 'Current week (all models)', kind: 'weekly' },
+    { label: 'Current week (Sonnet)', kind: 'other' },
+  ] as const;
+  const MIDDLES = [[], ['43m of 5h'], ['day 4 of 7', '2 sessions']];
+  const RESETS = [undefined, 'Dec 21, 11:30pm (Asia/Jerusalem)', 'Dec 21, 11:30pm'];
+
+  for (const { label, kind } of LABELS) {
+    for (const middle of MIDDLES) {
+      for (const resets of RESETS) {
+        const line = [`${label}: 37% used`, ...middle, ...(resets ? [`resets ${resets}`] : [])].join(' · ');
+        it(`reads "${line}"`, () => {
+          const { windows, unrecognized } = parseUsageReport(line, OBSERVED);
+          // Without a zone the reset is no instant, so the line is named; its percentage still counts.
+          assert.deepEqual(unrecognized, resets && !resets.includes('(') ? [line] : []);
+          assert.deepEqual(windows, [{
+            kind, usedPercent: 37, vendorLabel: label, ...(resets ? { resetsAt: resets } : {}),
+          }]);
+        });
+      }
+    }
+  }
+
+  it('reads the old fixture exactly as before', () => {
+    const { windows, unrecognized } = parseUsageReport(REAL_REPORT, '2026-09-08T18:00:00Z');
+    assert.deepEqual(unrecognized, []);
+    assert.deepEqual(windows.map((w) => [w.kind, w.usedPercent, w.resetsAt]), [
+      ['five-hour', 19, 'Sep 9, 1:09am (Europe/Athens)'],
+      ['weekly', 27, 'Sep 11, 1:59am (Europe/Athens)'],
+      ['other', 38, 'Sep 11, 1:59am (Europe/Athens)'],
+    ]);
+  });
+
+  it('names a window line it could not read instead of dropping it silently', () => {
+    const report = 'Current session: twenty percent used · resets soon\nCurrent week (all models): 9% used';
+    const { windows, unrecognized } = parseUsageReport(report, OBSERVED);
+    assert.deepEqual(windows.map((w) => w.kind), ['weekly']);
+    assert.deepEqual(unrecognized, ['Current session: twenty percent used · resets soon']);
+  });
+
+  it('reads nothing below the local-attribution header', () => {
+    const report = `${DECEMBER_REPORT}\nCurrent session: 99% used\nCurrent mix: mostly Explore`;
+    assert.deepEqual(parseUsageReport(report, OBSERVED), parseUsageReport(DECEMBER_REPORT, OBSERVED));
+  });
+
+  it('names a line whose reset is not an instant, and keeps its percentage and whole reset text', () => {
+    const line = 'Current session: 20% used · 43m of 5h · resets Dec 21 · 11:30pm (Asia/Jerusalem)';
+    assert.deepEqual(parseUsageReport(line, OBSERVED), {
+      windows: [{
+        kind: 'five-hour', usedPercent: 20, vendorLabel: 'Current session',
+        resetsAt: 'Dec 21 · 11:30pm (Asia/Jerusalem)',
+      }],
+      unrecognized: [line],
+    });
+  });
+
+  it('reads a reset followed by another segment', () => {
+    const { windows, unrecognized } = parseUsageReport(
+      'Current session: 20% used · resets 11:30pm (Asia/Jerusalem) · 43m of 5h', OBSERVED,
+    );
+    assert.equal(windows[0]?.resetsAt, '11:30pm (Asia/Jerusalem)');
+    assert.deepEqual(unrecognized, []);
+  });
+
+  it('drops control and invisible characters from an unread line', () => {
+    const report = 'Current session: \u001b[31mtwenty\u0007\u202e\u200b percent\r\n';
+    assert.deepEqual(parseUsageReport(report, OBSERVED).unrecognized, ['Current session: [31mtwenty percent']);
+  });
+
+  it('bounds an unread line and how many are kept, saying what it left out', () => {
+    const long = `Current session: ${'x'.repeat(5000)}`;
+    const { unrecognized } = parseUsageReport(Array.from({ length: 40 }, () => long).join('\n'), OBSERVED);
+    assert.equal(unrecognized.length, 6);
+    assert.equal(unrecognized[0], `${long.slice(0, 200)}… (cut)`);
+    assert.equal(unrecognized[5], '… and 35 more unread line(s)');
+  });
+});
+
+describe('a reading that carries an unread window line', () => {
+  it('keeps the line on the stored reading', async () => {
+    const report = 'Current session: 20% used, 43m of 5h\nCurrent week (all models): 9% used · resets Dec 25, 8:59am (Asia/Jerusalem)';
+    const adapter = new ClaudeWebAdapter(fakeClaude(JSON.stringify({ result: report })), 'session_01HWA4');
+    const result = await adapter.readUsage();
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.ok && result.reading.unrecognizedLines, ['Current session: 20% used, 43m of 5h']);
+  });
+
+  it('names the lines when no window was read at all', async () => {
+    const report = 'Current session: 20% used, 43m of 5h';
+    const adapter = new ClaudeWebAdapter(fakeClaude(JSON.stringify({ result: report })), 'session_01HWA4');
+    const result = await adapter.readUsage();
+    assert.equal(result.ok, false);
+    assert.match(!result.ok ? result.unavailable.reason : '', /Current session: 20% used, 43m of 5h/);
+    assert.match(!result.ok ? result.unavailable.operatorAction : '', /usage parser/);
   });
 });
 

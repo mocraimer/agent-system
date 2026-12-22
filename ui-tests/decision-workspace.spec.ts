@@ -1,24 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
-import type { ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { consoleFixture, lastPass, populatedStore, startConsole, comment } from './console-fixture.js';
+import { consoleFixture, lastPass, populatedStore, startConsole, stopConsole, comment } from './console-fixture.js';
 import { renderAcceptedMarker } from '../dist/loop/markers.js';
 import { issue, proposal } from '../dist/console/testkit.js';
 
 const shots = join(process.cwd(), 'test-results', 'decision-workspace');
 mkdirSync(shots, { recursive: true });
-
-async function stopConsole(child: ChildProcess, root: string): Promise<void> {
-  if (child.exitCode === null && child.signalCode === null) {
-    const exited = once(child, 'exit');
-    child.kill('SIGTERM');
-    await exited;
-  }
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-}
 
 // Hold a real server response, then let a later request complete first.
 async function deferResponse(page: Page, pattern: string) {
@@ -91,7 +80,7 @@ for (const width of [1440, 768, 390, 320]) {
       await page.getByRole('button', { name: 'Back to queue' }).click();
       await expect(page.locator('.decision-row[aria-current="true"]')).toBeFocused();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+    } finally { await stopConsole(child, root); }
   });
 }
 
@@ -182,7 +171,7 @@ test('Inspect shows a recorded attempt digest and labels a legacy attempt unknow
     const attested = attempts.locator('li').filter({ hasText: 'run_attested' });
     await expect(attested).toContainText('operator-attested (not automatic proof)');
     await expect(attested).toContainText('Attested by fixture-operator.');
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });
 
 test('a captured full-length proposal keeps its evidence and action together without page overflow', async ({ page }) => {
@@ -206,7 +195,7 @@ test('a captured full-length proposal keeps its evidence and action together wit
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await page.screenshot({ path: join(shots, `${width}-long-evidence.png`), fullPage: true });
     }
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });
 
 test('the selected proposal acts through the command layer, then advances to another decision', async ({ page }) => {
@@ -236,7 +225,7 @@ test('the selected proposal acts through the command layer, then advances to ano
     await page.locator('.decision-row[data-ref="#301"]').click();
     await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
     await page.screenshot({ path: join(shots, 'action-next.png'), fullPage: true });
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });
 
 test('an unconfirmed assessment cannot grant auto even when its text is readable', async ({ page }) => {
@@ -278,7 +267,7 @@ test('an unavailable assessment cannot grant auto while the close alternative re
     await expect(row.locator('button[data-action="apply-auto"]')).toBeDisabled();
     await expect(row.locator('button[data-action="close-not-planned"]')).toBeEnabled();
     await page.screenshot({ path: join(shots, 'missing-assessment.png'), fullPage: true });
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });
 
 test('an escalation answer preserves typed text through inspection and action', async ({ page }) => {
@@ -297,7 +286,7 @@ test('an escalation answer preserves typed text through inspection and action', 
     const request = await actionRequest;
     expect(JSON.parse(request.postData() || '{}')).toMatchObject({ ref: '#652', action: 'answer-escalation', text: 'Use the emulator fixture in tests/rules, not a live project.' });
     await expect(page.locator('#toast')).toContainText('#652:');
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });
 
 test('accepted findings show the current review and a human handoff, never a clean merge claim', async ({ page }) => {
@@ -316,7 +305,7 @@ test('accepted findings show the current review and a human handoff, never a cle
     await expect(page.locator('.decision-action')).toContainText('human review on GitHub');
     await expect(page.locator('.decision-action button[data-action="merge"]')).toHaveCount(0);
     await page.screenshot({ path: join(shots, 'accepted-findings-handoff.png'), fullPage: true });
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });
 
 test('a first failed read reports unknown counts and offers recovery on the Board', async ({ page }) => {
@@ -375,5 +364,5 @@ test('loading, stale refusal, recovery, keyboard and reduced motion retain the d
     await expect(page.locator('.banner.warn')).toHaveCount(0);
     await expect(page.locator('.decision-row').first()).toBeVisible();
     await page.screenshot({ path: join(shots, 'recovered.png'), fullPage: true });
-  } finally { child.kill('SIGTERM'); rmSync(root, { recursive: true, force: true }); }
+  } finally { await stopConsole(child, root); }
 });

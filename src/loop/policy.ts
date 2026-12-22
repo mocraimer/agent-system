@@ -328,6 +328,10 @@ export function rung(policy: LoopPolicy, name: string): Rung {
   return found;
 }
 
+/** Whether any stage or review row of the policy runs on this runtime. */
+export const namesRuntime = (policy: LoopPolicy, runtime: RuntimeId): boolean =>
+  [...policy.stageTiers.values(), policy.reviewLadder].flat().some((tier) => tier.runtime === runtime);
+
 /** The "Stage tiers" name of the rows a stage reads: the merge stage's model run is the `check` stage. */
 export const tierRowsOf = (stage: string): string => (stage === 'merge' ? 'check' : stage);
 

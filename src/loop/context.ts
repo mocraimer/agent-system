@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { ActionId } from '../core/authority.js';
+import type { ActionId, RuntimeId } from '../core/authority.js';
 import type { DispatchCommandResult } from '../commands.js';
 import type { OutcomeKind } from '../core/outcome.js';
 import type { LoopRecord } from '../eval/scorecard.js';
@@ -13,7 +13,7 @@ import { promptDigest } from './prompts.js';
 import type { PromptStage } from './prompts.js';
 import { rankOptions, renderChoice, weeklyRoom } from './ranking.js';
 import type { OptionReport, WeeklyRoom } from './ranking.js';
-import type { ActResult, Item, PassContext, PassStage } from './types.js';
+import type { ActResult, HeldBy, Item, PassContext, PassStage } from './types.js';
 
 // The whole label vocabulary is declared in one place; re-exported here so the
 // stages that already read HUMAN through this module keep their import.
@@ -166,7 +166,7 @@ export interface ModelRun {
  * the outcome. The tier is the store configuration's; the estimate is the bound
  * the same row states, cited by line.
  */
-export async function runModel(ctx: PassContext, run: ModelRun): Promise<DispatchCommandResult> {
+export async function runModel(ctx: PassContext, run: ModelRun): Promise<DispatchCommandResult & HeldBy> {
   const setupStartedAt = setupStarts.get(run.cwd) ?? new Date().toISOString();
   setupStarts.delete(run.cwd);
   // Ask first. A dispatch admission refuses is still a recorded run, and a loop
@@ -177,6 +177,7 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<Dispatc
       outcome: { kind: available.kind, taskId: run.taskId, summary: `not dispatched: ${available.reason}`, nextAction: 'The next pass asks again.' },
       recovered: [],
       runtimeDispatched: false,
+      ...heldBy([available]),
     };
   }
   return ctx.commands.dispatch({
@@ -220,7 +221,7 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<Dispatc
 export async function tierAvailability(
   ctx: PassContext, stage: PassStage, tier: Tier, taskId: string, actions: ActionId[], entry: 'skill' | 'review-pr' | 'prompt' = 'prompt',
   alsoAuthorized: ActionId[] = [],
-): Promise<{ ok: true; room?: WeeklyRoom } | { ok: false; reason: string; kind: OutcomeKind; room?: WeeklyRoom }> {
+): Promise<{ ok: true; room?: WeeklyRoom } | Unavailable> {
   const authority = ctx.commands.authorize({
     repo: ctx.slug, workClass: `loop-${stage}`, runtime: tier.runtime, profile: 'default', actions,
     triggerSource: ctx.triggerSource, taskId, settings: { model: tier.model, effort: tier.effort },
@@ -237,8 +238,8 @@ export async function tierAvailability(
     });
     if (!after.allowed) return { ok: false, kind: after.outcome.kind, reason: `no authority for ${alsoAuthorized.join(', ')} on ${tier.runtime}: ${after.outcome.summary}` };
   }
-  const notReady = await ctx.commands.readiness(tier.runtime, entry);
-  if (notReady) return { ok: false, kind: notReady.kind, reason: `${tier.runtime} not ready: ${notReady.summary}` };
+  const notReady = await ctx.readiness(tier.runtime, entry);
+  if (notReady) return { ok: false, kind: notReady.kind, reason: `${tier.runtime} not ready: ${notReady.summary}`, unready: tier.runtime };
   const admission = await ctx.commands.admissionPreview(tier.runtime, taskId, {
     fiveHourPercent: tier.fiveHourPercent, weeklyPercent: tier.weeklyPercent, basis: 'operator-bound',
     uncertaintyPercent: 1, detail: `operator-set bound, ${tier.line}`,
@@ -246,6 +247,22 @@ export async function tierAvailability(
   const room = weeklyRoom(admission.windows?.find((w) => w.kind === 'weekly'));
   if (!admission.admitted) return { ok: false, kind: 'quota-waiting', reason: `admission refused on ${tier.runtime}: ${admission.reason ?? 'no reason given'}`, ...(room ? { room } : {}) };
   return { ok: true, ...(room ? { room } : {}) };
+}
+
+/** Why a tier cannot run a task now. */
+export interface Unavailable {
+  ok: false;
+  reason: string;
+  kind: OutcomeKind;
+  room?: WeeklyRoom;
+  /** The tier's runtime, where what refused the tier is that the runtime cannot start. */
+  unready?: RuntimeId;
+}
+
+/** The runtimes among these refusals that could not start, for the item they blocked. */
+export function heldBy(refused: ReadonlyArray<{ unready?: RuntimeId }>): HeldBy {
+  const runtimes = [...new Set(refused.flatMap((r) => r.unready ?? []))];
+  return runtimes.length > 0 ? { heldBy: runtimes } : {};
 }
 
 /** What a stage asks of its options: the same task the dispatch would be, so the answer is the dispatch's. */
@@ -261,7 +278,7 @@ export interface ChoiceRequest {
   options?: Tier[];
 }
 
-export interface Choice {
+export interface Choice extends HeldBy {
   /** The option to run; absent when none could start. */
   tier?: Tier;
   /** Why none could start, each option named with its own reason. */
@@ -283,13 +300,13 @@ export async function chooseOption(ctx: PassContext, request: ChoiceRequest): Pr
   const options = request.options ?? stageOptions(ctx.policy, request.stage);
   if (options.length === 0) return { reason: 'no option is listed for it', kind: 'setup-blocked', reports: [] };
   const reports: OptionReport[] = [];
-  const kinds = new Map<Tier, OutcomeKind>();
+  const refused = new Map<Tier, Unavailable>();
   for (const tier of options) {
     const available = await tierAvailability(ctx, request.stage, tier, request.taskId, request.actions, request.entry ?? 'prompt', request.alsoAuthorized);
     if (available.ok) {
       reports.push({ tier, ...(available.room ? { room: available.room } : {}) });
     } else {
-      kinds.set(tier, available.kind);
+      refused.set(tier, available);
       reports.push({ tier, unavailable: available.reason, ...(available.room ? { room: available.room } : {}) });
     }
   }
@@ -299,7 +316,7 @@ export async function chooseOption(ctx: PassContext, request: ChoiceRequest): Pr
   const reason = reports.length === 1
     ? reports[0]!.unavailable!
     : reports.map((r) => `${tierLabel(r.tier)}: ${r.unavailable}`).join('; ');
-  return { reason, kind: kinds.get(options[0]!) ?? 'quota-waiting', reports };
+  return { reason, kind: refused.get(options[0]!)?.kind ?? 'quota-waiting', reports, ...heldBy([...refused.values()]) };
 }
 
 /** The options a stage lists, for a plan's detail line. */
@@ -308,7 +325,7 @@ export const optionsLabel = (options: readonly Tier[]): string => options.map((t
 /** What an item reports when none of its stage's options could start. */
 export function noOption(choice: Choice): ActResult {
   const why = `not dispatched: ${choice.reason ?? 'no option could start'}`;
-  return { produced: false, summary: why, blocked: `${choice.kind ?? 'quota-waiting'}: ${why}` };
+  return { produced: false, summary: why, blocked: `${choice.kind ?? 'quota-waiting'}: ${why}`, ...(choice.heldBy ? { heldBy: choice.heldBy } : {}) };
 }
 
 /**
@@ -322,7 +339,7 @@ export async function previewDispatch(ctx: PassContext, item: Item, request: Cho
   const choice = await chooseOption(ctx, request);
   item.decision = choice.tier
     ? { kind: 'dispatch', detail: `${item.decision.detail}; would run on ${tierLabel(choice.tier)}` }
-    : { kind: 'blocked', reason: `tier unavailable: ${choice.reason}` };
+    : { kind: 'blocked', reason: `tier unavailable: ${choice.reason}`, ...(choice.heldBy ? { heldBy: choice.heldBy } : {}) };
 }
 
 /** Why a dispatch did not produce a finished run, in one line for the pass log. */

@@ -161,11 +161,16 @@ about it. Three things commonly need you personally:
 
 | Runtime | What it needs from you |
 |---|---|
-| Local Pi | The manifest-dev package installed for Pi, and a signed-in provider |
+| Local Pi | The manifest-dev package installed for Pi, and a sign-in to the provider its subscription names (`openai-codex` by default) |
 | Codex cloud | A cloud environment id, and a working `codex login` |
 | Codex usage reads | Nothing extra — the coordinator gives the app-server its own `sqlite_home`, so a `~/.codex` whose database is locked or unwritable cannot stop a usage read |
 | Claude Code web | An existing cloud session, recorded with `agentsys config --claude-cloud-session <id>` |
 | Local Claude Code | `claude` on `PATH` for the process running agentsys, signed in (`claude auth status`) |
+
+For local Pi the check starts Pi, offline and with no session, and asks which commands
+it offers. It sends no prompt and spends no allowance. A Pi that exits at startup is
+reported with its own error line, word for word; one that does not answer within 15
+seconds and one that starts without the manifest-dev skill are each reported as that.
 
 Claude Code web is the one worth explaining, and it is the one runtime that cannot
 finish a job on its own here.
@@ -200,12 +205,18 @@ This reads each runtime's account usage through that vendor's own supported
 interface and prints the windows it found. Where a reading is unavailable it says
 so and names the action, rather than showing zero.
 
-Local Pi and Codex cloud share one subscription id by default, because Pi uses
-`openai-codex` as its configured provider. Whether those are literally the same
+Local Pi and Codex cloud share one subscription id by default, `openai-codex`. Every
+Pi start names that id as its provider (`pi --provider openai-codex`), so a Pi run always
+spends the subscription admission meters, whatever Pi's own default provider is. Whether those are literally the same
 account has not been established—the two tools keep separate credential stores.
 Sharing is the cautious reading: if it is one account the accounting is right, and
-if it is two the system holds back more than it needs to. Override with
-`AGENTSYS_PI_SUBSCRIPTION` and `AGENTSYS_CODEX_SUBSCRIPTION` once you know.
+if it is two the system holds back more than it needs to.
+
+Leave the two ids equal. `AGENTSYS_PI_SUBSCRIPTION` moves Pi's provider and its meter
+together, and admission needs a usage reading for the id it names. Only the Codex meter
+supplies one, under Codex's own id (`AGENTSYS_CODEX_SUBSCRIPTION`), so while the two ids
+differ admission refuses every Pi run for lack of a reading. An empty
+`AGENTSYS_PI_SUBSCRIPTION` is refused, with a message that names the setting.
 
 ---
 
@@ -474,6 +485,15 @@ Percentages are of the whole account allowance, and include work done outside th
 system. A per-model bucket—Claude reports one for the weekly window—is
 recorded separately and is not the account figure.
 
+Claude's `/usage` window lines may carry any number of `·`-separated segments after the
+percentage (`20% used · 43m of 5h · resets …`); only the `resets …` segment is read. A line that
+opens `Current ` but has no readable percentage or reset time is kept on the stored reading (cut at
+200 characters, five lines at most) and printed by `agentsys usage` as `UNREAD`. When a declared
+window is missing, admission's refusal quotes those lines: update the usage parser, and keep the
+window declared. A readable percentage still counts when its reset time does not. If the vendor
+renames the line so that it no longer opens `Current `, nothing is marked `UNREAD`; the declared
+window is missing and admission refuses.
+
 ### The weekly ramp
 
 A weekly window that resets with room unspent throws that room away. An operator can
@@ -657,18 +677,33 @@ while any run still blocks a new attempt, and `reconcile` exits non-zero unless
 that one session is settled — so a script can branch on either.
 
 Pi-local recovery reads the retained event log, not a vendor settlement query.
-The public readiness check still reports missing setup as `setup-blocked`. If Pi
+The public readiness check reports missing setup as `setup-blocked`. If Pi
 setup fails *during a dispatched attempt*, before the task prompt is sent, the
 run instead ends as `checks-failed` (No confirmed success), with delivery
-unverified. A missing skill on disk or failed spawn has no child to stop; a
-missing registered skill settles only after confirmed teardown, pipe drain and
-retained evidence. The terminal run releases its own reservation, including on
-recovery after a crash; a review tier with no task prompt sent may fall back to
-the next configured tier. Teardown or evidence-write failure remains
-`remote-uncertain` and holds the reservation.
-For a new-form run, without the final local-stop marker it always remains
-`remote-uncertain` — even if the log records `agent_settled`, both pipes drained,
-and the original process group is absent. Escaped descendants may still be running.
+unverified. Its summary says which of three things happened: Pi exited at startup
+(with its error line), did not answer in time, or answered without the skill. A
+missing skill on disk or failed spawn has no child to stop; the others settle only
+after confirmed teardown, pipe drain and retained evidence. The terminal run
+releases its own reservation, including on recovery after a crash; a review tier
+with no task prompt sent may fall back to the next configured tier.
+
+A run whose prompt was sent but never acknowledged — Pi stayed silent for 30
+seconds, answered with something malformed, or exited first — ends the same way,
+`checks-failed`, once its stop is proven as a completed run's is: process group
+absent, both pipes drained, evidence retained. It is never `completed`, even if the
+log records `agent_settled`, and a second attempt needs no command from you
+([why](adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md)). Neither
+proof covers a process that Pi started outside its process group: it may still be
+running after either ending.
+
+A prompt Pi rejects ends its run `refused`. If the coordinator dies before it saves
+that, recovery settles the run as `checks-failed` from the same proof.
+
+To stop a run, the coordinator signals Pi's process group and gives it 10 seconds, then
+kills whatever is left of the group. Teardown or evidence-write failure remains
+`remote-uncertain` and holds the reservation. So does any new-form run whose log has no
+final stop marker, which includes runs left unacknowledged before this rule — even if the
+log records `agent_settled`, both pipes drained, and the original process group is absent.
 Repeating `recover` cannot supply the missing marker. Quiesce the coordinator,
 inspect the run log, process group and escaped descendants, stop all remaining
 work, then use the operator attestation below to release the held reservation.
@@ -1362,9 +1397,25 @@ A real pass also updates **one status comment** on the tracking issue of the
 effort the store configuration names as the status home: the pass time, its
 classification, the per-stage table, what is waiting on you — proposals awaiting
 `shaped`, shape questions awaiting your answer (`loop:needs-human`), assessments awaiting your `auto` decisions, clean pull requests awaiting a
-merge (including findings explicitly accepted at the current head), merged tickets to check and close — and the last three faults. Each **fault** — a breach, a stall, or a stage
-that threw — becomes one issue, found again by a fingerprint of its stage, kind and
+merge (including findings explicitly accepted at the current head), merged tickets to check and close — and the last three faults. Each **fault** — a breach, a stall, a stage
+that threw, or a runtime that is not ready — becomes one issue, found again by a fingerprint of its stage, kind and
 subject; while it recurs the loop updates that issue rather than opening another.
+
+A runtime that is not ready, such as a Pi that exits at startup, is one fault however
+many stages wanted it. The loop asks each runtime before it dispatches, so it starts no
+run there; an item goes to another tier where the table has one that can start, and
+otherwise waits. The issue names the runtime, quotes its error word for word
+and says what to do next, and items waiting on it do not also count as a stall of their
+stage. Repair the runtime and the next pass uses it, with no command from you.
+
+While that issue is open, every real pass asks the runtime once whether it starts, even
+with nothing to run on it. For Pi that is one start with no prompt: a few seconds and no
+model usage. The fault counts as gone only in a pass where the runtime answered, or once
+the store configuration no longer names it.
+
+Everything the loop posts to GitHub shows your home directory as `~`. The local pass log
+keeps full paths.
+
 The loop closes a fault issue, with a comment naming when it was last seen, after 2 consecutive complete passes (not a dry run, not stage-restricted) without the fault. If the fault comes back after its issue closed, by the loop or by you, the loop opens a new one.
 
 ### The trust report, and raising a rung

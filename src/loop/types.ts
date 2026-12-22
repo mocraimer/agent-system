@@ -36,13 +36,26 @@ export type Decision =
    * later stage may still act on the same item.
    */
   | { kind: 'skip'; reason: string; owner?: StatusLabel }
-  | { kind: 'blocked'; reason: string };
+  | ({ kind: 'blocked'; reason: string } & HeldBy);
+
+/**
+ * The runtimes that could not start and that a blocked item waits on. Set where
+ * readiness refused an option, at planning and at dispatch alike, so the stall rule
+ * never has to read it back out of a reason's words. One is enough to hold an item:
+ * once that runtime starts again the item either runs or waits for a reason of its own.
+ */
+export interface HeldBy {
+  heldBy?: RuntimeId[];
+}
 
 export type FaultKind = 'breach' | 'stalled' | 'error';
 
 export interface Fault {
-  /** `setup` when the pass failed before any stage could run. */
-  stage: PassStage | 'setup';
+  /**
+   * `setup` when the pass failed before any stage could run; `runtime` when a
+   * runtime the pass needed could not start, whichever stages it held up.
+   */
+  stage: PassStage | 'setup' | 'runtime';
   kind: FaultKind;
   /** What the fault is about: `PR #679`, `#655`, or the stage itself. */
   subject: string;
@@ -50,9 +63,16 @@ export interface Fault {
   detail: string;
   /** The evidence a person needs to check it. */
   evidence: string;
+  /** For a runtime fault, the readiness question the runtime failed: a later pass asks the same one. */
+  probe?: RuntimeProbe;
 }
 
-export interface ActResult {
+export interface RuntimeProbe {
+  runtime: RuntimeId;
+  entry: 'skill' | 'review-pr' | 'prompt';
+}
+
+export interface ActResult extends HeldBy {
   produced: boolean;
   summary: string;
   /** Set when the item could not be acted on after all, with why. */
@@ -172,6 +192,10 @@ export interface PassContext {
   comments(number: number): Promise<Comment[]>;
   commits(number: number): Promise<PullCommit[]>;
   issue(number: number): Promise<Issue | undefined>;
+  /** Whether a runtime can start for this kind of entry. */
+  readiness(runtime: RuntimeId, entry: RuntimeProbe['entry']): Promise<Outcome | undefined>;
+  /** Every readiness answer this pass has had, in the order it came; no outcome means ready. */
+  readinessAnswers: ReadonlyArray<RuntimeProbe & { outcome: Outcome | undefined }>;
   /** Drop what is cached about an item after the pass wrote to it. */
   forget(number: number): void;
   log(line: string): void;
