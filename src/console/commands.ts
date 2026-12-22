@@ -423,7 +423,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       const records = recordsRead ? await readShown() : lastKnown();
       // A read that fell back hands out another object than the one it keeps.
       const known = recordsRead && records === lastGood;
-      const { board, policy } = boardOf(target, held.inputs, records, held.freshness.saved);
+      // The live picture says which loop file cannot be read; the board is drawn without it.
+      const { board, policy } = boardOf(target, held.inputs, records, held.freshness.saved, true);
       return {
         freshness: { ...held.freshness, ...(known ? {} : { readingRecords: true }) },
         board,

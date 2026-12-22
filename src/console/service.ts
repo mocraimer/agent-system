@@ -39,15 +39,24 @@ export async function consoleTarget(repo: Repo, source?: SnapshotSource): Promis
   };
 }
 
-export function coordinatorFacts(slug: string, records: Records = { runs: listRuns(), scorecards: listScorecards() }): CoordinatorFacts {
-  const lastPass = readState(slug).lastPass;
+export function coordinatorFacts(slug: string, records: Records = { runs: listRuns(), scorecards: listScorecards() }, tolerant = false): CoordinatorFacts {
+  /** A loop file that cannot be read fails the answer, unless it is one that only shows and says so beside it. */
+  const read = <T>(file: () => T, without: T): T => {
+    try {
+      return file();
+    } catch (err) {
+      if (!tolerant) throw err;
+      return without;
+    }
+  };
+  const lastPass = read(() => readState(slug).lastPass, undefined);
   const scorecards = records.scorecards.filter((c) => c.repo === slug);
   const linked = new Set(scorecards.flatMap((c) => c.runIds));
   return {
     runsInFlight: runsInFlight(records.runs.filter((r) => r.repo === slug || (r.repo === undefined && linked.has(r.id))), records.stale),
     scorecards,
     ...(lastPass ? { lastPass } : {}),
-    paused: readPauses(slug),
+    paused: read(() => readPauses(slug), {}),
   };
 }
 
@@ -115,9 +124,9 @@ export interface BoardRead {
 }
 
 /** The board over these inputs and these records. `saved` when the snapshot is an earlier process's, so nothing is derived from it. */
-export function boardOf(target: ConsoleTarget, inputs: BoardInputs, records: Records, saved = false): BoardRead {
+export function boardOf(target: ConsoleTarget, inputs: BoardInputs, records: Records, saved = false, tolerant = false): BoardRead {
   const { read, policy, rules, baseSha } = inputs;
-  const board = buildBoard({ read, coordinator: coordinatorFacts(target.slug, records), rules, policy, saved });
+  const board = buildBoard({ read, coordinator: coordinatorFacts(target.slug, records, tolerant), rules, policy, saved });
   return { board, policy, rules, baseSha, ...(read.snapshot ? { snapshot: read.snapshot } : {}) };
 }
 

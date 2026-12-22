@@ -54,6 +54,25 @@ interface Held {
 
 const describe = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/**
+ * One project's loop files, each read on its own: one that cannot be read costs only what it says,
+ * and `failure` names the first such, so nothing is taken from its being absent.
+ */
+function loopFiles(repo: string): { read<T>(file: () => T, path?: string): T | undefined; failure(): { error?: string } } {
+  let error: string | undefined;
+  return {
+    read(file, path) {
+      try {
+        return file();
+      } catch (err) {
+        error ??= path ? `${join(loopDir(repo), path)}: ${describe(err)}` : describe(err);
+        return undefined;
+      }
+    },
+    failure: () => (error === undefined ? {} : { error }),
+  };
+}
+
 const evidenceDir = (run: RunRecord): string => run.evidenceDir ?? join(stateRoot(), 'evidence', run.id);
 const eventsFile = (run: RunRecord): string => join(evidenceDir(run), 'pi-rpc-events.jsonl');
 const same = <T>(a: T[], b: T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -166,8 +185,9 @@ export class Feed {
     const runs = new Map(this.records.runs.map((r) => [r.id, r]));
     const lost = new Set(this.records.runs.filter((r) => this.lost(r)).map((r) => r.id));
     return improvePicture(this.held.filter((h) => h.project.repo).map(({ project, facts }) => {
-      const paused = readPauses(project.repo)['improve'];
-      const lastAt = readState(project.repo).lastImprove;
+      const files = loopFiles(project.repo);
+      const paused = files.read(() => readPauses(project.repo), 'paused.json')?.['improve'];
+      const lastAt = files.read(() => readState(project.repo).lastImprove, 'state.json');
       return {
         id: project.id,
         repo: project.repo,
@@ -179,6 +199,7 @@ export class Feed {
         pulls: facts?.proposals ?? [],
         ...(paused ? { paused } : {}),
         ...(lastAt ? { lastAt } : {}),
+        ...files.failure(),
       };
     }));
   }
@@ -380,18 +401,22 @@ export class Feed {
           running.add(run.id);
           return { run, lost: this.lost(run), heard: tail.read() };
         });
-      const state = readState(project.repo);
+      const files = loopFiles(project.repo);
+      const state = files.read(() => readState(project.repo), 'state.json');
+      const paused = files.read(() => readPauses(project.repo), 'paused.json');
       const armed = this.armedFor(project);
-      const pid = loopHolder(project.repo);
+      const pid = files.read(() => loopHolder(project.repo));
       const current = readCurrent(project.repo, pid);
+      const unreadable = files.failure().error;
       return projectPicture({
         ...base,
         runs,
         usual: this.usualOf(project.repo),
-        paused: readPauses(project.repo),
+        paused: paused ?? {},
         loop: {
-          ...(state.lastPass ? { lastPass: state.lastPass } : {}),
-          streaks: state.streaks,
+          ...(state?.lastPass ? { lastPass: state.lastPass } : {}),
+          ...(state ? { streaks: state.streaks } : {}),
+          ...(unreadable !== undefined ? { unreadable } : {}),
           ...(armed ? { armed: { intervalSeconds: armed.intervalSeconds } } : {}),
           ...(pid !== undefined ? { pid } : {}),
           ...(current ? { current } : {}),

@@ -329,3 +329,41 @@ describe('one record that cannot be read', () => {
     await until(shown, (p) => p.records === 'ready' && runsShown(p)[0]?.[1] === 'lost', 5000);
   });
 });
+
+describe('a loop file that cannot be read', () => {
+  const file = (repo: string, name: string, text: string): string => {
+    mkdirSync(loopDir(repo), { recursive: true });
+    writeFileSync(join(loopDir(repo), name), text);
+    return join(loopDir(repo), name);
+  };
+  const lastPass = { passId: 'p', startedAt: '2026-09-18T11:00:00Z', endedAt: '2026-09-18T11:01:00Z', classification: 'stalled', because: 'x', stages: [] };
+  const state = JSON.stringify({ version: 1, repo: REPO, streaks: { review: 9 }, lastPass });
+
+  for (const name of ['state.json', 'paused.json']) {
+    it(`${name} costs its project the loop's state and nothing else`, async () => {
+      saveRun(running('run_live'));
+      file(REPO, 'passes.log', `pass p1 on ${REPO} started 2026-09-18T11:00:00Z\npass p1: progress — ok\n`);
+      file(REPO, 'state.json', state);
+      const heron = { ...noting([]), id: 'heron', name: 'heron', repo: 'example-org/heron' };
+      const cut = file(REPO, name, '{');
+      const feed = open({ projects: [noting([]), heron], watchMs: 20, armed: async () => [] });
+      const [mine, theirs] = await until(() => (feed.live() as LivePicture).projects,
+        (p) => p.every((x) => x.records === 'ready' && x.store.state === 'fresh'), 5000);
+      assert.deepEqual([mine!.store.state, mine!.loop.state, mine!.loop.stall], ['fresh', 'unknown', undefined]);
+      assert.ok(mine!.loop.error?.startsWith(`${cut}: `), mine!.loop.error);
+      assert.deepEqual([mine!.passes.map((p) => p.id), mine!.stations.flatMap((s) => s.runs.map((r) => r.id))], [['p1'], ['run_live']]);
+      assert.deepEqual([theirs!.loop.state, theirs!.loop.error], ['not-armed', undefined]);
+      const improve = await feed.improve();
+      assert.deepEqual(improve.projects.map((p) => [p.id, p.error?.startsWith(`${cut}: `) ?? false]), [['larkspur', true], ['heron', false]]);
+    });
+  }
+
+  it('leaves the board of its project\'s thread drawn', async () => {
+    file(REPO, 'state.json', '{');
+    file(REPO, 'paused.json', '{');
+    const [found] = await findProjects([world()], async () => []);
+    const feed = open({ projects: [new WorkerProject(found!, consoleRecords)], watchMs: 20, armed: async () => [] });
+    const project = await until(() => (feed.live() as LivePicture).projects[0]!, (p) => p.store.state !== 'none' && !p.store.refreshing && p.records === 'ready');
+    assert.deepEqual([project.store.state, project.store.error, project.waiting?.count, project.loop.state], ['fresh', undefined, 1, 'unknown']);
+  });
+});

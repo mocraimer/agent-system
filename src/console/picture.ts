@@ -202,6 +202,10 @@ export interface LoopFacts {
   pid?: number;
   /** That process's own record of the pass it is in, or of its wait. */
   current?: LoopCurrent;
+  /** A file the loop's state is told from that cannot be read, and why. */
+  unreadable?: string;
+  /** The armed loops have not been read yet, so `armed` being absent says nothing. */
+  armedUnread?: boolean;
 }
 
 export interface ProjectInput {
@@ -243,17 +247,21 @@ function pileOf(items: BoardItem[]): Pile | undefined {
 }
 
 function loopPicture(input: ProjectInput): LoopPicture {
-  const { lastPass, streaks, armed, pid, current } = input.loop;
+  const { lastPass, streaks, armed, pid, current, unreadable, armedUnread } = input.loop;
   const pass = current?.state === 'pass' ? current : undefined;
   const running = pid === undefined ? [] : input.runs.filter((f) => !f.lost && f.run.status === 'running' && f.run.dispatchOwner?.pid === pid);
-  const state: LoopPicture['state'] = pid !== undefined ? (pass || running.length > 0 ? 'in-pass' : 'between') : armed ? 'off' : 'not-armed';
+  const state: LoopPicture['state'] = unreadable ? 'unknown'
+    : pid !== undefined ? (pass || running.length > 0 ? 'in-pass' : 'between')
+      : armed ? 'off' : armedUnread ? 'unknown' : 'not-armed';
   const threshold = Number(input.policy?.limits.get('stalled after passes')?.value);
-  const stalled = STAGES.map((s) => s.name).filter((s) => !input.paused[s] && (streaks?.[s] ?? 0) >= threshold);
+  // With a file unread a stall could be a paused stage's.
+  const stalled = unreadable ? [] : STAGES.map((s) => s.name).filter((s) => !input.paused[s] && (streaks?.[s] ?? 0) >= threshold);
   // The loop's own word for the next pass; without it, an armed loop's interval after its last one.
   const nextPassAt = current?.nextPassAt
     ?? (armed && lastPass ? new Date(Date.parse(lastPass.endedAt) + armed.intervalSeconds * 1000).toISOString() : undefined);
   return {
     state,
+    ...(unreadable ? { error: unreadable } : {}),
     ...(pass?.startedAt ? { passStartedAt: pass.startedAt } : {}),
     stagesNow: STAGES.map((s) => s.name).filter((s) => s === pass?.stage || running.some((f) => stageOf(f.run) === s)),
     ...(state === 'between' && nextPassAt ? { nextPassAt } : {}),
@@ -444,6 +452,7 @@ export interface ImproveInput {
   pulls: Array<{ number: number; title: string; headRefName: string; createdAt?: string }>;
   paused?: { by: string; at: string };
   lastAt?: string;
+  error?: string;
 }
 
 export function improvePicture(projects: ImproveInput[]): ImprovePicture {
@@ -530,6 +539,7 @@ function improveProject(p: ImproveInput): ImprovePicture['projects'][number] {
     }),
     ...(p.paused ? { paused: p.paused } : {}),
     ...(p.lastAt ? { lastAt: p.lastAt } : {}),
+    ...(p.error !== undefined ? { error: p.error } : {}),
     trust: [...trust.values()],
   };
 }
