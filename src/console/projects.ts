@@ -1,6 +1,7 @@
 import { basename, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { GitRepo } from '../loop/git.js';
+import { GIT_READ_LIMIT_MS } from './service.js';
 import { listArmed } from '../loop/runner.js';
 import type { ArmedLoop } from '../loop/runner.js';
 import type { ConsoleCommands } from './commands.js';
@@ -66,7 +67,7 @@ export async function findProjects(named: ProjectSource[], armed: () => Promise<
     const repoPath = resolve(source.repoPath);
     const project = { ...source, repoPath };
     try {
-      const repo = await new GitRepo(repoPath).slug();
+      const repo = await new GitRepo(repoPath, GIT_READ_LIMIT_MS).slug();
       found.set(repo.toLowerCase(), { ...project, repo, name: basename(repo) });
     } catch (err) {
       found.set(repoPath, { ...project, repo: '', name: basename(repoPath), error: err instanceof Error ? err.message : String(err) });

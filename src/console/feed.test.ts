@@ -18,7 +18,7 @@ import type { Freshness } from './reader.js';
 import { findProjects, WorkerProject } from './projects.js';
 import { consoleRecords } from './records.js';
 import type { Project, ProjectConsole } from './projects.js';
-import { card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile } from './testkit.js';
+import { card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile, pull } from './testkit.js';
 
 const REPO = 'example-org/larkspur';
 
@@ -143,7 +143,10 @@ describe('the live picture is kept in memory', () => {
     mkdirSync(root);
     const { path } = fixtureTargetRepo(root, fixtureStoreConfig({ typeRows: ['| `type:bug` | 3 |'] }));
     const storeFile = join(root, 'store.json');
-    writeStoreFile(storeFile, snapshot({ issues: [issue(12, { body: 'b', comments: [proposal('b')] })] }));
+    // A fork's branch carries the name it likes, so only the repository's own, into the policy's branch, is a proposal.
+    const proposed = [['review-ours', true, 'main'], ['review-fork', false, 'main'], ['review-elsewhere', true, 'other']].map(
+      ([name, sameRepo, baseRefName], i) => pull(41 + i, { headRefName: `improve/${name as string}`, sameRepo: sameRepo as boolean, baseRefName: baseRefName as string }));
+    writeStoreFile(storeFile, snapshot({ issues: [issue(12, { body: 'b', comments: [proposal('b')] })], pulls: proposed }));
     const evidence = join(box.root, 'evidence', 'run_live');
     mkdirSync(evidence, { recursive: true });
     const event = (tool: string, file: string): string =>
@@ -191,5 +194,6 @@ describe('the live picture is kept in memory', () => {
 
     const improve = feed.improve();
     assert.deepEqual(improve.projects[0]!.stages.map((s) => [s.stage, s.variants[0]!.marks.map((m) => m.run)]), [['shape', ['run_live']]]);
+    assert.deepEqual(improve.projects[0]!.proposals.map((o) => o.ref), ['PR #41']);
   });
 });

@@ -413,7 +413,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
         freshness: { ...held.freshness, ...(known ? {} : { readingRecords: true }) },
         board,
         policy,
-        proposals: (held.inputs.read.snapshot?.pulls ?? []).filter((p) => p.headRefName.startsWith('improve/'))
+        proposals: (held.inputs.read.snapshot?.pulls ?? [])
+          .filter((p) => p.sameRepo && p.baseRefName === deps.target.base && p.headRefName.startsWith('improve/'))
           .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName, ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
       };
     },
