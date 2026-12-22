@@ -20,7 +20,7 @@ import {
 } from '../commands.js';
 import type { ConsoleCommands } from '../console/commands.js';
 import type { PolicyChange } from '../console/steer.js';
-import { STAGES } from '../loop/types.js';
+import { isPassStage } from '../loop/types.js';
 
 const HOST = '127.0.0.1';
 const DEFAULT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
@@ -361,7 +361,7 @@ async function consoleMutation(ctx: RequestContext, options: HandlerOptions, bod
   }
   const stageMatch = /^\/api\/console\/stages\/([a-z]+)\/(pause|resume)$/.exec(path);
   if (stageMatch) {
-    if (!STAGES.some((s) => s.name === stageMatch[1])) throw new HttpError(422, 'invalid-stage', 'No such stage.');
+    if (!isPassStage(stageMatch[1]!)) throw new HttpError(422, 'invalid-stage', 'No such stage.');
     await sendMutation(ctx.res, () => target.pause(actor, stageMatch[1]!, stageMatch[2] === 'pause'));
     return true;
   }
