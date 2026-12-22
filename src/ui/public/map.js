@@ -89,7 +89,7 @@ export function faultFlag(project, now) {
   }, 'Fault', faults.count > 1 ? h('b', { class: 'flag-count' }, faults.count) : null, wait ? h('span', { class: 'flag-age' }, wait) : null);
 }
 
-export function headRows(project, index, now, { strip, width, compact, onMap, link = true } = {}) {
+export function headRows(project, index, now, { strip, width, compact, link = true } = {}) {
   const loop = loopLine(project, now);
   const store = storeLine(project, now);
   const stall = project.loop.stall;
@@ -100,7 +100,7 @@ export function headRows(project, index, now, { strip, width, compact, onMap, li
       project.records === 'reading' ? spinner('Reading the records') : project.store.refreshing ? spinner('Reading the store now') : null),
     strip ? passStrip(project.passes, width, compact ? 24 : 34, { label: stripLabel(project), key: 'strip' }) : null,
     stall ? h('p', { class: 'stall-line', 'data-key': 'stall', 'data-tip': stall.because }, stallWords(stall)) : null,
-    onMap && project.records === 'reading' ? null : h('p', { class: `loop-line${loop.off ? ' off' : ''}`, 'data-key': 'loop', 'data-tip': project.loop.lastPass?.because },
+    h('p', { class: `loop-line${loop.off ? ' off' : ''}`, 'data-key': 'loop', 'data-tip': project.loop.lastPass?.because },
       loop.on ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, loop.text, loop.after && !compact ? ` · ${loop.after}` : ''),
     h('p', { class: `store-line${store.bad ? ' bad' : ''}`, 'data-key': 'store', 'data-tip': store.tip }, store.text),
     project.faults || project.otherRuns.length
@@ -352,7 +352,7 @@ function lane(project, index, geo, top, height, now, ctx) {
   const headTop = clamp(ty - 15, top + 4, Math.max(top + 4, top + height - headHeight - 4));
   html.push(h('div', {
     class: `line-head ${state}${compact ? ' compact' : ''}`, 'data-key': `head-${project.id}`, style: { left: 14, top: headTop, width: headWidth },
-  }, headRows(project, index, now, { strip: !wide, width: headWidth - 8, compact, onMap: true })));
+  }, headRows(project, index, now, { strip: !wide, width: headWidth - 8, compact })));
 
   const lifted = flags(project, index, laneGeo, quiet ? top : roof, ty, now, ctx);
   svg.push(s('g', { class: state }, lifted.svg));
@@ -381,8 +381,9 @@ function lane(project, index, geo, top, height, now, ctx) {
       h('p', null, `last ${project.passes.length} passes`),
       passStrip(project.passes, width, Math.min(120, underRoom), { label: stripLabel(project), key: 'strip' })));
   }
-  if (quiet || unread) {
-    const words = unread ? (project.records === 'reading' ? 'reading records…' : 'store not read yet') : 'all quiet';
+  // Records being read are said at the line's head: flags from the saved board may stand where this word goes.
+  if (quiet || project.store.state === 'none') {
+    const words = project.store.state === 'none' ? 'store not read yet' : 'all quiet';
     // Over the working part of the line, where the eye looks for flags.
     html.push(h('p', { class: 'lane-word', 'data-key': `word-${project.id}`, style: { left: (depot + (stopX ?? endX)) / 2, top: ty - 42 } }, words));
   }

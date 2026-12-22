@@ -108,7 +108,7 @@ test('records still being read are drawn as being read, not as none', async ({ p
   await inProcess(async (_, url) => {
     try {
       await page.goto(url);
-      await expect(page.locator('#map')).toContainText('reading records');
+      await expect(page.locator('#map .loop-line')).toContainText('reading records');
       await expect(page.locator('#map .name-row .spinner')).toBeVisible();
       await expect(page.locator('#map g.unread').first()).toBeAttached();
       await expect(page.locator('#map')).not.toContainText('all quiet');
