@@ -35,8 +35,7 @@ export async function click(element) {
   if (open === at) ctx.render();
 }
 
-const itemUrl = (project, ref) => `https://github.com/${project.repo}/${ref.startsWith('PR ') ? 'pull' : 'issues'}/${ref.replace(/\D/g, '')}`;
-const outLink = (project, ref) => h('a', { href: itemUrl(project, ref), target: '_blank', rel: 'noopener noreferrer' }, ref);
+const itemLink = (project, ref) => h('button', { type: 'button', class: 'link', 'data-key': `item-${ref}`, 'data-act': 'record', 'data-project': project.id, 'data-ref': ref }, ref);
 
 export function draw() {
   const project = ctx.picture()?.projects.find((p) => p.id === open.project);
@@ -61,8 +60,8 @@ export function draw() {
       return h('button', { class: 'pop-run', type: 'button', 'data-act': 'run', 'data-project': project.id, 'data-run': run.id, 'aria-label': runName(run, now) },
         glyph(run.provider), [run.ref || 'run', span(times.elapsed), runWord(run, times) || times.over].filter(Boolean).join(' · '));
     }),
-    st.blocked.length ? h('ul', { class: 'pop-blocked', 'aria-label': 'Blocked' }, st.blocked.map((b) => h('li', null, outLink(project, b.ref), h('span', { dir: 'auto' }, ` ${b.reason}`)))) : null,
-    st.queued.length ? h('p', { class: 'pop-queued' }, h('b', null, 'Queued '), st.queued.slice(0, 12).flatMap((ref, i) => [i ? ', ' : '', outLink(project, ref)]), st.queued.length > 12 ? ` and ${st.queued.length - 12} more` : '') : null,
+    st.blocked.length ? h('ul', { class: 'pop-blocked', 'aria-label': 'Blocked' }, st.blocked.map((b) => h('li', null, itemLink(project, b.ref), h('span', { dir: 'auto' }, ` ${b.reason}`)))) : null,
+    st.queued.length ? h('p', { class: 'pop-queued' }, h('b', null, 'Queued '), st.queued.slice(0, 12).flatMap((ref, i) => [i ? ', ' : '', itemLink(project, ref)]), st.queued.length > 12 ? ` and ${st.queued.length - 12} more` : '') : null,
     open.said ? h('p', { class: 'said', role: 'status' }, open.said) : null,
     open.refused ? h('p', { class: 'refusal', role: 'alert' }, open.refused) : null,
     h('button', { class: 'secondary', type: 'button', 'data-key': 'pause', 'data-do': 'pause', 'data-paused': st.paused ? 'true' : 'false' }, st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`));

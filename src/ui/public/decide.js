@@ -52,7 +52,7 @@ function gone() {
 export function show({ project, stage, at = 'pile', ref }) {
   open = { project, stage, at, ref: undefined, done: new Set(), drafts: new Map(), view: undefined, said: undefined };
   const pile = pileOf(projectOf());
-  if (!pile) return close();
+  if (!pile && !ref) return close();
   void readView();
   select(ref || pile.refs[0]);
 }
@@ -143,12 +143,22 @@ async function act(action) {
   }
 }
 
+/** A person asked for it: the store itself is read before the item is. */
+async function reread() {
+  const at = open;
+  refusals.delete(refusalKey());
+  Object.assign(at, { data: undefined, error: undefined, form: undefined, focusTitle: true });
+  ctx.render();
+  await api(projectPath(at.project, 'console/view?refresh=wait')).then((view) => { at.view = view; }, () => {});
+  if (open === at) await readItem();
+}
+
 export function click(element) {
   const what = element.dataset.do;
   if (what === 'act') void act(element.dataset.action);
   else if (what === 'jump') { open.said = undefined; select(element.dataset.ref); }
   else if (what === 'step') step(Number(element.dataset.by));
-  else if (what === 'refresh') { refusals.delete(refusalKey()); select(open.ref); void readView(); }
+  else if (what === 'refresh') void reread();
   else if (what === 'record') ctx.openRecord(open.project, open.ref);
 }
 
@@ -257,14 +267,15 @@ export function documents(data, item) {
   }
   // Only a decision that rests on a document says one is missing.
   if (!['apply-shaped', 'apply-auto', 'merge'].includes(data.item.action)) return [];
-  return [h('p', { class: 'missing', 'data-key': `${item.ref}-missing` }, 'Current decision evidence is unavailable here. Refresh the store read before deciding; do not treat this as a clean review.')];
+  return [h('p', { class: 'missing', 'data-key': `${item.ref}-missing` }, 'Current decision evidence is unavailable here. Do not treat this as a clean review. ',
+    h('button', { type: 'button', class: 'link', 'data-do': 'refresh' }, 'Read the store again'))];
 }
 
 function refusal(message) {
   return h('div', { class: 'refusal', role: 'alert', 'data-key': 'refusal' },
     h('strong', null, 'Action refused · nothing changed'),
-    h('p', null, `${message} Refresh the evidence and try again only if it is still current.`),
-    h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Refresh evidence'));
+    h('p', null, `${message} Read it again and try only if it is still current.`),
+    h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again'));
 }
 
 /** Why no decision can be taken now, in words. */
@@ -300,8 +311,8 @@ function actions(project, viewItem) {
   if (why) out.push(h('p', { class: 'action-note bad', 'data-key': 'stale' }, why));
   else if (missing) {
     out.push(h('p', { class: 'action-note bad', 'data-key': 'missing' }, item.action === 'apply-auto'
-      ? 'Assessment evidence is unavailable. Refresh Inspect or read the current assessment before granting auto. You can still close as not planned.'
-      : 'The current proposal is unavailable. Refresh to read it before deciding; closing as not planned remains available.'));
+      ? 'Assessment evidence is unavailable. Read the current assessment before granting auto. You can still close as not planned.'
+      : 'The current proposal is unavailable. Read it before deciding; closing as not planned remains available.'));
   }
   if (!item.action) out.push(h('p', { class: 'action-note', 'data-key': 'none' }, `Nothing to decide here now: ${item.because}`));
   if (item.action === 'answer-escalation') {
@@ -384,7 +395,7 @@ export function draw() {
     h('ul', { class: 'facts', 'data-key': 'facts', 'aria-label': 'Evidence' }, facts(data, viewItem, now)),
     look ? h('div', { class: 'look', 'data-key': 'look' }, h('h2', null, 'What to look at'), h('p', { dir: 'auto' }, item.waitsFor || item.because)) : null,
     item?.because && !look ? h('p', { class: 'because', 'data-key': 'because', dir: 'auto' }, item.because) : null,
-    open.error ? h('div', { class: 'refusal', role: 'alert', 'data-key': 'error' }, h('p', null, `Evidence unavailable: ${open.error}. Refresh to retry; no action was taken.`), h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Refresh evidence')) : null,
+    open.error ? h('div', { class: 'refusal', role: 'alert', 'data-key': 'error' }, h('p', null, `Evidence unavailable: ${open.error}. No action was taken.`), h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again')) : null,
     data ? documents(data, item) : h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading the evidence' }, h('i'), h('i'), h('i')),
     data ? h('div', { class: 'more-about', 'data-key': `about-${open.ref}` },
       h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project.id, data.item))),

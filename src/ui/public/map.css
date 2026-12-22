@@ -236,6 +236,7 @@
 .pop-pile.held { border: 2px solid var(--you); background: var(--raise); color: var(--you-text); }
 .pop-run { display: flex; align-items: center; gap: 7px; text-align: left; min-height: 30px; color: var(--run); font-weight: 600; }
 .pop-blocked { margin: 0; padding: 0; list-style: none; font-size: 13.5px; }
+.pop .link { color: var(--run); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .pop .secondary { min-height: 40px; }
 
 /* ---------------------------------------------------------------- no project */

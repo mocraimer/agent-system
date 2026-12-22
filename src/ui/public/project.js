@@ -68,6 +68,8 @@ export async function click(element) {
     if (at.expanded.has(stage)) at.expanded.delete(stage);
     else at.expanded.add(stage);
   } else if (what === 'off') at.off = !at.off;
+  // A person asked: the store itself is read now, not at its next turn.
+  else if (what === 'read-store') return void api(projectPath(at.id, 'console/view?refresh=wait')).then((view) => { at.view = view; void ctx.poll(); ctx.render(); }, (error) => { at.error = error.message; ctx.render(); });
   else if (what === 'ask-pause') at.confirm = { stage: element.dataset.stage, focus: true };
   else if (what === 'keep') at.confirm = undefined;
   else if (what === 'pause') return pause(element.dataset.stage, element.dataset.paused === 'true');
@@ -291,7 +293,8 @@ function columns(project, now, small) {
   // On a narrow screen the columns stack, so each shows a few and opens on request.
   const fits = small ? 5 : Math.max(2, Math.floor((open.room || 420) / CARD));
   return project.stations.map((st) => {
-    const here = items.filter((item) => item.station === st.stage).sort((a, b) => String(sinceOf(a) || '').localeCompare(String(sinceOf(b) || '')));
+    // Oldest first; what has no date comes last.
+    const here = items.filter((item) => item.station === st.stage).sort((a, b) => String(sinceOf(a) || '~').localeCompare(String(sinceOf(b) || '~')));
     const all = open.expanded.has(st.stage);
     const shown = all || here.length <= fits ? here : here.slice(0, fits - 1);
     return h('div', { class: `pj-column${here.length ? '' : ' empty'}`, 'data-key': st.stage, role: 'group', 'aria-label': `${st.stage}, ${here.length} item${here.length === 1 ? '' : 's'}` },
@@ -338,7 +341,7 @@ function reach(project, weight_, small) {
   const stages = project.stations.map((st) => st.stage);
   return (open.view?.policy.stopLines || []).map((row) => {
     const name = row.key === 'default' ? 'other work' : row.key.replace(/^type:/, '');
-    const stage = row.stopAfter || (row.key === 'default' ? project.stopAfter : open.trust?.find((t) => t.workType === row.key)?.stopAfter);
+    const stage = row.stopAfter || (row.key === 'default' ? project.stopAfter : open.trust?.find((t) => `type:${t.workType}` === row.key || t.workType === row.key)?.stopAfter);
     const end = stages.indexOf(stage);
     const total = weight_.slice(0, end + 1).reduce((a, b) => a + b, 0);
     const inset = (i) => `${(weight_[i] / 2 / total) * 100}%`;
@@ -359,13 +362,16 @@ const tiers = (project) => project.stations.map((st) => h('div', { class: 'pj-ti
 function limits(project) {
   const all = open.view?.policy.limits || [];
   const source = open.view?.policy.source;
-  if (!all.length && !source) return null;
+  const stations = new Set(project.stations.map((st) => st.stage));
+  const elsewhere = [...new Set((open.view?.policy.tiers || []).map((row) => row.stage).filter((stage) => !stations.has(stage)))];
+  if (!all.length && !source && !elsewhere.length) return null;
   return h('section', { class: 'pj-limits', 'data-key': 'limits', 'aria-label': 'Loop limits' },
     h('h3', null, 'Loop limits'),
     all.map((row) => h('span', { class: 'limit', 'data-key': row.key },
       h('button', { type: 'button', 'data-key': `policy-${row.key}`, 'data-do': 'propose', 'data-kind': 'limit', 'data-row': row.key, 'aria-label': `${row.key} is ${row.live}. Propose a change` },
         h('span', null, row.key.replaceAll('_', ' ')), h('b', null, row.live)),
       proposedMark(project, row))),
+    elsewhere.map((stage) => h('span', { class: 'limit', 'data-key': `tier-${stage}` }, h('span', null, `${stage} runs on`), tierChips(project, stage, 'policy'))),
     source ? h('p', { class: 'dim', 'data-key': 'source' }, `Policy read from ${source}`) : null);
 }
 
@@ -414,6 +420,7 @@ export function draw(width) {
         h('p', { dir: 'auto', 'data-key': 'last' }, lastPass(project, now))),
       h('div', { class: 'pj-extras', 'data-key': 'extras' }, faultFlag(project, now), otherRuns(project, index, now),
         out(`https://github.com/${project.repo}`, 'GitHub ↗'),
+        h('button', { type: 'button', class: 'link', 'data-key': 'reread', 'data-do': 'read-store', 'data-tip': 'Read the store again now' }, 'Read again'),
         picture.projects.length > 1 ? h('nav', { class: 'pj-switch', 'data-key': 'switch', 'aria-label': 'Projects' }, picture.projects.map((p, i) => h('button', {
           type: 'button', class: `bullet l${i % 6}`, 'data-key': p.id, 'data-go': `project/${encodeURIComponent(p.id)}`, 'aria-label': `Project ${p.name}`,
           'aria-current': p.id === project.id ? 'page' : undefined, 'data-tip': p.name,
