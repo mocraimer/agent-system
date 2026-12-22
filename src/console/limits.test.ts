@@ -64,7 +64,9 @@ describe('the console’s reads are time-limited', () => {
     const failed = await saved.refresh({ issues: [], pulls: [] });
     assert.match(failed.stale?.error ?? '', /gh api graphql did not answer in 3 s and was stopped/);
     const pids = readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(Number);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A killed process is gone once it has run and been reaped, which a loaded machine takes a while over.
+    const deadline = Date.now() + 10_000;
+    while (pids.some(running) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(pids.filter(running), [], 'the stopped calls are killed, not left behind');
     answer('gh');
     assert.equal((await saved.refresh({ issues: [], pulls: [] })).stale, undefined);
