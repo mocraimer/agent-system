@@ -47,7 +47,7 @@ import {
   classify, emptyState, postStatus, renderPassLog, renderStatus, reportFaults, stageReport,
   grantsMet, readFault,
 } from './supervisor.js';
-import type { ActResult, Fault, LoopCommands, PassContext, PassOptions, ReviewedState, RuntimeProbe, StageName, StagePlan } from './types.js';
+import type { ActResult, Fault, LoopCommands, PassContext, PassOptions, PassStage, ReviewedState, RuntimeProbe, StageName, StagePlan } from './types.js';
 import { STAGES } from './types.js';
 import { workerEnvironment } from '../core/worker-env.js';
 
@@ -348,20 +348,23 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     const wanted = options.stages ?? STAGES.map((s) => s.name);
     const planned: StagePlan[] = [];
     const paused = readPauses(slug);
+    const { policy } = ctx;
+    /** Report a paused stage as not run; false when the operator has not paused it. */
+    const skipPaused = (name: PassStage, rungText: () => string): boolean => {
+      const pause = paused[name];
+      if (!pause) return false;
+      const note = `stage paused by operator ${pause.by} since ${pause.at}; nothing dispatched from it`;
+      log(`pass ${passId}: ${name} ${note}`);
+      stages.push({ stage: name, rung: rungText(), counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });
+      return true;
+    };
     for (const { name, rung: rungName } of STAGES) {
       if (!wanted.includes(name)) continue;
       if (deps.signal?.aborted) {
         log(`pass ${passId}: asked to stop; ${name} and the stages after it were not started`);
         break;
       }
-      const pause = paused[name];
-      if (pause) {
-        const note = `stage paused by operator ${pause.by} since ${pause.at}; nothing dispatched from it`;
-        log(`pass ${passId}: ${name} ${note}`);
-        const r = rung(ctx.policy, rungName);
-        stages.push({ stage: name, rung: `${r.number} ${r.name}`, counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });
-        continue;
-      }
+      if (skipPaused(name, () => { const r = rung(policy, rungName); return `${r.number} ${r.name}`; })) continue;
       let plan: StagePlan;
       try {
         plan = await PLANNERS[name](ctx);
@@ -380,7 +383,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
         const wantImprove = options.stages
           ? options.stages.includes('improve')
           : !('missing' in settings) && improveDue(settings, state.lastImprove, startedAt);
-        if (wantImprove) {
+        if (wantImprove && !skipPaused('improve', () => '-')) {
           await act(ctx, await planImprove(ctx, deps.improve));
           ranImprove = true;
         }

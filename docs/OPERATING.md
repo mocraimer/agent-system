@@ -1559,6 +1559,10 @@ copy:
 | `improve rank by` | The criteria, worst first, in order: any of `explicit-not-accepted`, `derived-not-accepted`, `escalations`, `repairs`, `findings`, `weekly-bound`. |
 | `improve interval hours` | How often the stage runs on its own. |
 
+You can pause it in the console's stage list like any other stage. A pass in which it
+is due then reports it paused and dispatches nothing. Once resumed it runs on the next
+pass, if the interval has gone by.
+
 The pick is the first ranked knob with a non-zero count under a criterion other
 than cost. The stage then drafts one bounded change through a model run on the
 store's `improve` tier — a new tier row, or an edit to the stage's prompt template

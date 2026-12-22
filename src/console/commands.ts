@@ -18,7 +18,7 @@ import type { LoopPolicy } from '../loop/policy.js';
 import { parseStoreConfig, resolveStopLine, STORE_CONFIG_PATH } from '../loop/policy.js';
 import type { TrustRow } from '../loop/trust.js';
 import { trustReport } from '../loop/trust.js';
-import { STAGES } from '../loop/types.js';
+import { isPassStage, PASS_STAGES } from '../loop/types.js';
 import type { ActResult } from '../loop/types.js';
 import type { ActionKind, Board, BoardItem } from './facts.js';
 import { setPaused } from './pauses.js';
@@ -299,7 +299,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return {
         policy: await policyRows(deps, r.policy),
         paused: r.board.paused,
-        stages: STAGES.map((s) => s.name),
+        stages: [...PASS_STAGES],
         unattributedRuns: unattributedRuns(),
         runs: listRuns().filter((run) => run.repo === deps.target.slug && run.taskId.startsWith('loop-'))
           .sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 25)
@@ -353,7 +353,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
 
     pause(actor, stage, paused) {
       assertOperator(actor);
-      if (!STAGES.some((s) => s.name === stage)) throw new ConsoleRefusal(`"${stage}" is not a stage of the loop.`);
+      if (!isPassStage(stage)) throw new ConsoleRefusal(`"${stage}" is not a stage of the loop.`);
       return setPaused(deps.target.slug, stage, paused, actor.id);
     },
 
