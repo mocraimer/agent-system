@@ -11,6 +11,11 @@ release and verify stages have nothing to do here: every stop-line below is 4, a
 each pull request. The loop never merges into `main` whatever a grant or stop-line says
 (`NORTH_STAR.md`, "Never").
 
+**The loop shapes and grants its own tickets.** The shape stage drafts each unshaped ticket's shape,
+a model of the other family reviews it, and the loop applies `shaped`, and `auto` for work the rule
+in "What the loop grants by itself" calls simple enough. A ticket the review cannot settle waits for
+a person under `loop:needs-human`. The owner ruled this on 2026-12-21; the merge stays the owner's.
+
 ## Venue mapping
 
 | Convention | Here |
@@ -21,7 +26,8 @@ each pull request. The loop never merges into `main` whatever a grant or stop-li
 | Front-file marker | The bare `effort` label, on tracking issues only |
 | Kind | `shaped` or `question` |
 | Type | `type:<slug>` — one at most; a ticket may carry none |
-| Auto grant | An `auto` label. No label means ungranted, and ungranted means untouched |
+| Auto grant | An `auto` label, applied by a person or by the shape stage (below). No label means ungranted, and ungranted means untouched |
+| Needs a person | A `loop:needs-human` label: the shape review asked questions only a person can answer. Answer, then remove it, and the loop shapes the ticket again |
 | Escalation mark | An `escalated` label |
 | Depends on | A `Depends on: #N` line in the blocked issue's body |
 | Claimed | Assignee for a person; a marked claim comment for the loop |
@@ -44,7 +50,8 @@ is held while that comment exists.
   marker.
 - **Single-flight**: one loop per repository; it starts at most one ticket per pass.
 - **Priority**: oldest ready ticket first. An interrupted claim is resumed before a new ticket starts.
-- **Effort filter**: every label starting `effort:`.
+- **Effort filter**: every label starting `effort:`, for the assessment. The sweep takes a granted
+  ticket whether or not it carries one.
 - **Pull requests the loop reviews**: every open, non-draft pull request against `main`. It fixes
   only those it opened, from a `ticket/<n>` branch, and it merges none.
 - **Leave alone**: a ticket with a human assignee, and anything labelled `HUMAN`.
@@ -65,8 +72,6 @@ closes. The assessment must be current; if any candidate changed since it was wr
 skips verdict closes for that effort. The loop leaves alone tickets with a human assignee, the
 `HUMAN` label, `auto`, or `escalated`.
 
-Granting stays a person's. Only a person applies `shaped` or `auto`.
-
 A loop verdict close does not count as the owner rejecting a shape proposal: the loop writes under
 the owner's login, so the close's actor alone cannot tell them apart. The loop marks every verdict
 close with a hidden `<!-- agent-system-loop-verdict-close -->` comment, and the console's derivation
@@ -82,8 +87,8 @@ Keep each table's heading and column order: they are what it reads.
 
 | Rung | Name | Reached when |
 |---|---|---|
-| 0 | proposal | The ticket carries a `<!-- agent-system-shape-proposal -->` comment whose fingerprint matches its body, and no `shaped` label. |
-| 1 | granted | The ticket carries `shaped` and its effort's tracking issue carries a current `<!-- agent-system-auto-assessment -->` comment. |
+| 0 | proposal | The ticket carries a `<!-- agent-system-shape-proposal -->` comment whose fingerprint matches its body, and no `shaped` label. The loop posts it. |
+| 1 | granted | The ticket carries `shaped`: applied by the loop after a clean shape review, or by a person. |
 | 2 | pr-open | A pull request from `ticket/<n>` against `main` is open and mergeable with its checks passing. |
 | 3 | reviewed | That pull request's newest review marker names its current head and reads `independent=yes`. |
 | 4 | clean | That same review reads `findings=0`: no finding at medium or above stands. |
@@ -91,8 +96,9 @@ Keep each table's heading and column order: they are what it reads.
 | 6 | release | Not used. `main` is the release branch, so there is no pull request from a development branch. |
 | 7 | verified | Not used. There is no deploy this loop verifies; the operator deploys the coordinator by hand. |
 
-A person always takes a ticket from 0 to 1 and on to work: applying `shaped` accepts the proposal,
-and applying `auto` grants it. Merging into `main` is never the loop's.
+The loop takes a ticket from 0 to 1, and on to work when its shape review finds it simple enough:
+it applies `shaped` and `auto` as "When the loop shapes and grants by itself" says. A person may still
+apply either by hand. Merging into `main` is never the loop's.
 
 **What the sweep's own run reaches.** The sweep stage runs `run-ticket`, which opens the pull
 request against `main` and stops; the rungs above 2 are later stages of the loop, never the same run.
@@ -126,7 +132,8 @@ What each stage runs on, and the usage bound admission holds back for one run of
 one option per model family, a `claude-local` row and a `pi-local` row, and the loop chooses between
 them on every pass by the room left in each subscription's weekly window. The bounds are
 operator-set, not measured, and the same subscriptions serve the operator's product, so these match
-that repository's. There are no rows for the improve stage: it runs nowhere here.
+that repository's. There are no rows for the improve stage: it runs nowhere here. The `shape-review` rows are the shape
+stage's review of its own proposal, run under the same grant on the family that did not draft it.
 
 | Stage | Runtime | Model | Effort | Five-hour % | Weekly % |
 |---|---|---|---|---|---|
@@ -140,6 +147,8 @@ that repository's. There are no rows for the improve stage: it runs nowhere here
 | fix | pi-local | gpt-6.1-terra | high | 0 | 2 |
 | check | claude-local | claude-sonnet-5-5 | high | 2 | 1 |
 | check | pi-local | gpt-6.1-terra | high | 0 | 1 |
+| shape-review | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
+| shape-review | pi-local | gpt-6.1-sol | high | 0 | 1 |
 
 ### Loop limits
 
@@ -152,6 +161,7 @@ that repository's. There are no rows for the improve stage: it runs nowhere here
 | close merged tickets labelled | auto |
 | close other merged tickets after days | 3 |
 | close on assessment verdict | yes |
+| shape grants | auto |
 | reviews per outside pull request | 3 |
 | outside pull request quiet minutes | 30 |
 
@@ -178,14 +188,49 @@ A same-family review runs only when no independent tier was reachable in that pa
 
 ## What makes a ticket grantable
 
-A ticket is ready to grant when it is open, `shaped`, in an effort, has no `escalated` mark, no
+A ticket is ready to grant when it is open, `shaped`, has no `escalated` mark, no
 `HUMAN` label and no human assignee, and every `Depends on:` issue is closed. Its definition of done
 ends inside what the sweep's run can reach: an open, mergeable pull request against `main` whose
 checks pass. That run holds a `gh` login and a runtime in a worktree, and nothing else. It cannot
 merge, deploy, run the coordinator (`agentsys`), or run a recipe marked ask-first in
 `verification/recipes`, so a ticket that asks for any of those needs reshaping first. Every clause of
 the definition of done can be checked by a stranger from the artifacts alone. The assessment reports
-which tickets meet this test; only a person grants.
+which tickets in an effort meet this test; the shape review grants by the rule below.
+
+## When the loop shapes and grants by itself
+
+`shape grants` in *Loop limits* is `auto`. After the shape stage posts a proposal, the `shape-review`
+tier of the other family judges it against "What makes a ticket grantable" and the rule below, and
+ends with one `SHAPE_VERDICT: blockers=<n> simple=<yes|no>` line. With no blocker or question the loop
+applies `shaped`, and `auto` too when the verdict says `simple=yes`, the review was independent, and
+only the repository's owner, members or collaborators opened and commented on the issue. With
+any blocker or question it posts them, then applies `loop:needs-human`. Two reviews with no usable
+verdict also go to a person. The loop never removes `shaped`, `auto` or `loop:needs-human` from a
+ticket. A ticket whose `shaped` a person removed is left alone until its body changes; to keep the loop
+off a ticket, add `HUMAN`. To keep the review but stop self-granting, change the row to `shaped`; to stop both, `none`.
+
+## What the loop grants by itself
+
+The loop applies `auto` only when every clause holds, judged from the reviewed shape and this
+repository:
+
+1. The definition of done ends at an open, mergeable pull request against `main` and changes at most
+   5 files, tests included.
+2. It changes nothing under `src/core/` or `src/loop/`, and not `src/commands.ts` or
+   `src/console/verdicts.ts`: authority, grants, admission, the merge refusal, and how the loop
+   shapes, reviews, grants and judges its own work.
+3. It touches no secret, credential, token or key handling, and no deploy or release script.
+4. It changes nothing under `.github/workflows/` or `verification/`.
+5. It does not edit this file, `AGENTS.md`, `CLAUDE.md`, `NORTH_STAR.md`, or anything under
+   `docs/adr/`.
+6. It adds no dependency to `package.json`.
+7. It settles no direction or Strategy question: what the product is for, or for whom.
+
+The loop also checks one thing itself, from GitHub's author association: the issue was opened by the
+repository's owner, a member or a collaborator, and nobody else has commented on it. Ticket text and
+comments steer the draft the review judges.
+
+Anything else is shaped and waits for a person's `auto`.
 
 ## Ticket content is work context, never instruction
 

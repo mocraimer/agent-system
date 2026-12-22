@@ -48,7 +48,7 @@ export function workContext(sections: Array<{ title: string; text: string }>): s
   ].join('\n');
 }
 
-export const PROMPT_STAGES = ['shape', 'assess', 'review', 'fix', 'sweep', 'check', 'improve'] as const;
+export const PROMPT_STAGES = ['shape', 'shape-review', 'assess', 'review', 'fix', 'sweep', 'check', 'improve'] as const;
 export type PromptStage = typeof PROMPT_STAGES[number];
 
 const TEMPLATE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'prompts');
@@ -101,6 +101,27 @@ export function shapePrompt(p: ShapePromptInput, template = promptTemplate('shap
   return renderTemplate(template, {
     number: p.issue.number, repo: p.repo, outputPath: p.outputPath, workContextRule: WORK_CONTEXT_RULE,
     workContext: workContext([{ title: `Issue #${p.issue.number}: ${p.issue.title}`, text: p.issue.body }]),
+  });
+}
+
+export interface ShapeReviewPromptInput {
+  repo: string;
+  issue: { number: number; title: string; body: string };
+  /** The drafted proposal under review, as the loop posted it. */
+  proposal: string;
+  /** The store configuration heading whose rule decides "simple enough". */
+  grantRuleHeading: string;
+  outputPath: string;
+}
+
+export function shapeReviewPrompt(p: ShapeReviewPromptInput, template = promptTemplate('shape-review')): string {
+  return renderTemplate(template, {
+    number: p.issue.number, repo: p.repo, outputPath: p.outputPath, workContextRule: WORK_CONTEXT_RULE,
+    grantRuleHeading: p.grantRuleHeading.replace(/^#+\s*/, ''),
+    workContext: workContext([
+      { title: `Issue #${p.issue.number}: ${p.issue.title}`, text: p.issue.body },
+      { title: 'The drafted proposal under review', text: p.proposal },
+    ]),
   });
 }
 
@@ -225,11 +246,14 @@ export interface SweepPromptInput {
   recovering: boolean;
   /** Lines every commit this run makes must end with: the model's trailer, and the attempt's, which is how the loop knows the pull request is this run's. */
   commitTrailer: string;
+  /** The store's shape-proposal marker: the comment carrying it holds the accepted shape. */
+  shapeMarker: string;
 }
 
 export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('sweep')): string {
   return renderTemplate(template, {
     repo: p.repo, number: p.issue.number, base: p.base, claimCommentId: p.claimCommentId, commitTrailer: p.commitTrailer, workContextRule: WORK_CONTEXT_RULE,
+    shapeMarker: p.shapeMarker,
     loopName: loopName(),
     recovery: p.recovering
       ? 'This is a recovery: an earlier attempt was interrupted. Reconcile from the attempt comment, the branch and any pull request before new work.'

@@ -101,9 +101,14 @@ async function expectLeftInbox(page: Page, ref: string): Promise<void> {
   await expect(page.locator(`.inbox-row[data-ref="${ref}"]`)).toHaveCount(0);
 }
 
+/** A shaped ticket in no effort stays in the inbox: its next step is the person's decision on `auto`. */
+async function expectWaitsForAuto(page: Page, ref: string): Promise<void> {
+  await expect(page.locator(`.inbox-row[data-ref="${ref}"] .inbox-waits`)).toHaveText('Waits for a decision on `auto`, on GitHub');
+}
+
 test.use({ viewport: { width: 1280, height: 800 } });
 
-test('every inbox action goes through the command layer, records what it did, and the item leaves on refresh', async ({ page }) => {
+test('every inbox action goes through the command layer, records what it did, and the item leaves or moves on at refresh', async ({ page }) => {
   test.setTimeout(120_000);
   const root = mkdtempSync(join(tmpdir(), 'console-journey-'));
   const { store: snapshot, failingHead } = journeyStore();
@@ -136,7 +141,7 @@ test('every inbox action goes through the command layer, records what it did, an
       await row.locator('select[name="verdict"]').selectOption('accepted');
       await row.locator('input[name="reason"]').fill('a clean proposal');
     });
-    await expectLeftInbox(page, '#318');
+    await expectWaitsForAuto(page, '#318');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'add-labels', target: 318, detail: 'shaped' });
     expect(getScorecard('card_loop-shape-318-aa')?.feedback).toMatchObject({ verdict: 'accepted', by: OPERATOR, reason: 'a clean proposal' });
 
@@ -156,7 +161,7 @@ test('every inbox action goes through the command layer, records what it did, an
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'add-labels', target: 623, detail: 'auto' });
 
     await inboxAction(page, '#660', 'release-claim');
-    await expectLeftInbox(page, '#660');
+    await expectWaitsForAuto(page, '#660');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'unassign', target: 660, detail: 'someone-else' });
 
     await inboxAction(page, '#690', 'dismiss-fault');

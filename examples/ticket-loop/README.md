@@ -67,7 +67,9 @@ requests, reviews and fixes those pull requests, and verifies each release after
    `node dist/cli/main.js ui --repo ~/src/larkspur` opens the board.
 
 5. **Grant work.** The loop drafts a shaped body for each new ticket as a comment. Apply `shaped`
-   to accept it, and `auto` to let the loop work it. The loop applies neither.
+   to accept it, and `auto` to let the loop work it. The loop applies neither while *Loop limits* sets
+   `shape grants` to `none`; set it to `shaped` or `auto`, and add `shape-review` rows to *Stage tiers*,
+   to have the loop review its drafts and label them itself (see the operator guide, "When the loop shapes and grants by itself").
 
 6. **Verify a release.** After you merge the `dev` → `main` pull request and `Deploy` completes, the
    verify stage runs each row of *Release checks* and posts the results on the release pull request.

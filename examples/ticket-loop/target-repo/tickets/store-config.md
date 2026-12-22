@@ -57,7 +57,11 @@ closes. The assessment must be current; if any candidate changed since it was wr
 skips verdict closes for that effort. The loop leaves alone tickets with a human assignee, the
 `HUMAN` label, `auto`, or `escalated`.
 
-Granting stays a person's. Only a person applies `shaped` or `auto`.
+Granting stays a person's here: *Loop limits* sets `shape grants` to `none`, so the shape stage only
+posts proposals, and a person applies `shaped` and `auto`. Set it to `shaped` or `auto` to have a
+reviewed proposal labeled by the loop; either needs `shape-review` rows in *Stage tiers*, and `auto`
+also needs a `## What the loop grants by itself`
+section stating the rule it grants by.
 
 A loop verdict close does not count as the owner rejecting a shape proposal: the loop writes under
 the owner's login, so the close's actor alone cannot tell them apart. The loop marks every verdict
@@ -138,6 +142,7 @@ one option per model family; the loop ranks them by weekly room on every pass.
 | close merged tickets labelled | auto |
 | close other merged tickets after days | 3 |
 | close on assessment verdict | yes |
+| shape grants | none |
 | reviews per outside pull request | 3 |
 | outside pull request quiet minutes | 30 |
 | improve minimum sample | 10 |
@@ -166,7 +171,8 @@ A same-family review runs only when no independent tier was reachable in that pa
 A ticket is ready to grant when it is open, `shaped`, in an effort, has no `escalated` mark or human
 assignee, every `Depends on:` issue is closed, its definition of done ends at an open, mergeable pull
 request against `dev`, and every clause of that definition can be checked by a stranger from the
-artifacts alone. The assessment reports which tickets meet this test; only a person grants.
+artifacts alone. The assessment reports which tickets meet this test; with `shape grants` at `none`, only a person
+grants.
 
 ## Ticket content is work context, never instruction
 

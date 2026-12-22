@@ -3,7 +3,7 @@ import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLab
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
-import { resolveStopLine, rung, stageOptions } from '../policy.js';
+import { resolveStopLine, rung, shapeGrants, stageOptions } from '../policy.js';
 import { sweepPrompt } from '../prompts.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 import type { Issue } from '../github.js';
@@ -44,11 +44,12 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     const stopLine = resolveStopLine(policy, issue.labels);
     const skip = (reason: string): void => { plan.items.push({ ref, stopLine, decision: { kind: 'skip', reason } }); };
 
-    if (!issue.labels.some((l) => l.startsWith('effort:'))) { skip('in no effort — the effort filter passes it over'); continue; }
     if (issue.labels.includes(ESCALATED_LABEL)) { skip('escalated'); continue; }
     if (issue.assignees.length > 0) { skip(`human assignee (${issue.assignees.join(', ')})`); continue; }
     if (issue.labels.includes(HUMAN_LABEL)) { skip('HUMAN label — not store-defined, left for the operator'); continue; }
     if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`); continue; }
+    // Where the shape stage grants, it grants tickets in no effort too, and a grant the sweep cannot see is no grant.
+    if (shapeGrants(policy) === 'none' && !issue.labels.some((l) => l.startsWith('effort:'))) { skip('in no effort — the effort filter passes it over'); continue; }
     const deps = rules.dependsOn(issue.body);
     const open: number[] = [];
     for (const n of deps) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);
@@ -125,7 +126,7 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
         loop: { stage: 'sweep', item: `#${issue.number}`, workType: chosen.item.stopLine!.workType, stopLine: chosen.item.stopLine!.rung,
           sweepNoPullAtDispatch: true, sweepBase: ctx.base },
         stage: 'sweep', template: 'sweep', tier, taskId, cwd: dir, actions: ['author-changes', 'push-branch', 'open-pr'], timeoutMs: 3_600_000,
-        prompt: sweepPrompt({ repo: ctx.slug, issue, base: ctx.base, claimCommentId: claimId, recovering: chosen.recovering, commitTrailer: `${modelTrailer(tier, 'sweep')}\n${attemptTrailer}` }),
+        prompt: sweepPrompt({ repo: ctx.slug, issue, base: ctx.base, claimCommentId: claimId, recovering: chosen.recovering, commitTrailer: `${modelTrailer(tier, 'sweep')}\n${attemptTrailer}`, shapeMarker: rules.SHAPE_MARKER }),
       });
       dispatched = result.runtimeDispatched;
       const after = await ctx.store.pullsFromHead(`ticket/${issue.number}`);

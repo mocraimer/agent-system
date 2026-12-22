@@ -1,7 +1,7 @@
 # ADR: agent-system runs its full ticket flow on its own repository, through the same three gates
 
 ## Status
-Accepted
+Accepted; amended by 20261221-the-loop-shapes-and-grants-tickets-itself for its `shaped` and `auto` gates, which the loop now applies itself; the merge stays the owner's
 
 ## Area
 Ticket loop
@@ -49,7 +49,8 @@ own clone, and the workers the loop starts get a state directory of their own.
 ## Enforced by
 partly — `src/loop/agent-system-store.test.ts` ("merges nothing into main even with every stop-line
 raised to 5 and a merge grant in place") holds that nothing can merge into agent-system's `main`; the
-choice to run the full flow, and the three gates, stay judgment.
+choice to run the full flow, and the owner's merge, stay judgment. The `shaped` and `auto` gates are
+now the loop's, held by the checks 20261221-the-loop-shapes-and-grants-tickets-itself names.
 
 ## Source
 - Session: the figure-out session of 2026-11-13 for the failure-handling work, owner ruling at 10:35Z.

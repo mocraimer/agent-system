@@ -4,12 +4,13 @@ import type { Decision, StagePlan } from './types.js';
 /**
  * Labels in this namespace are the loop's own writing.
  *
- * Everywhere else in this store, a label is a person's act — `shaped` accepts a
- * proposal, `auto` grants one, and the loop applies neither. Every loop comment
- * posts under the operator's own GitHub login, so a label is the last signal
- * that separates what a person decided from what the machine did. Reserving one
- * namespace for the loop is what keeps that signal readable: inside it the loop
- * writes and a person does not, outside it a person writes and the loop does not.
+ * Outside it, a label is a person's act, with one exception: the shape stage's
+ * three ticket labels below, which a target repository lets the loop apply by
+ * opting in (store-config "shape grants"). Every loop comment posts under the
+ * operator's own GitHub login, so a label is the last signal that separates what
+ * a person decided from what the machine did. Reserving one namespace for the
+ * loop keeps that signal readable for pull requests; for the shape labels, the
+ * loop's state marker in the proposal comment records which ones it applied.
  */
 export const LOOP_NAMESPACE = 'loop:';
 
@@ -42,6 +43,36 @@ export function statusLabelDefinition(label: string): { color: string; descripti
 }
 
 /**
+ * The ticket labels the shape stage applies when the target opts in: `shaped` after a
+ * clean review of its proposal, `auto` when that review also finds the work simple
+ * enough, and `loop:needs-human` when a person must answer first. Nothing else in the
+ * loop applies them to a ticket, and the loop never removes them from one: removing
+ * one is a person's answer.
+ *
+ * `loop:needs-human` is the store's one label for "a person must act". It sits in the
+ * loop's namespace because the loop applies it; on a ticket, a person removes it.
+ */
+export const SHAPED_LABEL = 'shaped';
+export const AUTO_LABEL = 'auto';
+export const NEEDS_HUMAN_LABEL = 'loop:needs-human';
+export const SHAPE_LABELS = [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL] as const;
+export type ShapeLabel = typeof SHAPE_LABELS[number];
+
+const SHAPE_LABEL_DEFINITIONS: Record<ShapeLabel, { color: string; description: string }> = {
+  [SHAPED_LABEL]: { color: '0E8A16', description: 'Shaped: its definition of done is accepted' },
+  [AUTO_LABEL]: { color: '5319E7', description: 'Granted: the loop may build it unattended up to its stop-line' },
+  [NEEDS_HUMAN_LABEL]: { color: 'B60205', description: 'The loop needs a person: on a ticket, answer then remove this label; on a PR, decide or fix' },
+};
+
+/** How any label the loop may apply looks when the loop has to create it. */
+export function labelDefinition(label: string): { color: string; description: string } {
+  assertApplicable(label);
+  return (SHAPE_LABELS as readonly string[]).includes(label)
+    ? SHAPE_LABEL_DEFINITIONS[label as ShapeLabel]
+    : statusLabelDefinition(label);
+}
+
+/**
  * Labels a person applies and the loop only ever reads.
  *
  * Listed here so one file holds the whole vocabulary; nothing in the loop may
@@ -59,13 +90,15 @@ export const ONE_SHOT_LABELS = [ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, REVI
  * Refuse applying any label the loop does not own.
  *
  * Called by the store's own label method rather than by its callers, so no path
- * through the loop can apply a label a person owns. `shaped` and `auto` are the
- * ones this most protects: applying either is how a person grants work.
+ * through the loop can apply a label a person owns: `HUMAN`, `question`, `security`,
+ * or an operator instruction. The shape labels pass because
+ * the shape stage applies them, and only where the target's store configuration
+ * opts in; that check is the stage's, which is the only caller that passes them.
  */
 export function assertApplicable(label: string): void {
-  if (!(STATUS_LABELS as readonly string[]).includes(label)) {
+  if (!(STATUS_LABELS as readonly string[]).includes(label) && !(SHAPE_LABELS as readonly string[]).includes(label)) {
     throw new Error(
-      `The loop may only apply its own labels (${STATUS_LABELS.join(', ')}); `
+      `The loop may only apply its own labels (${[...STATUS_LABELS, ...SHAPE_LABELS].join(', ')}); `
       + `"${label}" is a person's to apply.`,
     );
   }

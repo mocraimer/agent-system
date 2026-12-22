@@ -8,7 +8,7 @@ import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { renderReviewMarker } from './markers.js';
 import { runPass } from './pass.js';
-import { familyOf, parseStoreConfig, resolveStopLine, reviewTiersFor, stageOptions } from './policy.js';
+import { familyOf, parseStoreConfig, resolveStopLine, reviewTiersFor, SHAPE_REVIEW_ROWS, shapeGrants, stageOptions } from './policy.js';
 import { improveSettings } from './stages/improve.js';
 import { FakeCommands, FakeRepo, FakeStore, SHA } from './testkit.js';
 
@@ -49,6 +49,13 @@ describe('agent-system\'s store configuration', () => {
       const first = reviewTiersFor(policy, author)[0]!;
       assert.notEqual(familyOf(first.runtime), author, `${author}-authored work is reviewed first by the other family`);
     }
+  });
+
+  it('shapes and grants its own tickets, as the owner ruled, reviewing on both families', () => {
+    assert.equal(shapeGrants(policy), 'auto');
+    assert.match(STORE_CONFIG, /^## What the loop grants by itself$/m);
+    assert.deepEqual(stageOptions(policy, SHAPE_REVIEW_ROWS).map((o) => [o.runtime, o.model]), [['claude-local', 'claude-sonnet-5-6'], ['pi-local', 'gpt-6.1-sol']]);
+    assert.doesNotMatch(STORE_CONFIG, /only a person (applies|grants)|Granting stays a person's/i);
   });
 
   it('leaves the improve stage out, so it runs nowhere here', () => {

@@ -438,6 +438,7 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     '### Waiting on a person',
     '',
     `- Proposals awaiting \`shaped\`: ${list(waitingOn('shape', /^proposal current/))}`,
+    `- Shape questions awaiting a person's answer: ${list(waitingOn('shape', /^waiting on a person's answer/))}`,
     `- Assessments awaiting \`auto\` decisions: ${list(waitingOn('assess', /^assessment current/))}`,
     `- Reviewed pull requests awaiting a human decision: ${list(waitingOn('merge', /stop-line|person merges|HUMAN/))}`,
     `- Merged tickets to check and close: ${list(waitingOn('close', /^merged/))}`,

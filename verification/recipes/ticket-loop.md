@@ -33,7 +33,10 @@ armed again, a refused step says what is in place); `scripts/deploy.sh --restart
 backed-up `dist`); a stage's commands starting with a state directory of their own; and this repository's
 own `tickets/store-config.md`: main as both base and release branch, every stop-line 4, the merge,
 release and verify stages doing nothing, and nothing merged into `main` with every stop-line at 5 and a
-merge grant in place.
+merge grant in place; and the shape stage's review and labels where the `shape grants` row opts in
+(`shape.test.ts`: each verdict to its labels, questions comment and state line, the review retry, the
+reshape after a person removes `loop:needs-human`, no `auto` on a same-family review, and nothing new
+with the row missing or `none`).
 A refusal with a known end is `waiting` and moves no stall streak: a missing grant, or a window whose
 reset will let the job in. Any other cause stalls, except a runtime that cannot start: its own issue
 covers it, and an item stalls on whatever else holds it. Each cause has one issue, however its numbers

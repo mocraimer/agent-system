@@ -185,8 +185,8 @@ export class FakeStore implements Store {
     this.commitsBy.set(pr.number, [{ oid: pr.headRefOid, message: commitMessage }]);
     return full;
   }
-  addComment(number: number, body: string, author = 'operator'): Comment {
-    const c: Comment = { id: this.nextId++, body, author, createdAt: new Date().toISOString() };
+  addComment(number: number, body: string, author = 'operator', trusted = true): Comment {
+    const c: Comment = { id: this.nextId++, body, author, createdAt: new Date().toISOString(), trusted };
     this.commentsBy.set(number, [...(this.commentsBy.get(number) ?? []), c]);
     return c;
   }
@@ -198,6 +198,9 @@ export class FakeStore implements Store {
     return Promise.resolve(found ? (found.state === 'OPEN' ? 'OPEN' : 'CLOSED') : 'UNKNOWN');
   }
   comments(n: number): Promise<Comment[]> { return Promise.resolve([...(this.commentsBy.get(n) ?? [])]); }
+  /** Issues opened by someone outside the repository; every other issue counts as a collaborator's. */
+  outsiders = new Set<number>();
+  openedByCollaborator(n: number): Promise<boolean> { return Promise.resolve(!this.outsiders.has(n)); }
   labelActor(n: number, label: string): Promise<string | undefined> {
     return this.labelActorError ? Promise.reject(new Error(this.labelActorError)) : Promise.resolve(this.labelActors.get(n)?.get(label));
   }
