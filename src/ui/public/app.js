@@ -657,6 +657,8 @@ function decisionEvidence(data, past = false) {
   const nodes = (data.evidence || []).map((evidence) => el('section', { class: 'decision-document', 'aria-label': evidence.kind === 'review' ? 'Review and findings' : 'Current decision evidence' }, [
     el('h3', { text: evidence.kind === 'review' ? 'Review and findings' : evidence.kind === 'proposal' ? 'Proposed scope' : 'Assessment' }),
     el('p', { class: 'small muted', text: `${past ? 'As you last saw it' : evidence.current === true ? (data.freshness?.saved ? 'Current in the saved snapshot' : 'Current') : evidence.current === false ? 'Outdated · refresh before acting' : 'Currentness not confirmed'} · posted ${when(evidence.createdAt)}` }),
+    // The text reads without the loop's markers, so what a review's marker states is said above it.
+    evidence.kind === 'review' && data.review?.commentId === evidence.commentId ? el('p', { class: 'small muted mono', text: data.review.marker }) : null,
     el('pre', { class: 'evidence-text', text: evidence.text }),
   ]));
   if (!nodes.length && data.review) nodes.push(el('section', { class: 'decision-document', 'aria-label': 'Review and findings' }, [

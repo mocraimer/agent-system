@@ -30,7 +30,7 @@ function change(storeFile: string, number: number, edit: (issue: Stored['issues'
 
 /** #623 as an assessment that was checked and names it, so its grant is open. */
 async function assessed(page: Page): Promise<void> {
-  await page.route('**/api/console/inspect?ref=%23623*', async (route) => {
+  await page.route('**/console/inspect?ref=%23623*', async (route) => {
     const response = await route.fetch();
     const data = await response.json();
     data.evidence = [...(data.evidence ?? []), { kind: 'assessment', text: '#623: ready to grant', current: true }];
@@ -67,9 +67,9 @@ test('an inbox action carries the token of the row that was clicked, and a row t
     const row = page.locator('.inbox-row[data-ref="#301"]');
     await expect(row.locator('button[data-action="apply-shaped"]')).toBeEnabled();
     // The page hears of nothing; the server reads the change, as it does for another tab or a later request.
-    await page.route('**/api/console/live', (route) => route.abort());
+    await page.route('**/console/live', (route) => route.abort());
     change(storeFile, 301, (issue) => { issue.title = 'Retitled since the row was painted'; });
-    await page.evaluate(() => fetch('/api/console/view?refresh=wait').then((response) => response.json()));
+    await page.evaluate(() => fetch('/api/projects/larkspur/console/view?refresh=wait').then((response) => response.json()));
     await row.locator('button[data-action="apply-shaped"]').click();
     await expect(row.getByRole('alert')).toContainText('changed since Inspect');
     await expect(row).toContainText('Retitled since the row was painted');
@@ -110,9 +110,9 @@ test('the freshness line stops claiming a read when the server cannot be reached
     await page.goto(url);
     const freshness = page.locator('#freshness');
     await expect(freshness).toHaveText('Read just now');
-    await page.route('**/api/console/live', (route) => route.abort());
+    await page.route('**/console/live', (route) => route.abort());
     await expect(freshness).toHaveText('Not connected; this screen is not updating', { timeout: 30_000 });
-    await page.unroute('**/api/console/live');
+    await page.unroute('**/console/live');
     await expect(freshness).toHaveText(/^Read /, { timeout: 15_000 });
   });
 });
