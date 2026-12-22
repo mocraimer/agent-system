@@ -618,6 +618,13 @@ describe('no reservation stays held once its run has stopped', () => {
     assert.equal(listReservations().find((r) => r.id === id)?.state, 'held');
   });
 
+  it('marks the reservation of a run whose dispatcher is gone outstanding: nothing gives it back by itself', async () => {
+    box = sandbox();
+    const id = await reserve('run_k');
+    assert.deepEqual(sweepStrandedReservations([{ id: 'run_k', status: 'running', reservationId: id, lost: true }]), [{ reservationId: id, runId: 'run_k', action: 'outstanding' }]);
+    assert.equal(listReservations().find((r) => r.id === id)?.state, 'outstanding');
+  });
+
   /**
    * A held reservation with no run behind it may belong to a dispatch still
    * deciding. Releasing it would hand back headroom that is about to be used.

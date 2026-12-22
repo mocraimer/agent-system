@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ActionId, DispatchRequest, RuntimeId } from '../core/authority.js';
 import type { DispatchCommandResult } from '../commands.js';
+import type { RunRecord } from '../core/run.js';
 import type { OutcomeKind } from '../core/outcome.js';
 import type { LoopRecord } from '../eval/scorecard.js';
 import type { PullRequest } from './github.js';
@@ -13,7 +14,7 @@ import { promptDigest } from './prompts.js';
 import type { PromptStage } from './prompts.js';
 import { rankOptions, renderChoice, weeklyRoom } from './ranking.js';
 import type { OptionReport, WeeklyRoom } from './ranking.js';
-import type { ActResult, HeldBy, Item, PassContext, PassStage } from './types.js';
+import type { ActResult, HeldBy, Item, PassContext, PassStage, StagePlan } from './types.js';
 import { causeKey, passedOver, refusalCauses, stageCause } from './causes.js';
 import type { BlockCause, MissingGrant } from './causes.js';
 
@@ -82,6 +83,34 @@ export async function authorFamily(ctx: PassContext, pr: PullRequest): Promise<{
   return { family, basis: `no model trailer on the newest commit; the first sweep row runs on ${sweep.runtime}` };
 }
 
+/** How the operator settles a run nobody has confirmed stopped; without a runtime, both ways are named. */
+export function howToSettle(taskId: string, runtime?: RuntimeId): string {
+  const command = runtime === undefined ? '`agentsys recover`, or `agentsys resolve-pi` for a Pi run,' : runtime === 'pi-local' ? '`agentsys resolve-pi`' : '`agentsys recover`';
+  return `\`agentsys status --task ${taskId}\` finds it; once it has stopped, ${command} settles it`;
+}
+
+/**
+ * Plan each pull request on its own, so one the stage cannot read does not cost the others their turn,
+ * their label or their comment. The failures are one fault for the stage, however many there are.
+ */
+export async function eachPull(plan: StagePlan, pulls: readonly PullRequest[], planOne: (pr: PullRequest) => Promise<void>): Promise<void> {
+  const failed: string[] = [];
+  for (const pr of pulls) {
+    try {
+      await planOne(pr);
+    } catch (err) {
+      (plan.unplanned ??= []).push(pr.number);
+      failed.push(`PR #${pr.number}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (failed.length > 0) {
+    plan.faults.push({
+      stage: plan.stage, kind: 'error', subject: `${plan.stage} stage`,
+      detail: `planning ${failed.length} of ${pulls.length} pull request(s) threw; their labels and comments stay as they were`, evidence: failed.join('\n'),
+    });
+  }
+}
+
 const setupStarts = new Map<string, string>();
 
 export function isolatedWorktreeDir(stateDir: string, name: string): string {
@@ -142,6 +171,12 @@ export function readOutput(path: string | undefined, result: DispatchCommandResu
     }
   }
   return undefined;
+}
+
+/** The reply a completed run left behind, read as `readOutput` reads a fresh one. */
+export function retainedReply(run: RunRecord): string | undefined {
+  if (run.status !== 'completed') return undefined;
+  return readOutput(run.outputPath, { outcome: { kind: 'completed', taskId: run.taskId, summary: '', nextAction: '' }, recovered: [], run, runtimeDispatched: true });
 }
 
 export interface ModelRun {
@@ -275,9 +310,7 @@ export async function tierAvailability(
   ctx: PassContext, stage: PassStage, tier: Tier, taskId: string, actions: ActionId[], entry: 'skill' | 'review-pr' | 'prompt' = 'prompt',
   alsoAuthorized: ActionId[] = [],
 ): Promise<{ ok: true; room?: WeeklyRoom } | Unavailable> {
-  const authority = ctx.commands.authorize({
-    ...authorityRequest(ctx, stage, tier.runtime, taskId, actions), settings: { model: tier.model, effort: tier.effort },
-  });
+  const authority = ctx.commands.authorize(tierRequest(ctx, stage, tier, taskId, actions));
   if (!authority.allowed) {
     const floor = (authority.outcome.details?.['violations'] as string[] | undefined)?.join('; ');
     const reason = `no authority on ${tier.runtime}: ${authority.outcome.summary}${floor ? ` (${floor})` : ''}`;
@@ -311,6 +344,10 @@ export async function tierAvailability(
   }
   return { ok: true, ...(room ? { room } : {}) };
 }
+
+/** What a dispatch of this task on this tier asks authority for. */
+export const tierRequest = (ctx: PassContext, stage: PassStage, tier: Tier, taskId: string, actions: ActionId[]): DispatchRequest =>
+  ({ ...authorityRequest(ctx, stage, tier.runtime, taskId, actions), settings: { model: tier.model, effort: tier.effort } });
 
 /** Why a tier cannot run a task now. */
 export interface Unavailable {

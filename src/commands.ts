@@ -2,7 +2,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { archivedTarget, assertNotArchived, interactiveArchive, interactiveArchiveLookup, interactiveArchiveReconcile } from './core/interactive-archive.js';
 import { interactiveClaim, interactiveLookup, interactiveSubmit, interactiveSessionRecord, interactiveEvidencePin, interactiveReviewRecord, interactiveRuntimeResultRecord, isReceivedInteractiveSubmission, currentAuthoritySettings } from './core/interactive.js';
 import { createHash } from 'node:crypto';
-import { hostname } from 'node:os';
 import { buildIdentityView, loadedBuild } from './core/build.js';
 import { join } from 'node:path';
 import { admitWithReading, getPolicy, listReservations, markOutstanding, releaseReservation, savePolicy, sweepStrandedReservations,
@@ -21,7 +20,8 @@ import {
 import { authorizeDispatch, FORBIDDEN_ACTIONS } from './core/authorize.js';
 import { authorityPreviewForOperator, authorityConfirmationRecord } from './core/interactive-authority.js';
 import type { Outcome } from './core/outcome.js';
-import { activeRuns, endedBlocked, getRun, listRuns, newRunId, saveRun, spentAttempts } from './core/run.js';
+import { thisMachine } from './core/proc.js';
+import { activeRuns, endedBlocked, getRun, listRuns, lostDispatcher, newRunId, saveRun, spentAttempts } from './core/run.js';
 import type { RunRecord } from './core/run.js';
 import { attachRun, getJob, listJobs, mayDispatchAgain, reconcileUnsettled } from './core/intake.js';
 import type { Job, ReconcileReport, Reconciler } from './core/intake.js';
@@ -960,7 +960,8 @@ export async function recoverUnsettled(
     listRuns().map((run) => ({ id: run.id, status: run.status, reservationId: run.admissionId,
       ...(run.promptNotSent === true ? { promptNotSent: true as const } : {}),
       ...(run.runtimeDispatched !== undefined ? { runtimeDispatched: run.runtimeDispatched } : {}),
-      ...(endedBlocked(run) ? { stopped: true as const } : {}) })),
+      ...(endedBlocked(run) ? { stopped: true as const } : {}),
+      ...(lostDispatcher(run) ? { lost: true as const } : {}) })),
   );
 
   return reports;
@@ -1072,7 +1073,7 @@ function claimDispatch(
       repo: input.repo,
       workClass: input.workClass,
       runtimeDispatched: false,
-      dispatchOwner: { host: hostname(), pid: process.pid },
+      dispatchOwner: { ...thisMachine(), pid: process.pid },
       ...(input.loop ? { loop: input.loop } : {}),
       ...(attemptOutput ? { outputPath: attemptOutput } : {}),
       promptDigest: createHash('sha256').update(attemptInput.prompt).digest('hex'),

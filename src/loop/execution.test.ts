@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { it } from 'node:test';
 import type { RuntimeAdapter } from '../adapters/types.js';
@@ -20,6 +21,10 @@ import { planFix } from './stages/fix.js';
 import { planSweep } from './stages/sweep.js';
 import { FakeStore, fixtureRules, fixtureStoreConfig } from './testkit.js';
 import type { PassContext } from './types.js';
+
+/** This machine as a run's claim names it, read here and not through the code under test. */
+const BOOT = '/proc/sys/kernel/random/boot_id';
+const HERE = { host: hostname(), ...(existsSync(BOOT) ? { boot: readFileSync(BOOT, 'utf8').trim() } : {}) };
 
 it('real fix worktree/dispatch retains interruption and refuses unverified description-only delivery', async (t) => {
   const box = sandbox();
@@ -72,7 +77,7 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
     policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4 })), rules: fixtureRules(), repo: new GitRepo(target), store,
     commands: coordinatorCommands(() => adapter), issues: store.issues, merged: [], pulls: store.pulls,
     triggerSource, stateDir: join(box.root, 'controller', '.state', 'loop'),
-    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
+    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(), forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
   };
   let worker: string | undefined;
   try {
@@ -86,6 +91,7 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
     await pausedAtProvider;
     const inFlight = listRuns()[0]!;
     assert.equal(inFlight.status, 'running');
+    assert.deepEqual(inFlight.dispatchOwner, { ...HERE, pid: process.pid });
     assert.ok(listReservations().some((reservation) => reservation.state === 'held' && reservation.runId === inFlight.id),
       'the unsettled run retains its reservation');
     await assert.rejects(attestDelivery(OPERATOR, store, { runId: inFlight.id, pr: 1, head, bodyDigest: '0'.repeat(64), reason: 'Checked the partial output' }),
@@ -188,7 +194,7 @@ it('real sweep dispatch retains no-PR-at-dispatch evidence and only attests the 
     rules: fixtureRules(), repo: new GitRepo(target), store, commands: coordinatorCommands(() => adapter),
     issues: store.issues, merged: [], pulls: store.pulls, triggerSource,
     stateDir: join(box.root, 'controller', '.state', 'loop'),
-    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
+    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(),
     forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
   };
   try {

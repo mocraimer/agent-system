@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PullRequest, Store } from './github.js';
-import { situationsByPull, STATUS_BLOCKED, STATUS_SKIPPED, STATUS_STOPPED, STATUS_WORKING } from './labels.js';
+import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
 import type { Situation } from './labels.js';
 import { LOOP_SIGNATURE, parsePrStatus, writtenByLoop, renderPrStatusChange, renderPrStatusState } from './markers.js';
 import type { PrStatusChange } from './markers.js';
@@ -10,9 +10,9 @@ import type { StagePlan } from './types.js';
  * One editable comment per pull request that says why the loop has it in the state its label shows.
  *
  * A label says where a pull request is, not why, and the reason otherwise lives only in the operator's
- * pass log. The comment is written when a pull request first needs a person or is refused, then edited
- * in place, so the timeline never fills with one comment per transition. It changes when the label, the
- * stage or the kind of reason changes, and never for a number that merely moved.
+ * pass log. The comment is written when a pull request first needs a person, is ready for a merge or is
+ * refused, then edited in place, so the timeline never fills with one comment per transition. It changes
+ * when the label, the stage or the kind of reason changes, and never for a number that merely moved.
  */
 
 const RECENT = 5;
@@ -27,6 +27,7 @@ const trim = (text: string, n = 160): string => (text.length > n ? `${text.slice
 const SHORT: Record<string, string> = {
   'working': 'the loop is working on it',
   'no-independent-tier': 'no independent reviewer reachable',
+  'no-independent-tier-unsettled': 'no independent reviewer reachable, one on a run still to be settled',
   'no-tier': 'no model tier has room',
   'no-authority': 'no authority for the action',
   'release-check': 'release check failed or unclear',
@@ -36,8 +37,16 @@ const SHORT: Record<string, string> = {
   'no-progress': 'a fix round made no progress',
   'round-cap': 'fix rounds used up',
   'no-opinion': 'no stage spoke for it',
+  'review-attempts': 'review attempts used up',
+  'review-uncertain': 'a review run is not confirmed stopped',
+  'review-attempts-unsettled': 'review attempts used up, one on a run still to be settled',
+  'review-held-unsettled': 'one reviewer waits on a run still to be settled and no other can start',
+  'review-held': 'one reviewer is used up and no other can start',
 };
 const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : 'another reason');
+
+/** What a person can do about findings the fix stage will not take further. */
+const DECIDE = 'Needs you: read the review, then push a fix, or write what you want in a comment and add `apply-comment`, or add `accept-findings` to accept what stands.';
 
 /** The kind of reason, in plain words, for the situations the stages actually produce. */
 export function causeOf(s: Situation): Cause {
@@ -47,8 +56,22 @@ export function causeOf(s: Situation): Cause {
   if (label === STATUS_SKIPPED) {
     return { cause: `skipped-${stage}`, why: `The loop does not act on this pull request: ${trim(reason)}`, next: 'Nothing is needed from you unless you want the loop to take it up.' };
   }
+  // A run a person has to settle is a cause of its own, so settling it rewrites the comment.
+  const unsettled = /nobody has confirmed stopped|still to be settled/.test(reason);
+  const settle = 'The loop tries again on a later pass. The run named above is yours to settle.';
+  if (/^no review can start at /.test(reason)) {
+    return {
+      cause: unsettled ? 'review-held-unsettled' : 'review-held',
+      why: `The review waits for a reviewer: one independent model has already run it or has a run of it that has not ended, and no other can start now — ${reason.replace(/^no review can start at (\S+) now: /, 'at $1: ').replace(/\.$/, '')}.`,
+      next: `${/no authority (on|for)|not ready:/.test(reason) ? 'The loop tries again on a later pass. A missing grant or a runtime\'s setup is yours to fix.'
+        : unsettled ? settle : wait} To move it sooner, push a new commit, which the loop reviews afresh with new attempts, or review and merge it yourself.`,
+    };
+  }
   if (/not independent; no independent tier reachable/.test(reason)) {
-    return { cause: 'no-independent-tier', why: 'The review exists, but only a reviewer of the author\'s own model family could run, so it does not count toward a merge.', next: wait };
+    const why = 'The review exists, but only a reviewer of the author\'s own model family could run, so it does not count toward a merge.';
+    return unsettled
+      ? { cause: 'no-independent-tier-unsettled', why: `${why} ${reason.replace(/^.*?no independent tier reachable \((.*)\)$/s, 'The independent ones: $1.')}`, next: settle }
+      : { cause: 'no-independent-tier', why, next: wait };
   }
   if (/no authority (on|for)|not ready:/.test(reason)) {
     return { cause: 'no-authority', why: `The loop has no authority, or the runtime is not ready, for what the ${stage} stage wants to do.`, next: 'Needs you: issue the grant or approval that covers it, fix the runtime\'s setup, or do the step yourself.' };
@@ -59,31 +82,53 @@ export function causeOf(s: Situation): Cause {
   if (label === STATUS_BLOCKED && (stage === 'verify' || stage === 'release')) {
     return { cause: 'release-check', why: 'The release deployment or its post-deploy checks failed, or their state is unclear.', next: 'Needs you: inspect the failed deployment or the verification comment, then resolve it.' };
   }
+  if (/^no review can run at /.test(reason)) {
+    const uncertain = /nobody has confirmed stopped/.test(reason);
+    return {
+      cause: uncertain ? 'review-uncertain' : unsettled ? 'review-attempts-unsettled' : 'review-attempts',
+      why: `The review cannot go on without a person — ${reason.replace(/^no review can run at /, 'at ').replace(/; a person can: .*$/, '')}.`,
+      next: `Needs you: ${uncertain ? 'the operator checks that run and settles it as above, and the loop goes on; or ' : ''}push a new commit, which the loop reviews afresh with new attempts, or review and merge it yourself.`,
+    };
+  }
   if (/^review limit reached/.test(reason)) {
     return { cause: 'review-limit', why: 'The loop has reviewed this pull request, which it did not open, up to its review limit.', next: 'Needs you: add the `review-again` label to allow more reviews, or review it yourself.' };
   }
   if (/does not cover the current PR description/.test(reason)) {
-    return { cause: 'stale-review', why: 'The latest review was written for an older description of this pull request.', next: 'The loop re-reviews on its next pass. If this repeats over several passes, look at the latest review comment.' };
+    return { cause: 'stale-review', why: 'The latest review was written for an older description of this pull request.', next: 'Needs you: something holds the re-review — the pull request is a draft, carries `HUMAN`, or its stop-line ends before review. Lift that and the loop re-reviews it, or review it yourself.' };
   }
   if (/^stop-line \d+ (below|<)/.test(reason)) {
-    return { cause: 'stop-line', why: `This ticket type's stop-line ends before the ${stage} stage.`, next: 'Needs you: take this step yourself, or raise the stop-line in `tickets/store-config.md`.' };
+    // Said first: a label that reads "ready" must not pass for "reviewed and clean".
+    const first = /findings accepted/.test(reason) ? 'Findings stand against this head, and a person accepted them. '
+      : stage === 'fix' ? 'Its review left findings, and the loop will not fix them. '
+        : stage === 'review' ? 'The loop has not reviewed it and will not. ' : '';
+    return {
+      cause: 'stop-line',
+      why: `${first}The loop has taken this pull request as far as this ticket type's stop-line allows: it ends before the ${stage} stage.`,
+      next: 'Yours: review and merge it, or raise the stop-line in `tickets/store-config.md` to let the loop go further.',
+    };
   }
   if (/^no progress/.test(reason)) {
-    return { cause: 'no-progress', why: 'A fix round did not move the findings.', next: 'Needs you: read the review and decide. The loop will not try again by itself.' };
+    return { cause: 'no-progress', why: 'A fix round did not move the findings.', next: DECIDE };
   }
   if (/^round cap/.test(reason)) {
-    return { cause: 'round-cap', why: 'The loop used all its fix rounds on this pull request.', next: 'Needs you: read the review and decide. The loop will not try again by itself.' };
+    return { cause: 'round-cap', why: 'The loop used all its fix rounds on this pull request.', next: DECIDE };
   }
   const key = createHash('sha256').update(`${stage}\n${normal(reason)}`).digest('hex').slice(0, 10);
   return label === STATUS_BLOCKED
     ? { cause: `blocked-${key}`, why: `The ${stage} stage wanted to act and could not.`, next: `Needs you: see the reason — ${trim(reason)}` }
-    : { cause: `stopped-${key}`, why: `The ${stage} stage left this pull request for a person.`, next: `Needs you: see the reason — ${trim(reason)}` };
+    : label === STATUS_READY
+      ? { cause: `ready-${key}`, why: `The ${stage} stage is done with this pull request; it waits for your merge.`, next: `Yours: review and merge it — ${trim(reason)}` }
+      : { cause: `needs-human-${key}`, why: `The ${stage} stage left this pull request for a person.`, next: `Needs you: see the reason — ${trim(reason)}` };
 }
 
-const NO_OPINION: Cause = { cause: 'no-opinion', why: 'No stage had a plan for this pull request, so it waits for a person.', next: 'Needs you: nothing the loop does will move it.' };
+const NO_OPINION: Cause = { cause: 'no-opinion', why: 'No stage had a plan for this pull request, so it waits for a person.', next: 'Needs you: review it, then merge or close it. Nothing the loop does will move it.' };
 
-const ICON: Record<string, string> = { [STATUS_BLOCKED]: '🔴', [STATUS_STOPPED]: '🟡', [STATUS_WORKING]: '🔵', [STATUS_SKIPPED]: '⚪' };
-const WORD: Record<string, string> = { [STATUS_BLOCKED]: 'blocked', [STATUS_STOPPED]: 'stopped, needs a person', [STATUS_WORKING]: 'working', [STATUS_SKIPPED]: 'skipped' };
+const ICON: Record<string, string> = { [STATUS_BLOCKED]: '🔴', [STATUS_NEEDS_HUMAN]: '🟡', [STATUS_READY]: '🟢', [STATUS_WORKING]: '🔵', [STATUS_SKIPPED]: '⚪' };
+const WORD: Record<string, string> = {
+  [STATUS_BLOCKED]: 'blocked', [STATUS_NEEDS_HUMAN]: 'needs a person', [STATUS_READY]: 'ready for your merge', [STATUS_WORKING]: 'working', [STATUS_SKIPPED]: 'skipped',
+};
+/** The statuses that earn a comment of their own: the loop was refused, needs a person, or is done and waits for a merge. */
+const WRITTEN_FOR: readonly string[] = [STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY];
 const when = (iso: string): string => iso.slice(0, 16).replace('T', ' ') + ' UTC';
 const name = (label: string): string => label.replace(/^loop:/, '');
 
@@ -115,7 +160,7 @@ export function renderStatusComment(v: StatusView, passId: string): string {
  * Write or edit each open pull request's status comment from what the pass's plans say.
  *
  * Called only for a pass that planned every stage, like the label sync. A pull request gets a comment
- * when it first needs a person or is refused, and no stage speaking for it is not a reason to write one.
+ * when it first needs a person, is ready for a merge or is refused, and no stage speaking for it is not a reason to write one.
  * One pull request failing does not stop the others, and the next pass tries again.
  */
 export async function syncStatusComments(
@@ -132,7 +177,7 @@ export async function syncStatusComments(
   for (const pr of pulls) {
     if (pr.baseRefName !== base) continue;
     const sit = found.get(pr.number);
-    const label = sit?.label ?? STATUS_STOPPED;
+    const label = sit?.label ?? STATUS_NEEDS_HUMAN;
     const stage = sit?.stage ?? 'none';
     const cause = sit ? causeOf(sit) : NO_OPINION;
     try {
@@ -140,7 +185,7 @@ export async function syncStatusComments(
       const existing = comments.filter((c) => writtenByLoop(c.body) && parsePrStatus(c.body)).at(-1);
       const held = existing ? parsePrStatus(existing.body) : undefined;
       if (!held) {
-        if (!sit || (label !== STATUS_BLOCKED && label !== STATUS_STOPPED)) continue;
+        if (!sit || !WRITTEN_FOR.includes(label)) continue;
         const change = { at: now, from: 'none', to: label, stage, cause: cause.cause };
         await store.createComment(pr.number, renderStatusComment({ label, stage, cause, since: now, changes: [change] }, passId));
         lines.push(`status comment: PR #${pr.number} written (${label}, ${cause.cause})`);

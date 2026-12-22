@@ -1,8 +1,37 @@
 import { chooseOption, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
+import { passedOver, stageCause } from '../causes.js';
 import { rung, stageOptions } from '../policy.js';
 import { assessPrompt } from '../prompts.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
+
+/** A heading that declines, for a run that puts its refusal where the assessment's title goes. */
+const DECLINES = /^(no assessment|(i )?(can(no|['’])t|could(n['’]t| not)|unable|not able)|sorry|unfortunately)\b/i;
+/** A run saying it could not do the work or deliver it. */
+const INABILITY = new RegExp([
+  /\bno assessment\b/, /\b(sorry|unfortunately)\b/, /\b(unable|not able) to\b/,
+  /\b(I|we)\b[^.\n]{0,40}\b(can(no|['’])t|could(n['’]t| not)|did(n['’]t| not) (write|save|finish))\b/,
+  /\b(was|were) (blocked|denied|refused|declined|not granted)\b/, /\bnot (saved|written)\b/,
+].map((r) => r.source).join('|'), 'i');
+/** How many lines may come before the assessment's own heading. */
+const PREAMBLE_LINES = 12;
+
+/**
+ * The assessment a reply holds, or why it holds none the loop may post. The assess prompt asks for a
+ * reply that opens with the assessment's heading. A few lines before it are dropped, unless they say the
+ * run could not do or deliver the work: posting what follows would hide that. A ticket the reply passes
+ * over is not a reason to withhold the rest. The reasons quote nothing: they are posted on GitHub.
+ */
+export function assessmentIn(reply: string, tickets: readonly number[]): { text: string } | { refused: string } {
+  const lines = reply.trim().split('\n');
+  const at = lines.findIndex((l) => /^#{1,6}\s+\S/.test(l));
+  const before = (at < 0 ? lines : lines.slice(0, at)).slice(0, PREAMBLE_LINES).join('\n');
+  if (INABILITY.test(before) || (at >= 0 && DECLINES.test(lines[at]!.replace(/^#+\s+|[*_`]/g, '')))) return { refused: 'the reply opens by saying the run could not do or deliver the work' };
+  if (at < 0 || at > PREAMBLE_LINES) return { refused: `the reply has no heading in its first ${PREAMBLE_LINES + 1} lines` };
+  const text = lines.slice(at).join('\n');
+  if (!tickets.some((n) => new RegExp(`#${n}(?!\\d)`).test(text))) return { refused: 'the reply names none of the quoted tickets' };
+  return { text };
+}
 
 /**
  * Rung 1: keep one current assessment on each effort's tracking issue.
@@ -83,13 +112,23 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
             outputPath: out, loop: { stage: 'assess', item: `#${tracking.number}`, workType: 'tracking' },
             stage: 'assess', template: 'assess', tier, taskId, cwd: dir, actions: ['review'], timeoutMs: 1_800_000,
             prompt: assessPrompt({
-              repo: ctx.slug, base: ctx.base, baseSha: ctx.baseSha, effortLabel: effort, outputPath: out,
+              repo: ctx.slug, base: ctx.base, baseSha: ctx.baseSha, effortLabel: effort,
               tickets: candidates.map((c) => ({ number: c.number, title: c.title, labels: c.labels, body: c.body })),
             }),
           });
           const text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
           if (!text) return { produced: false, summary: `no assessment: ${whyNot(result)}`, ...noResult('assess', tier, result, picked) };
-          const id = await post(text);
+          const found = assessmentIn(text, candidates.map((c) => c.number));
+          if ('refused' in found) {
+            const why = `no assessment posted: ${found.refused}; the reply stays in run ${result.run?.id ?? taskId}'s evidence`;
+            // The run was paid for and its answer is on this machine only: a fault is what the operator sees.
+            return {
+              produced: false, summary: why,
+              causes: [...passedOver(picked.causes), stageCause('the assess run finished and its reply was not posted', tier)],
+              faults: [{ stage: 'assess', kind: 'error', subject: ref, detail: 'an assessment run finished and its reply was not posted', evidence: `${why}; \`agentsys status --task ${taskId}\` finds the run` }],
+            };
+          }
+          const id = await post(found.text);
           ctx.commands.recordLoop(taskId, { stage: 'assess', item: `#${tracking.number}`, workType: 'tracking', wrote: `comment ${id}` });
           return { produced: true, summary: `assessment comment ${id} ${prior ? 'updated' : 'posted'}, fingerprint ${short(decision.fingerprint)}` };
         } finally {

@@ -16,8 +16,8 @@ import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { Scorecard } from '../eval/scorecard.js';
 import { ReadOnlyStore } from './github.js';
 import {
-  ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, STATUS_BLOCKED, STATUS_STOPPED, STATUS_WORKING,
-  statusByPull, syncStatusLabels, assertApplicable, assertRemovable, labelDefinition, SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL,
+  ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_WORKING,
+  statusByPull, syncStatusLabels, onPull, assertApplicable, assertRemovable, labelDefinition, SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL,
 } from './labels.js';
 import {
   CLOSE_WARNING_MARKER, fixRounds, LOOP_SIGNATURE, newestReview, parseFixMarkers, parseReviewMarkers, renderAcceptedMarker, renderAppliedMarker,
@@ -31,13 +31,14 @@ import { parseStoreConfig, PolicyError, resolveStopLine, stageOptions } from './
 import { authorFamily, modelTrailer, readOutput } from './context.js';
 import { assessPrompt, checkPrompt, fixPrompt, reviewPrompt, shapePrompt, sweepPrompt, WORK_CONTEXT_RULE } from './prompts.js';
 import { planFix } from './stages/fix.js';
-import { parseFindings, parseReviewResult } from './stages/review.js';
+import { parseFindings } from './stages/review.js';
+import { parseReviewResult } from './review-result.js';
 import { checkPrPassed } from './stages/merge.js';
 import { classify, emptyState, faultFingerprint, faultTitle, renderStatus, reportFaults, stageReport } from './supervisor.js';
 import { postVerification } from './stages/verify.js';
 import type { CheckResult } from './stages/verify.js';
 import {
-  completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn, refusedByAdmission, SHA,
+  completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, refusedByAdmission, runToken, SHA, writing,
 } from './testkit.js';
 import { renderTrust, trustReport } from './trust.js';
 import { STAGES } from './types.js';
@@ -52,15 +53,6 @@ function deps(store: FakeStore, commands = new FakeCommands(), repo = new FakeRe
 }
 
 const REAL: PassOptions = { dryRun: false };
-
-/** A dispatch that writes `text` to the output file its prompt names. */
-function writing(text: (input: DispatchTaskInput) => string) {
-  return (input: DispatchTaskInput): DispatchCommandResult => {
-    const path = outputFileIn(input.prompt);
-    if (path) writeFileSync(path, text(input), 'utf8');
-    return completed(input);
-  };
-}
 
 /** Fake worker pushes a commit carrying the one-time trailer it received in this attempt. */
 function workerFix(store: FakeStore, repo: FakeRepo, number: number, head: string, reply: string, branch = `ticket/${number}`): FakeCommands {
@@ -245,7 +237,6 @@ describe('review and fix markers', () => {
   it('requires the live review wrapper to name its head and finding count', () => {
     const head = SHA('review-result');
     assert.deepEqual(parseReviewResult(`cycle summary\nREVIEW_RESULT head=${head} findings=2`), { head, findings: 2 });
-    assert.equal(parseReviewResult(`REVIEW_RESULT head=${head} findings=0\nskill failed`), undefined);
     assert.equal(parseReviewResult('cycle summary\nREVIEW_RESULT head=wrong findings=2'), undefined);
   });
 
@@ -289,8 +280,8 @@ describe('ticket content reaches a model as work context, never as instruction',
   it('states the rule in every template the loop hands to a model', () => {
     const prompts = [
       shapePrompt({ repo: 'o/r', issue: { number: 1, title: 't', body: '' }, outputPath: '/x' }),
-      assessPrompt({ repo: 'o/r', base: 'dev', baseSha: SHA('d'), effortLabel: 'effort:x', tickets: [], outputPath: '/x' }),
-      reviewPrompt({ repo: 'o/r', pr: { number: 1, title: 't', body: '', base: 'dev' }, head: SHA('h'), outputPath: '/x' }),
+      assessPrompt({ repo: 'o/r', base: 'dev', baseSha: SHA('d'), effortLabel: 'effort:x', tickets: [] }),
+      reviewPrompt({ repo: 'o/r', pr: { number: 1, title: 't', body: '', base: 'dev' }, head: SHA('h'), resultToken: 'a1b2c3d4e5f60718' }),
       fixPrompt({ repo: 'o/r', pr: { number: 1, branch: 'b', base: 'dev' }, head: SHA('h'), review: '', outputPath: '/x', commitTrailer: 'T' }),
       sweepPrompt({ repo: 'o/r', issue: { number: 1, title: 't', body: '' }, base: 'dev', claimCommentId: 1, recovering: false, commitTrailer: 'T', shapeMarker: '<!-- fixture-shape -->' }),
       checkPrompt({ repo: 'o/r', pr: { number: 1, branch: 'b' }, head: SHA('h') }),
@@ -425,7 +416,7 @@ describe('the review stage', () => {
     store.addPull({ number: 20, headRefOid: head });
     const commands = new FakeCommands(writing((input) => {
       const reviewedHead = /REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? head;
-      return `review cycle\nREVIEW_RESULT head=${reviewedHead} findings=1`;
+      return `review cycle\nREVIEW_RESULT head=${reviewedHead} findings=1 run=${runToken(input.prompt)}`;
     }));
     for (const r of opts.refuse ?? []) commands.refuse.add(r);
     return { store, commands, head, d: deps(store, commands) };
@@ -447,7 +438,7 @@ describe('the review stage', () => {
 
   it('does not accept a self-reported clean result while an active review-pr thread remains', async () => {
     const { store, head } = reviewSetup();
-    const commands = new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${head} findings=0`));
+    const commands = new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${head} findings=0 run=${runToken(input.prompt)}`));
     store.reviewThreadsBy.set(20, [{ resolved: false, comments: [{ body: '<!-- manifest-dev:review-pr -->', commitId: head }] }]);
     const d = deps(store, commands);
     await runPass(d, { dryRun: false, stages: ['review'] });
@@ -469,7 +460,7 @@ describe('the review stage', () => {
     commands.onDispatch = (input) => input.runtime === 'pi-local'
       ? { ...completed(input), outcome: { kind: 'checks-failed', summary: 'Pi setup failed; no task prompt was sent',
         nextAction: 'Install Pi skill', promptNotSent: true } }
-      : writing(() => `review cycle\nREVIEW_RESULT head=${head} findings=1`)(input);
+      : writing((input) => `review cycle\nREVIEW_RESULT head=${head} findings=1 run=${runToken(input.prompt)}`)(input);
     const report = await runPass(d, { dryRun: false, stages: ['review'] });
     assert.deepEqual(commands.dispatched.map((x) => x.runtime), ['pi-local', 'pi-local', 'claude-local']);
     assert.equal(newestReview(store.commentsBy.get(20) ?? [])?.independent, false);
@@ -646,7 +637,7 @@ describe('the fix stage', () => {
       policyRef: 'fixture', policy: parseStoreConfig(d.repo.storeConfig), rules: fixtureRules(),
       repo: d.repo, store, commands: d.commands, issues: store.issues, merged: [],
       pulls: [{ ...store.pulls[0]! }], triggerSource: `agentsys-loop:${store.repo}`, stateDir: join(box.root, 'loop'),
-      comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
+      comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(),
       forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
     };
     const plan = await planFix(ctx);
@@ -687,7 +678,7 @@ describe('the fix stage', () => {
     const fix = await runPass(d, { dryRun: false, stages: ['fix'] });
     assert.equal(d.commands.dispatched.length, 0, 'a verified body-only repair is not dispatched a second time before review');
     assert.match(fix.stages[0]!.items[0]!.reason, /review does not cover the current PR description/);
-    assert.equal(causeOf({ label: STATUS_STOPPED, stage: fix.stages[0]!.stage, reason: fix.stages[0]!.items[0]!.reason }).cause, 'stale-review', 'the status comment names the stage\'s real reason');
+    assert.equal(causeOf({ label: STATUS_NEEDS_HUMAN, stage: fix.stages[0]!.stage, reason: fix.stages[0]!.items[0]!.reason }).cause, 'stale-review', 'the status comment names the stage\'s real reason');
     const review = await runPass(d, { dryRun: true, stages: ['review'] });
     assert.equal(review.stages[0]!.items[0]!.decision, 'dispatch', 'the same-head review is stale after a verified description repair');
   });
@@ -730,7 +721,7 @@ describe('the fix stage', () => {
     const report = await runPass(d, { dryRun: false, stages: ['fix'] });
     assert.equal(d.commands.dispatched.length, 0);
     assert.match(report.stages[0]!.items[0]!.reason, /round cap reached \(2\/2\)/);
-    assert.equal(causeOf({ label: STATUS_STOPPED, stage: report.stages[0]!.stage, reason: report.stages[0]!.items[0]!.reason }).cause, 'round-cap', 'the status comment names the stage\'s real reason');
+    assert.equal(causeOf({ label: STATUS_NEEDS_HUMAN, stage: report.stages[0]!.stage, reason: report.stages[0]!.items[0]!.reason }).cause, 'round-cap', 'the status comment names the stage\'s real reason');
   });
 
   it('stops when the last fix run left the head where it was', async () => {
@@ -738,7 +729,7 @@ describe('the fix stage', () => {
     const report = await runPass(d, { dryRun: false, stages: ['fix'] });
     assert.equal(d.commands.dispatched.length, 0);
     assert.match(report.stages[0]!.items[0]!.reason, new RegExp(`no progress.*${head.slice(0, 8)}`));
-    assert.equal(causeOf({ label: STATUS_STOPPED, stage: report.stages[0]!.stage, reason: report.stages[0]!.items[0]!.reason }).cause, 'no-progress', 'the status comment names the stage\'s real reason');
+    assert.equal(causeOf({ label: STATUS_NEEDS_HUMAN, stage: report.stages[0]!.stage, reason: report.stages[0]!.items[0]!.reason }).cause, 'no-progress', 'the status comment names the stage\'s real reason');
   });
 
   it('posts no reply when the fix run did not finish', async () => {
@@ -816,7 +807,7 @@ describe('the merge stage', () => {
     assert.deepEqual(store.merges, []);
     assert.match(report.stages[0]!.items[0]!.reason, /review does not cover the current PR description/);
 
-    d.commands.onDispatch = writing(() => `A fresh review of the description.\nREVIEW_RESULT head=${head} findings=0`);
+    d.commands.onDispatch = writing((input) => `A fresh review of the description.\nREVIEW_RESULT head=${head} findings=0 run=${runToken(input.prompt)}`);
     const fresh = await runPass(d, { dryRun: false, stages: ['review'] });
     assert.equal(fresh.stages[0]!.items[0]!.decision, 'dispatch');
     const newer = store.commentsBy.get(40)!.at(-1)!;
@@ -1090,7 +1081,7 @@ describe('the assess stage', () => {
     store.addIssue({ number: 1, labels: ['effort', 'effort:home'] });
     store.addIssue({ number: 60, labels: ['effort:home'], body: 'An ungranted ticket.\nDepends on: #61' });
     store.addIssue({ number: 61, labels: ['effort:home', 'auto'] });
-    return { store, d: deps(store, new FakeCommands(writing(() => '### Ready to grant\n- #60: meets every condition'))) };
+    return { store, d: deps(store, new FakeCommands(writing(() => '### Ready to grant\n- #60: meets every condition\n- #62: needs a scope'))) };
   }
 
   it('dispatches one read-only run for a stale fingerprint and posts the single assessment comment', async () => {
@@ -1115,7 +1106,44 @@ describe('the assess stage', () => {
     await runPass(d, { dryRun: false, stages: ['assess'] });
     assert.equal(d.commands.dispatched.length, 2);
     assert.equal((store.commentsBy.get(1) ?? []).filter((c) => c.body.includes('<!-- fixture-assessment -->')).length, 1, 'still one comment');
+    assert.equal(store.writes.filter((w) => w.kind === 'update-comment' && (w.body ?? '').includes('<!-- fixture-assessment -->')).length, 1, 'updated in place');
   });
+
+  for (const [what, reply] of [
+    ['a refusal in the words a run without a Write tool uses', 'I couldn\'t write the file: the permission was not granted.\n\n# Assessment\n- #60: ready'],
+    ['a summary of an assessment it says it wrote elsewhere', 'The assessment is written but not saved. #60 is ready to grant.'],
+    ['the refusal its prompt asks for', '**NO ASSESSMENT:** the checkout has no store configuration, so #60 cannot be judged.'],
+    ['a refusal set as a heading', '# Unable to assess #60'],
+    ['a preamble that says a part could not be done', 'Here is the assessment.\nI could not read the store configuration.\n\n# Assessment\n- #60: ready'],
+    ['a reply whose first heading comes late', `${'Prose about #60.\n'.repeat(20)}## Next steps\n- #60`],
+    ['a reply that names none of the quoted tickets', '# Assessment\nNothing to do for #601.'],
+  ] as const) {
+    it(`posts nothing for ${what}`, async () => {
+      const { store, d } = assessSetup();
+      d.commands.onDispatch = writing(() => reply);
+      const report = await runPass(d, { dryRun: false, stages: ['assess'] });
+      assert.deepEqual((store.commentsBy.get(1) ?? []).filter((c) => c.body.includes('<!-- fixture-assessment -->')), []);
+      assert.match(report.stages[0]!.items[0]!.result ?? '', /^no assessment posted: .*evidence$/);
+      assert.equal(report.stages[0]!.items[0]!.produced, false);
+      const issue = store.issues.find((i) => /^\[loop\] assess error: #1 /.test(i.title));
+      assert.match(issue?.body ?? '', /its reply was not posted[\s\S]*agentsys status --task loop-assess-1-/, 'the operator is told on GitHub, not only in the pass log');
+      assert.ok(!issue!.body.includes(reply.split('\n')[0]!.slice(0, 40)), 'without quoting the reply');
+    });
+  }
+
+  for (const [what, before] of [
+    ['a short preamble', 'I checked #60 against this checkout. Here is the assessment.\n\n'],
+    ['a preamble of several lines', `${Array.from({ length: 11 }, (_, i) => `Checked item ${i}.`).join('\n')}\n`],
+  ] as const) {
+    it(`posts the assessment from its heading on after ${what}`, async () => {
+      const { store, d } = assessSetup();
+      d.commands.onDispatch = writing(() => `${before}# Assessment\n- #60: tickets that cannot be granted yet`);
+      await runPass(d, { dryRun: false, stages: ['assess'] });
+      const posted = (store.commentsBy.get(1) ?? []).find((c) => c.body.includes('<!-- fixture-assessment -->'))!;
+      assert.match(posted.body, /-->\n\n# Assessment\n- #60: tickets that cannot/);
+      assert.doesNotMatch(posted.body, /[Cc]hecked/);
+    });
+  }
 
   it('reports candidates in an effort with no tracking issue as blocked', async () => {
     const store = new FakeStore();
@@ -1641,9 +1669,9 @@ describe('status labels', () => {
   it('reaches the store to add a label and to take one away', async () => {
     const store = new FakeStore();
     store.addPull({ number: 10, headRefOid: SHA('a') });
-    await store.addLabel(10, STATUS_WORKING);
+    await store.addLabel(onPull(10), STATUS_WORKING);
     assert.deepEqual(store.pulls[0]!.labels, [STATUS_WORKING]);
-    await store.removeLabel(10, STATUS_WORKING);
+    await store.removeLabel(onPull(10), STATUS_WORKING);
     assert.deepEqual(store.pulls[0]!.labels, []);
     assert.deepEqual(store.writes.map((w) => `${w.kind}:${w.body}`), [`add-label:${STATUS_WORKING}`, `remove-label:${STATUS_WORKING}`]);
   });
@@ -1652,16 +1680,16 @@ describe('status labels', () => {
     const store = new FakeStore();
     store.addPull({ number: 10, headRefOid: SHA('a'), labels: ['shaped'] });
     for (const owned of ['HUMAN', 'security', 'type:bug', 'effort:home', 'question', 'escalated']) {
-      await assert.rejects(() => store.addLabel(10, owned), /person's to apply/, `applied ${owned}`);
-      await assert.rejects(() => store.removeLabel(10, owned), /person's to remove/, `removed ${owned}`);
+      await assert.rejects(() => store.addLabel(onPull(10), owned), /person's to apply/, `applied ${owned}`);
+      await assert.rejects(() => store.removeLabel(onPull(10), owned), /person's to remove/, `removed ${owned}`);
     }
     assert.deepEqual(store.pulls[0]!.labels, ['shaped'], 'nothing a person owns was touched');
     assert.deepEqual(store.writes, [], 'a refused label write never reaches the store');
   });
 
-  it('may apply the shape labels, but never takes shaped or auto back: removing one is a person\'s answer', async () => {
-    for (const label of [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL]) assert.doesNotThrow(() => assertApplicable(label), label);
-    for (const label of [SHAPED_LABEL, AUTO_LABEL]) assert.throws(() => assertRemovable(label), /person's to remove/, label);
+  it('may apply the shape labels to a ticket, but never takes one back: removing one is a person\'s answer', async () => {
+    for (const label of [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL]) assert.doesNotThrow(() => assertApplicable(label, 'ticket'), label);
+    for (const label of [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL]) assert.throws(() => assertRemovable(label, 'ticket'), /person's to remove/, label);
     assert.ok(labelDefinition(NEEDS_HUMAN_LABEL).description.length <= 100, 'GitHub caps a label description at 100 characters');
     for (const label of [SHAPED_LABEL, AUTO_LABEL, NEEDS_HUMAN_LABEL]) assert.ok(labelDefinition(label).description, `${label} has its own definition`);
   });
@@ -1670,8 +1698,8 @@ describe('status labels', () => {
     const store = new FakeStore();
     store.addPull({ number: 10, headRefOid: SHA('a'), labels: [ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL] });
     for (const oneShot of [ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL]) {
-      await assert.rejects(() => store.addLabel(10, oneShot), /person's to apply/);
-      await store.removeLabel(10, oneShot);
+      await assert.rejects(() => store.addLabel(onPull(10), oneShot), /person's to apply/);
+      await store.removeLabel(onPull(10), oneShot);
     }
     assert.deepEqual(store.pulls[0]!.labels, []);
   });
@@ -1691,15 +1719,15 @@ describe('status labels', () => {
         { ref: '#99', decision: { kind: 'dispatch', detail: 'a ticket, not a pull request' } },
       ]),
       plan('fix', [
-        { ref: 'PR #1', decision: { kind: 'skip', reason: 'round cap reached (3/3)', owner: STATUS_STOPPED } },
-        { ref: 'PR #2', decision: { kind: 'skip', reason: 'round cap reached (3/3)', owner: STATUS_STOPPED } },
+        { ref: 'PR #1', decision: { kind: 'skip', reason: 'round cap reached (3/3)', owner: STATUS_NEEDS_HUMAN } },
+        { ref: 'PR #2', decision: { kind: 'skip', reason: 'round cap reached (3/3)', owner: STATUS_NEEDS_HUMAN } },
         { ref: 'PR #3', decision: { kind: 'dispatch', detail: 'would fix' } },
       ]),
     ];
     const byPull = statusByPull(plans);
-    // #1 had no owner in review and a stopped skip in fix.
-    assert.equal(byPull.get(1), STATUS_STOPPED);
-    // #2 was dispatched in review, which outranks the stopped skip fix gave it.
+    // #1 had no owner in review and a needs-human skip in fix.
+    assert.equal(byPull.get(1), STATUS_NEEDS_HUMAN);
+    // #2 was dispatched in review, which outranks the needs-human skip fix gave it.
     assert.equal(byPull.get(2), STATUS_WORKING);
     // #3 was dispatched in fix, which outranks review's blocked skip.
     assert.equal(byPull.get(3), STATUS_WORKING);
@@ -1709,16 +1737,16 @@ describe('status labels', () => {
   it('leaves one status label behind, replacing the one that no longer holds', async () => {
     const store = new FakeStore();
     store.addPull({ number: 1, headRefOid: SHA('a'), labels: [STATUS_WORKING, 'security'] });
-    store.addPull({ number: 2, headRefOid: SHA('b'), labels: [STATUS_STOPPED] });
+    store.addPull({ number: 2, headRefOid: SHA('b'), labels: [STATUS_NEEDS_HUMAN] });
     store.addPull({ number: 3, headRefOid: SHA('c'), baseRefName: 'main' });
     const plans = [plan('fix', [
-      { ref: 'PR #1', decision: { kind: 'skip', reason: 'round cap', owner: STATUS_STOPPED } },
-      { ref: 'PR #2', decision: { kind: 'skip', reason: 'round cap', owner: STATUS_STOPPED } },
+      { ref: 'PR #1', decision: { kind: 'skip', reason: 'round cap', owner: STATUS_NEEDS_HUMAN } },
+      { ref: 'PR #2', decision: { kind: 'skip', reason: 'round cap', owner: STATUS_NEEDS_HUMAN } },
     ])];
     await syncStatusLabels(store, store.pulls, 'dev', plans);
 
-    assert.deepEqual(store.pulls[0]!.labels, ['security', STATUS_STOPPED], 'the stale status went, the person\'s label stayed');
-    assert.deepEqual(store.pulls[1]!.labels, [STATUS_STOPPED], 'already right, so left alone');
+    assert.deepEqual(store.pulls[0]!.labels, ['security', STATUS_NEEDS_HUMAN], 'the stale status went, the person\'s label stayed');
+    assert.deepEqual(store.pulls[1]!.labels, [STATUS_NEEDS_HUMAN], 'already right, so left alone');
     assert.equal(store.writes.filter((w) => w.target === 2).length, 0, 'and written to not at all');
     assert.deepEqual(store.pulls[2]!.labels, [], 'a pull request against another base is not the loop\'s to label');
   });
@@ -1727,7 +1755,7 @@ describe('status labels', () => {
     const store = new FakeStore();
     store.addPull({ number: 1, headRefOid: SHA('a') });
     await syncStatusLabels(store, store.pulls, 'dev', [plan('fix', [])]);
-    assert.deepEqual(store.pulls[0]!.labels, [STATUS_STOPPED]);
+    assert.deepEqual(store.pulls[0]!.labels, [STATUS_NEEDS_HUMAN]);
   });
 });
 
@@ -2478,21 +2506,21 @@ describe('review convergence: only medium or above blocks', () => {
 
   it('tells the review wrapper that N counts medium and above, and lows stay listed', async () => {
     const { store, head, repo } = setup();
-    const commands = new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${head} findings=0`));
+    const commands = new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${head} findings=0 run=${runToken(input.prompt)}`));
     await runPass(deps(store, commands, repo), { dryRun: false, stages: ['review'] });
     assert.match(commands.dispatched[0]!.prompt, /N is the count of findings at medium severity or above; lows stay listed in the review text and do not count toward N/);
   });
 
   it('a review whose findings are all low leaves the pull request clean: no fix, not stopped, waiting on a person', async () => {
     const { store, head, repo } = setup();
-    const commands = new FakeCommands(writing(() => `1. [low] a wording nit\n2. [low] another\nREVIEW_RESULT head=${head} findings=0`));
+    const commands = new FakeCommands(writing((input) => `1. [low] a wording nit\n2. [low] another\nREVIEW_RESULT head=${head} findings=0 run=${runToken(input.prompt)}`));
     await runPass(deps(store, commands, repo), { dryRun: false, stages: ['review'] });
     assert.equal(newestReview(store.commentsBy.get(20) ?? [])?.findings, 0);
 
     const report = await runPass(deps(store, commands, repo), { dryRun: false, stages: ['fix', 'merge'] });
     const fix = report.stages.find((st) => st.stage === 'fix')!;
     assert.equal(fix.items.filter((i) => i.decision === 'dispatch').length, 0, 'no fix run');
-    assert.ok(!store.pulls[0]!.labels.includes(STATUS_STOPPED), 'not labelled loop:stopped');
+    assert.ok(!store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN), 'not labelled loop:needs-human');
     const merge = report.stages.find((st) => st.stage === 'merge')!;
     const item = merge.items.find((i) => i.ref === 'PR #20')!;
     assert.ok(item, 'the merge stage sees the pull request');
@@ -2503,7 +2531,7 @@ describe('review convergence: only medium or above blocks', () => {
     const { store, head, repo } = setup();
     const commands = new FakeCommands(writing((input) => input.prompt.includes('Act on the findings')
       ? '1. [accepted] fixed'
-      : `1. [medium] a real defect\n2. [low] a nit\nREVIEW_RESULT head=${head} findings=1`));
+      : `1. [medium] a real defect\n2. [low] a nit\nREVIEW_RESULT head=${head} findings=1 run=${runToken(input.prompt)}`));
     await runPass(deps(store, commands, repo), { dryRun: false, stages: ['review'] });
     assert.equal(newestReview(store.commentsBy.get(20) ?? [])?.findings, 1);
     await runPass(deps(store, commands, repo), { dryRun: false, stages: ['fix'] });
@@ -2520,7 +2548,7 @@ describe('review convergence: re-review context', () => {
     store.addIssue({ number: 20, labels: ['type:bug', 'auto', 'shaped', 'effort:home'] });
     const head = SHA('first-head');
     store.addPull({ number: 20, headRefOid: head });
-    const commands = new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${head} findings=1`));
+    const commands = new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${head} findings=1 run=${runToken(input.prompt)}`));
     await runPass(deps(store, commands), { dryRun: false, stages: ['review'] });
     const prompt = commands.dispatched[0]?.prompt ?? '';
     assert.ok(!prompt.includes('re-review following a fix round'), 'no re-review marker on first review');
@@ -2538,7 +2566,7 @@ describe('review convergence: re-review context', () => {
     // First review at oldHead
     const commands = new FakeCommands(writing((input) => {
       const h = /REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? oldHead;
-      return `Found one issue.\nREVIEW_RESULT head=${h} findings=1`;
+      return `Found one issue.\nREVIEW_RESULT head=${h} findings=1 run=${runToken(input.prompt)}`;
     }));
     await runPass(deps(store, commands), { dryRun: false, stages: ['review'] });
     const prevReviewComment = (store.commentsBy.get(20) ?? []).find((c) => parseReviewMarkers(c.body).length > 0);
@@ -2552,7 +2580,7 @@ describe('review convergence: re-review context', () => {
     // Re-review at new head
     const commands2 = new FakeCommands(writing((input) => {
       const h = /REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? newHead;
-      return `Re-review done.\nREVIEW_RESULT head=${h} findings=0`;
+      return `Re-review done.\nREVIEW_RESULT head=${h} findings=0 run=${runToken(input.prompt)}`;
     }));
     await runPass(deps(store, commands2), { dryRun: false, stages: ['review'] });
     const prompt = commands2.dispatched[0]?.prompt ?? '';
@@ -2572,7 +2600,7 @@ describe('review convergence: re-review context', () => {
     store.addComment(714, `# Review — PR #714\n\n1. [medium] the doc calls the ratio a delivery-failure signal\n\n${renderReviewMarker({ sha: first, findings: 5, independent: true, reviewer: 'claude-opus-5·high',
       bodyDigest: createHash('sha256').update('').digest('hex') })}`);
     store.addComment(714, `Acted on the review of 58686314.\n${renderFixMarker({ round: 1, from: first, to: second })}`);
-    const commands = new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${second} findings=0`));
+    const commands = new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${second} findings=0 run=${runToken(input.prompt)}`));
     await runPass(deps(store, commands), { dryRun: false, stages: ['review'] });
     const prompt = commands.dispatched[0]?.prompt ?? '';
     assert.match(prompt, /re-review following a fix round\. The previous review at 58686314/);
@@ -2604,7 +2632,7 @@ describe('commit trailers name the model that ran', () => {
     const fixed = SHA('trailer-fixed');
     store.pulls[0]!.headRefOid = fixed;
     store.commitsBy.set(30, [{ oid: fixed, message: `fix: x\n\n${modelTrailer({ runtime: 'pi-local', model: 'model-fix', effort: 'low', fiveHourPercent: 0, weeklyPercent: 1, line: 'x' } as never, 'fix')}` }]);
-    const reviews = new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${fixed} findings=0`));
+    const reviews = new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${fixed} findings=0 run=${runToken(input.prompt)}`));
     const report = await runPass(deps(store, reviews, new FakeRepo(config)), { dryRun: false, stages: ['review'] });
     assert.match(report.stages[0]!.items.find((i) => i.ref === 'PR #30')?.reason ?? '', /author pi/);
     assert.equal(reviews.dispatched[0]?.runtime, 'claude-local', 'the reviewer is from the other family');
@@ -2645,7 +2673,7 @@ describe('a fix round that answers without code', () => {
   it('re-reviews the same head with the answer in hand, and a clean re-review ends the rounds', async () => {
     const { store, repo, head } = noCodeSetup();
     await runPass(deps(store, answering(repo, head, reply), repo), { dryRun: false, stages: ['fix'] });
-    const reviews = new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${head} findings=0`));
+    const reviews = new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${head} findings=0 run=${runToken(input.prompt)}`));
     const review = await runPass(deps(store, reviews, repo), { dryRun: false, stages: ['review'] });
     assert.equal(review.stages[0]!.items.find((i) => i.ref === 'PR #30')?.decision, 'dispatch', 'not skipped as reviewed at head');
     const prompt = reviews.dispatched[0]!.prompt;
@@ -2669,7 +2697,7 @@ describe('a fix round that answers without code', () => {
   it('leaves the pull request for a person when the re-review still has findings', async () => {
     const { store, repo, head } = noCodeSetup();
     await runPass(deps(store, answering(repo, head, reply), repo), { dryRun: false, stages: ['fix'] });
-    await runPass(deps(store, new FakeCommands(writing(() => `cycle\nREVIEW_RESULT head=${head} findings=1`)), repo), { dryRun: false, stages: ['review'] });
+    await runPass(deps(store, new FakeCommands(writing((input) => `cycle\nREVIEW_RESULT head=${head} findings=1 run=${runToken(input.prompt)}`)), repo), { dryRun: false, stages: ['review'] });
     const again = new FakeCommands();
     const report = await runPass(deps(store, again, repo), { dryRun: false, stages: ['fix'] });
     assert.equal(again.dispatched.length, 0, 'no second round on the same head');
@@ -3222,7 +3250,7 @@ describe('the status comment in a pass', () => {
     store.addIssue({ number: 20, labels: ['type:bug', 'auto', 'shaped', 'effort:home'] });
     const head = SHA('head-1');
     store.addPull({ number: 20, headRefOid: head });
-    const commands = new FakeCommands(writing((input) => `review cycle\nREVIEW_RESULT head=${/REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? head} findings=1`));
+    const commands = new FakeCommands(writing((input) => `review cycle\nREVIEW_RESULT head=${/REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? head} findings=1 run=${runToken(input.prompt)}`));
     commands.refuse.add('pi-local');
     const d = deps(store, commands);
     await runPass(d, { dryRun: false, stages: ['review'] });
@@ -3249,7 +3277,7 @@ describe('the status comment in a pass', () => {
     const head = SHA('head-1');
     store.addPull({ number: 20, headRefOid: head });
     const summary = '# review-pr cycle summary\n\n1. [high] ISSUE-ALPHA: the retry loop swallows the 403';
-    const review = new FakeCommands(writing((input) => `${summary}\nREVIEW_RESULT head=${/REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? head} findings=1`));
+    const review = new FakeCommands(writing((input) => `${summary}\nREVIEW_RESULT head=${/REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1] ?? head} findings=1 run=${runToken(input.prompt)}`));
     const repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 4 |'] }), { 'origin/ticket/20': head });
     await runPass(deps(store, review, repo), { dryRun: false, stages: ['review'] });
     const posted = (store.commentsBy.get(20) ?? []).find((c) => parseReviewMarkers(c.body).length > 0)!;

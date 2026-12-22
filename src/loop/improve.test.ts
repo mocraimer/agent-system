@@ -20,7 +20,7 @@ import { improveDeps } from './runner.js';
 import { parseStoreConfig } from './policy.js';
 import { promptDigest, promptDigestOf, promptTemplate } from './prompts.js';
 import { improveBranch, improveSettings, knobRows, parseDraft, rankKnobs, renderRanking } from './stages/improve.js';
-import { completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn, SHA } from './testkit.js';
+import { FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn, replied, SHA } from './testkit.js';
 
 let box: Sandbox;
 let dir: string;
@@ -120,12 +120,12 @@ describe('a real pass opens exactly one pull request with its evidence, and edit
     const { path, origin } = coordinatorRepo();
     const mainBefore = execFileSync('git', ['-C', origin, 'rev-parse', 'main'], { encoding: 'utf8' }).trim();
     const drafted = promptTemplate('review').replace('What to judge, in order:', 'What to judge, in order (retry loops need a bound):');
+    // Both the improve run and the replayed reviews answer in their final reply; neither may write a file.
     const commands = new FakeCommands((input: DispatchTaskInput) => {
-      const out = outputFileIn(input.prompt)!;
-      if (input.workClass === 'loop-improve') writeFileSync(out, JSON.stringify({ kind: 'prompt', template: drafted, rationale: 'Three reviews were rejected for missing unbounded retries.' }));
+      assert.equal(outputFileIn(input.prompt), undefined, `the ${input.workClass} prompt names no file to write`);
+      if (input.workClass === 'loop-improve') return replied(input, JSON.stringify({ kind: 'prompt', template: drafted, rationale: 'Three reviews were rejected for missing unbounded retries.' }));
       // The drafted prompt catches the defect; the current one does not.
-      else writeFileSync(out, input.prompt.includes('retry loops need a bound') ? '1. [high] web/sync.ts retries without a bound\n' : '1. [low] a typo\n');
-      return completed(input);
+      return replied(input, input.prompt.includes('retry loops need a bound') ? '1. [high] web/sync.ts retries without a bound\n' : '1. [low] a typo\n');
     });
     const coordinatorStore = new FakeStore();
     const git = new GitRepo(path);
@@ -165,10 +165,7 @@ describe('a real pass opens exactly one pull request with its evidence, and edit
   it('saves a prompt draft in the state directory, and opens nothing, when no coordinator repository is named for proposals', async () => {
     for (const c of reviewCards(10, promptDigest('review'), 3)) saveScorecard(c);
     const drafted = promptTemplate('review').replace('What to judge, in order:', 'What to judge, in order (retry loops need a bound):');
-    const commands = new FakeCommands((input: DispatchTaskInput) => {
-      writeFileSync(outputFileIn(input.prompt)!, JSON.stringify({ kind: 'prompt', template: drafted, rationale: 'Three reviews were rejected for missing unbounded retries.' }));
-      return completed(input);
-    });
+    const commands = new FakeCommands((input: DispatchTaskInput) => replied(input, JSON.stringify({ kind: 'prompt', template: drafted, rationale: 'Three reviews were rejected for missing unbounded retries.' })));
     const store = new FakeStore();
     const report = await runPass({
       repo: new FakeRepo(config()), store, commands, rules: fixtureRules(),
@@ -206,10 +203,7 @@ describe('a real pass opens exactly one pull request with its evidence, and edit
     for (const c of reviewCards(10, promptDigest('review'), 3)) saveScorecard(c);
     const { path } = coordinatorRepo();
     const mainSha = execFileSync('git', ['-C', path, 'rev-parse', 'main'], { encoding: 'utf8' }).trim();
-    const commands = new FakeCommands((input: DispatchTaskInput) => {
-      writeFileSync(outputFileIn(input.prompt)!, 'not a draft');
-      return completed(input);
-    });
+    const commands = new FakeCommands((input: DispatchTaskInput) => replied(input, 'not a draft'));
     commands.unready.add('claude-local');
     const git = new GitRepo(path);
     const twoFamilies = config().replace('| improve | claude-local | model-improve | low | 1 | 1 |', '| improve | claude-local | model-improve | low | 1 | 1 |\n| improve | pi-local | gpt-improve | high | 0 | 1 |');

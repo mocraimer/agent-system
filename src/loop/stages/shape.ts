@@ -2,7 +2,7 @@ import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath
 import type { Choice, ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { Comment, Issue } from '../github.js';
-import { AUTO_LABEL, NEEDS_HUMAN_LABEL, SHAPED_LABEL } from '../labels.js';
+import { AUTO_LABEL, NEEDS_HUMAN_LABEL, onTicket, SHAPED_LABEL } from '../labels.js';
 import { parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER } from '../markers.js';
 import type { ShapeState } from '../markers.js';
 import {
@@ -250,7 +250,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   // a collaborator opened and on which nobody else has commented.
   const grantAuto = verdict.simple && independent && r.grants === 'auto' && await collaboratorsOnly(ctx, r.issue.number);
   const labels = grantAuto ? [SHAPED_LABEL, AUTO_LABEL] : [SHAPED_LABEL];
-  for (const label of labels) await ctx.store.addLabel(r.issue.number, label);
+  for (const label of labels) await ctx.store.addLabel(onTicket(r.issue.number), label);
   await write({ ...r.state, state: 'shaped', labels, reviewer, independent }, text);
   const why = grantAuto ? ''
     : !verdict.simple ? ' (not simple enough to grant)'
@@ -270,7 +270,7 @@ async function askPerson(ctx: PassContext, number: number, blockers: string[], q
     ...(review ? ['<details><summary>The full shape review</summary>', '', fit(review, REVIEW_CHARS), '', '</details>'] : []),
   ].join('\n');
   const id = await ctx.store.createComment(number, body);
-  await ctx.store.addLabel(number, NEEDS_HUMAN_LABEL);
+  await ctx.store.addLabel(onTicket(number), NEEDS_HUMAN_LABEL);
   return id;
 }
 

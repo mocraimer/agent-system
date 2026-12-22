@@ -1,6 +1,8 @@
+import { lostDispatcher } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
 import type { Scorecard } from '../eval/scorecard.js';
 import { findingsAcceptedAt, fixRounds, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
-import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_STOPPED } from '../loop/labels.js';
+import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { resolveStopLine } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
@@ -63,6 +65,14 @@ export interface RunInFlight {
   taskId: string;
   runtime: string;
   startedAt: string;
+  /** Its dispatcher is gone, so nothing will end it: a person has to settle it. */
+  lost?: true;
+}
+
+/** The runs recorded as running, each marked where its dispatcher is gone. */
+export function runsInFlight(runs: RunRecord[]): RunInFlight[] {
+  return runs.filter((r) => r.status === 'running')
+    .map((r) => ({ runId: r.id, taskId: r.taskId, runtime: r.runtime, startedAt: r.startedAt, ...(lostDispatcher(r) ? { lost: true as const } : {}) }));
 }
 
 /** The coordinator's side of the facts. */
@@ -113,7 +123,26 @@ function cardsFor(cards: Scorecard[], ref: string): string[] {
   return cards.filter((c) => c.loop?.item === ref).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((c) => c.id);
 }
 
-function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], closedPulls: PullFact[]): Omit<BoardItem, 'ref' | 'kind' | 'number' | 'title' | 'cards' | 'url'> {
+type Placement = Omit<BoardItem, 'ref' | 'kind' | 'number' | 'title' | 'cards' | 'url'>;
+
+/**
+ * An item one of whose runs lost its dispatcher waits for whoever can settle that run, even while a
+ * claim or a queued review would place it elsewhere. A live run still counts as work, and an item
+ * already offered to a person keeps what it asks for.
+ */
+function withLostRun(input: BoardInput, kind: 'issue' | 'pull', n: number, placed: Placement): Placement {
+  const mine = input.coordinator.runsInFlight.filter((r) => tasksFor(kind, n).test(r.taskId));
+  const lost = mine.find((r) => r.lost);
+  if (!lost || mine.some((r) => !r.lost)) return placed;
+  const because = `run ${lost.runId} (${lost.taskId}) on ${lost.runtime} since ${lost.startedAt} is still recorded as running, but the process that started it is gone`;
+  if (placed.column === 'Needs you' || placed.column === 'Ready to merge') return { ...placed, because: `${placed.because}; ${because}` };
+  return {
+    column: 'Needs you', action: 'open', because,
+    waitsFor: `a person to confirm that run ${lost.runId} stopped; then \`agentsys ${lost.runtime === 'pi-local' ? 'resolve-pi' : 'recover'}\` settles it`,
+  };
+}
+
+function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], closedPulls: PullFact[]): Placement {
   const { rules } = input;
   const labels = issue.labels;
   const needs = (waitsFor: string, action: ActionKind, because: string, actionTarget?: string) => ({
@@ -129,7 +158,7 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
     const at = [...issue.events].reverse().find((e) => e.type === 'labeled' && e.label === 'escalated');
     return needs('an answer to the escalation', 'answer-escalation', `labeled escalated${at ? ` by ${at.actor} ${at.at}` : ''}`);
   }
-  const running = input.coordinator.runsInFlight.find((r) => tasksFor('issue', issue.number).test(r.taskId));
+  const running = input.coordinator.runsInFlight.find((r) => !r.lost && tasksFor('issue', issue.number).test(r.taskId));
   if (running) return { column: 'Working', because: `run ${running.runId} (${running.taskId}) in flight on ${running.runtime} since ${running.startedAt}` };
   if (issue.assignees.length > 0) {
     return needs(`the assignee (${issue.assignees.join(', ')}) or a release back to the loop`, 'release-claim', `human assignee: ${issue.assignees.join(', ')}`, `assignee:${issue.assignees.join(',')}`);
@@ -170,7 +199,7 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
   return { column: 'not in play', because: proposal ? 'proposal stale: the body changed since; queued for the shape stage' : 'no proposal yet; queued for the shape stage' };
 }
 
-function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined): Omit<BoardItem, 'ref' | 'kind' | 'number' | 'title' | 'cards' | 'url'> {
+function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined): Placement {
   const head = pr.headRefOid;
   const short = head.slice(0, 8);
   if (pr.isDraft) return { column: 'not in play', because: 'draft' };
@@ -185,29 +214,34 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
   if (pr.checks === 'failure') {
     return { column: 'Needs you', waitsFor: 'a look at the failing checks', action: 'open', because: `checks failed at ${short}` };
   }
-  const running = input.coordinator.runsInFlight.find((r) => tasksFor('pull', pr.number).test(r.taskId));
+  const running = input.coordinator.runsInFlight.find((r) => !r.lost && tasksFor('pull', pr.number).test(r.taskId));
   if (running) return { column: 'Working', because: `run ${running.runId} (${running.taskId}) in flight on ${running.runtime} since ${running.startedAt}` };
 
   const review = newestReview(pr.comments);
+  // Queued for a review, unless the loop says it cannot give one: its label is then the only sign of it here.
+  const awaitsReview = (because: string): ReturnType<typeof placePull> => ((pr.labels ?? []).includes(STATUS_NEEDS_HUMAN)
+    && (ticket || !(pr.labels ?? []).includes(REVIEW_AGAIN_LABEL))
+    ? { column: 'Needs you', waitsFor: 'a person: the loop cannot review this head', action: 'open', because: `carries ${STATUS_NEEDS_HUMAN}; its status comment says why. ${because}` }
+    : { column: 'In review', because });
   const attested = input.coordinator.scorecards.filter((c) => c.repo === input.read.snapshot?.repo)
     .flatMap((c) => c.attestedDeliveries ?? (c.loop?.attestedDelivery ? [c.loop.attestedDelivery] : []))
     .filter((d) => d.kind === 'description' && d.pr === pr.number && d.head === head)
     .sort((a, b) => b.at.localeCompare(a.at))[0];
   if (review && markerAt(review, head) && !reviewMatchesBody(review, pr.body ?? '', true)) {
-    return { column: 'In review', because: `The review does not establish it covers the current description at ${short}; an independent review of these bytes is needed. This is not a clean review.` };
+    return awaitsReview(`The review does not establish it covers the current description at ${short}; an independent review of these bytes is needed. This is not a clean review.`);
   }
   if (!review || !markerAt(review, head)) {
     // A pull request the loop did not open that it has stopped reviewing is waiting on a person, not on a review.
     if (!ticket && (pr.labels ?? []).includes(REVIEW_AGAIN_LABEL)) {
       return { column: 'In review', because: `${REVIEW_AGAIN_LABEL} is on it; the next pass restarts the review count (head ${short})` };
     }
-    if (!ticket && (pr.labels ?? []).includes(STATUS_STOPPED)) {
+    if (!ticket && (pr.labels ?? []).includes(STATUS_NEEDS_HUMAN)) {
       return {
         column: 'Needs you', waitsFor: 'a person: the loop has stopped reviewing this pull request', action: 'open',
-        because: `carries ${STATUS_STOPPED} and no review at ${short}; the pass log says why, and ${REVIEW_AGAIN_LABEL} brings back a pull request stopped at its review limit`,
+        because: `carries ${STATUS_NEEDS_HUMAN} and no review at ${short}; its status comment says why, and ${REVIEW_AGAIN_LABEL} brings back a pull request stopped at its review limit`,
       };
     }
-    return { column: 'In review', because: review ? `review pending: the newest review is at ${review.sha.slice(0, 8)}, the head is ${short}` : `review pending: never reviewed (head ${short})` };
+    return awaitsReview(review ? `review pending: the newest review is at ${review.sha.slice(0, 8)}, the head is ${short}` : `review pending: never reviewed (head ${short})`);
   }
   const accepted = findingsAcceptedAt(pr.comments, head);
   const marker = `findings=${review.findings} independent=${review.independent ? 'yes' : 'no'} sha=${review.sha.slice(0, 8)}${accepted ? '; findings accepted by the operator for this head' : ''}`;
@@ -227,7 +261,7 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
     }
     return { column: 'In review', because: `${marker}; fix round ${roundCount + 1} next` };
   }
-  if (!review.independent) return { column: 'In review', because: `${marker}; waiting for an independent reviewer` };
+  if (!review.independent) return awaitsReview(`${marker}; waiting for an independent reviewer`);
   if (pr.checks === 'pending' || pr.checks === 'none' || pr.mergeable !== 'MERGEABLE') {
     return { column: 'In review', because: `${marker}; checks ${pr.checks}, mergeable ${pr.mergeable.toLowerCase()}` };
   }
@@ -250,8 +284,8 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
 }
 
 function systemState(input: BoardInput, counts: Record<Column, number>): SystemState {
-  const { lastPass: last, runsInFlight } = input.coordinator;
-  const running = runsInFlight.length;
+  const { lastPass: last, runsInFlight: recorded } = input.coordinator;
+  const running = recorded.filter((r) => !r.lost).length;
   const blocked = last?.stages.reduce((n, stage) => n + stage.counts.blocked, 0) ?? 0;
   const loop: SystemState['loop'] = { status: blocked || last?.classification === 'blocked' ? 'blocked' : running ? 'running' : last ? 'waiting' : 'unknown', running, blocked };
   const details = { loop, ...(last ? { lastPass: { id: last.passId, endedAt: last.endedAt, classification: last.classification, dryRun: last.dryRun } } : {}) };
@@ -279,13 +313,13 @@ export function buildBoard(input: BoardInput): Board {
     const base = `https://github.com/${snapshot.repo}`;
     for (const issue of [...snapshot.issues].sort((a, b) => a.number - b.number)) {
       const ref = `#${issue.number}`;
-      items.push({ ref, kind: 'issue', number: issue.number, title: issue.title, ...(issue.createdAt ? { createdAt: issue.createdAt } : {}), ...(issue.updatedAt ? { updatedAt: issue.updatedAt } : {}), ...placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls), cards: cardsFor(coordinator.scorecards, ref), url: `${base}/issues/${issue.number}` });
+      items.push({ ref, kind: 'issue', number: issue.number, title: issue.title, ...(issue.createdAt ? { createdAt: issue.createdAt } : {}), ...(issue.updatedAt ? { updatedAt: issue.updatedAt } : {}), ...withLostRun(input, 'issue', issue.number, placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls)), cards: cardsFor(coordinator.scorecards, ref), url: `${base}/issues/${issue.number}` });
     }
     for (const pr of [...snapshot.pulls].sort((a, b) => a.number - b.number)) {
       const ref = `PR #${pr.number}`;
       const ticket = /^ticket\/(\d+)$/.exec(pr.headRefName)?.[1];
       const cards = [...cardsFor(coordinator.scorecards, ref), ...(ticket ? cardsFor(coordinator.scorecards, `#${ticket}`).filter((id) => id.startsWith('card_loop-sweep-')) : [])];
-      items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...placePull(pr, input, Number.isInteger(fixCap) ? fixCap : undefined), cards, url: `${base}/pull/${pr.number}` });
+      items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...withLostRun(input, 'pull', pr.number, placePull(pr, input, Number.isInteger(fixCap) ? fixCap : undefined)), cards, url: `${base}/pull/${pr.number}` });
     }
   }
   const counts = { Working: 0, 'Needs you': 0, 'In review': 0, 'Ready to merge': 0, 'not in play': 0 } as Record<Column, number>;

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fenced, LOOP_SIGNATURE, newestDeclinedKey, renderDeclinedMarker } from './markers.js';
-import { pullRefNumber } from './labels.js';
+import { onPull, pullRefNumber } from './labels.js';
 import type { Item, PassContext, StagePlan } from './types.js';
 
 /**
@@ -84,7 +84,7 @@ export async function answerAsks(ctx: PassContext, plan: StagePlan): Promise<voi
     }
     if (!item.ask.final) continue;
     try {
-      await ctx.store.removeLabel(number, label);
+      await ctx.store.removeLabel(onPull(number), label);
     } catch (err) {
       ctx.log(`answer: PR #${number} ${label} not taken back this pass: ${err instanceof Error ? err.message : String(err)}`);
     }

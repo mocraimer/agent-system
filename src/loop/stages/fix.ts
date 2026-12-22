@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
+  chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
@@ -15,7 +15,7 @@ import { tallyFindings } from '../../console/verdicts.js';
 import type { Comment, PullRequest } from '../github.js';
 import { reviewSummary } from '../review-comment.js';
 import type { Item, OperatorAsk, PassContext, StagePlan } from '../types.js';
-import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, STATUS_SKIPPED, STATUS_STOPPED } from '../labels.js';
+import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
 /** What the fix run's commits end with, so its work is attributable to the loop. */
@@ -42,7 +42,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
   const pulls = ctx.pulls
     .filter((p) => p.baseRefName === ctx.base || labelled(p))
     .sort((a, b) => a.number - b.number);
-  for (const pr of pulls) {
+  await eachPull(plan, pulls, async (pr) => {
     if (pr.baseRefName !== ctx.base) {
       plan.items.push({
         ref: `PR #${pr.number}`,
@@ -53,7 +53,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           owner: STATUS_SKIPPED,
         },
       });
-      continue;
+      return;
     }
     const comments = await ctx.comments(pr.number);
     const newest = newestReview(comments);
@@ -78,7 +78,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           ask: { label: APPLY_COMMENT_LABEL, final: refusal.final },
           decision: { kind: 'skip', reason: refusal.reason, owner: STATUS_SKIPPED },
         });
-        continue;
+        return;
       }
     }
     const instruction = asked ? unconsumedInstruction(comments, outside ? pr.author : undefined) : undefined;
@@ -104,23 +104,23 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     };
     // A pull request the loop did not open is answered this way even when a review is stale or has
     // findings, since its author fixes those and the label is what was asked about.
-    if (!instruction && asked && outside) { await nothingWaiting(); continue; }
+    if (!instruction && asked && outside) { await nothingWaiting(); return; }
     if (!instruction && newest && markerAt(newest, head) && !reviewMatchesBody(newest, pr.body, true)) {
       plan.items.push({
         ref: `PR #${pr.number}`, stopLine: await stopLineOfPull(ctx, pr), ...(asked ? { ask: asking() } : {}),
-        decision: { kind: 'skip', reason: 'the review does not cover the current PR description; re-review before fixing', owner: STATUS_STOPPED },
+        decision: { kind: 'skip', reason: 'the review does not cover the current PR description; re-review before fixing', owner: STATUS_NEEDS_HUMAN },
       });
-      continue;
+      return;
     }
-    if (!instruction && asked && !reviewed) { await nothingWaiting(); continue; }
+    if (!instruction && asked && !reviewed) { await nothingWaiting(); return; }
     if (acceptancePending && !instruction) {
       plan.items.push({
         ref: `PR #${pr.number}`, ...(asked ? { ask: asking() } : {}),
         decision: { kind: 'skip', reason: 'accept-findings instruction awaits a marker pinned to the current head; no fix is sent', owner: STATUS_SKIPPED },
       });
-      continue;
+      return;
     }
-    if (!instruction && !reviewed) continue;
+    if (!instruction && !reviewed) return;
 
     const ref = `PR #${pr.number}`;
     const stopLine = await stopLineOfPull(ctx, pr);
@@ -130,10 +130,10 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         decision: { kind: 'skip', reason, ...(owner ? { owner } : {}) },
       });
     };
-    if (pr.isDraft) { skip('this pull request is a draft; the loop leaves drafts alone, so mark it ready for review', STATUS_SKIPPED); continue; }
-    if (stopLine.labels.includes(HUMAN_LABEL)) { skip('carries HUMAN — not store-defined, left for the operator', STATUS_SKIPPED); continue; }
-    if (outside && !instruction) { skip(`${describe(newest, instruction)}; not a pull request the loop opened — its author fixes it`, STATUS_SKIPPED); continue; }
-    if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`, STATUS_STOPPED); continue; }
+    if (pr.isDraft) { skip('this pull request is a draft; the loop leaves drafts alone, so mark it ready for review', STATUS_SKIPPED); return; }
+    if (stopLine.labels.includes(HUMAN_LABEL)) { skip('carries HUMAN — not store-defined, left for the operator', STATUS_SKIPPED); return; }
+    if (outside && !instruction) { skip(`${describe(newest, instruction)}; not a pull request the loop opened — its author fixes it`, STATUS_SKIPPED); return; }
+    if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`, STATUS_READY); return; }
 
     const rounds = fixRounds(comments);
     const roundCount = Math.max(rounds.length, attested?.round ?? 0);
@@ -149,13 +149,13 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         // standing mean the answer did not settle them, and looping would not either.
         const answeredAt = comments.findLastIndex((c) => parseFixMarkers(c.body).some((m) => m.round === last.round));
         const reviewedAt = comments.findLastIndex((c) => parseReviewMarkers(c.body).length > 0);
-        if (answeredAt > reviewedAt) { skip(`round ${last.round} answered at ${short(head)} without a code change; waiting for its re-review`); continue; }
-        skip(`no progress: round ${last.round} left the head at ${short(head)} and the re-review still has findings=${newest?.findings ?? 0}; left for a person`, STATUS_STOPPED);
-        continue;
+        if (answeredAt > reviewedAt) { skip(`round ${last.round} answered at ${short(head)} without a code change; waiting for its re-review`); return; }
+        skip(`no progress: round ${last.round} left the head at ${short(head)} and the re-review still has findings=${newest?.findings ?? 0}; left for a person`, STATUS_NEEDS_HUMAN);
+        return;
       }
       if (roundCount >= cap) {
-        skip(`round cap reached (${roundCount}/${cap}); left for a person`, STATUS_STOPPED);
-        continue;
+        skip(`round cap reached (${roundCount}/${cap}); left for a person`, STATUS_NEEDS_HUMAN);
+        return;
       }
     }
 
@@ -264,7 +264,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           const commentId = await ctx.store.createComment(pr.number, `${reply}\n\n${renderFixMarker({ round, from: head, to: newHead })}${consumed}\n— fix round ${round}/${cap}${answered ? ', answered without a code change' : ''}, ${LOOP_SIGNATURE} in pass ${ctx.passId}\n`);
           // Taken back once carried out, so the label is a single instruction
           // rather than a standing one the next pass would obey again.
-          if (instruction) await ctx.store.removeLabel(pr.number, APPLY_COMMENT_LABEL);
+          if (instruction) await ctx.store.removeLabel(onPull(pr.number), APPLY_COMMENT_LABEL);
           if (newHead !== head) {
             ctx.commands.recordRepair(taskId, { trigger: 'review-finding', detail: `round ${round}: ${describe(newest, instruction)} at ${short(head)}`, head: newHead });
           }
@@ -281,7 +281,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     };
     await previewDispatch(ctx, item, request);
     plan.items.push(item);
-  }
+  });
   return plan;
 }
 

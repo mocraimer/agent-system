@@ -105,7 +105,7 @@ export async function replaySuite(deps: ReplayDeps, suite: EvalSuite, config: Co
         runtime: config.runtime,
         profile: 'default',
         actions: ['review'],
-        prompt: reviewPrompt({ repo: slug, pr: { number: pr, title, body, base }, head, outputPath: out, baseRef: base }, template, 'replay'),
+        prompt: reviewPrompt({ repo: slug, pr: { number: pr, title, body, base }, head, baseRef: base }, template, 'replay'),
         repoPath: dir,
         outputPath: out,
         setupStartedAt,

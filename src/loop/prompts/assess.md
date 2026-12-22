@@ -14,7 +14,11 @@ judged. When a claim rests on running something, give the command, the directory
 the deciding output lines verbatim.
 
 Group the verdicts, give each the evidence it requires, and say plainly when a group is empty, so a
-person can grant and close from your text alone. Write it in Markdown to {{outputPath}}.
+person can grant and close from your text alone. Give it, in Markdown, as your final reply, and open the
+reply with the assessment's own heading: the loop posts the reply from that heading on as the
+assessment, and posts nothing when what comes before it says you could not do the work. Do not write it
+to a file; this run may not write files.
+If you cannot reach the verdicts, reply with one line that begins `NO ASSESSMENT:` and says why.
 
 After the verdict prose, append one `CLOSE_VERDICT:` line for every ticket you judged should be
 closed, using exactly one of these forms:
@@ -28,6 +32,6 @@ line for a ticket you did not judge should be closed, and no line for a ticket t
 number (for `kind=duplicate`) or prose evidence in the section above.
 
 Do not add or remove a label, close or reopen anything, edit a ticket, comment, or push. The loop posts
-your text as the one assessment comment.
+your final reply as the one assessment comment.
 
 {{workContext}}

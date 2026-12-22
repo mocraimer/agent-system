@@ -1,7 +1,7 @@
 # ADR: Why a pull request is blocked or stopped is told in one comment the loop edits in place
 
 ## Status
-Accepted
+Accepted; amended by 20261221-needs-human-and-ready-replace-stopped: `loop:needs-human` and `loop:ready` replace `loop:stopped`, and the comment covers both
 
 ## Area
 Ticket loop

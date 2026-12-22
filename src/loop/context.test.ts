@@ -13,7 +13,7 @@ import { GitRepo } from './git.js';
 import { runPass } from './pass.js';
 import { promptDigest, promptTemplate } from './prompts.js';
 import type { PassContext } from './types.js';
-import { completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn } from './testkit.js';
+import { completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, replied } from './testkit.js';
 
 it('real target worktrees cannot inherit controller tooling, across every worktree role', async () => {
   const root = mkdtempSync(join(tmpdir(), 'worker-isolation-'));
@@ -138,13 +138,9 @@ for (const kind of ['prompt', 'tier'] as const) {
         settings: { requested: { model: 'm', effort: 'high' }, resolved: { model: 'm', effort: 'high' }, observed: { model: 'm', effort: 'high' }, prompt: { template: stage, digest: promptDigest(stage) } },
         feedback: { verdict: 'rejected', by: 'fixture', reason: 'needs improvement', at: 't' },
       }));
-      const commands = new FakeCommands((input) => {
-        const out = outputFileIn(input.prompt)!;
-        writeFileSync(out, JSON.stringify(kind === 'prompt'
-          ? { kind, template: `${promptTemplate('review')}\nClarify the review.`, rationale: 'Missing details.' }
-          : { kind, tier: { runtime: 'pi-local', model: 'replacement', effort: 'high', fiveHourPercent: 1, weeklyPercent: 2 }, rationale: 'Too many rejected runs.' }));
-        return completed(input);
-      });
+      const commands = new FakeCommands((input) => replied(input, JSON.stringify(kind === 'prompt'
+        ? { kind, template: `${promptTemplate('review')}\nClarify the review.`, rationale: 'Missing details.' }
+        : { kind, tier: { runtime: 'pi-local', model: 'replacement', effort: 'high', fiveHourPercent: 1, weeklyPercent: 2 }, rationale: 'Too many rejected runs.' })));
       const store = new FakeStore();
       const coordinatorStore = new FakeStore();
       const report = await runPass({

@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitRepo } from '../dist/loop/git.js';
 import { FileStore } from '../dist/console/file-store.js';
+import { pull } from '../dist/console/testkit.js';
 import { consoleTarget, readBoard } from '../dist/console/service.js';
 import {
   consoleFixture, emptyStore, fixtureCards, lastPass, populatedStore, startConsole, stopConsole,
@@ -89,6 +91,61 @@ test('the real entry point puts the decision queue beside current evidence, whil
       await page.locator(`.subnav [data-advanced="${tab.toLowerCase()}"]`).click();
       await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     }
+  } finally {
+    await stopConsole(child, root);
+  }
+});
+
+test('a pull request the loop cannot review waits for the operator, apart from one still queued', async ({ page }) => {
+  test.setTimeout(60_000);
+  const root = mkdtempSync(join(tmpdir(), 'console-e2e-stuck-'));
+  const store = {
+    ...emptyStore(),
+    pulls: [
+      pull(712, { title: 'fix(sync): keep both edits when two devices save at once (#612)', headRefName: 'ticket/612', labels: ['loop:needs-human'] }),
+      pull(713, { title: 'fix(import): keep folder order when a file is imported (#613)', headRefName: 'ticket/613', labels: ['loop:working'] }),
+    ],
+  };
+  const f = consoleFixture(root, store, lastPass('waiting', 'review: PR #712 no review can run at its head'));
+  const { url, child } = await startConsole(f);
+  try {
+    await page.goto(url);
+    await expect(page.locator('.state-pill')).toHaveText('Needs you');
+    await expect(page.locator('.decision-row')).toHaveCount(1);
+    await expect(page.locator('.decision-row')).toContainText('PR #712');
+    await expect(page.getByRole('region', { name: 'Selected decision' })).toContainText('a person: the loop cannot review this head');
+    await page.screenshot({ path: join(SHOTS, 'board-needs-human.png') });
+  } finally {
+    await stopConsole(child, root);
+  }
+});
+
+test('a pull request whose review lost the loop that ran it waits for the operator and is not shown as working', async ({ page }) => {
+  test.setTimeout(60_000);
+  const root = mkdtempSync(join(tmpdir(), 'console-e2e-killed-'));
+  const store = {
+    ...emptyStore(),
+    pulls: [714, 715].map((n) => pull(n, { title: `fix(sync): retry a failed upload (#${n - 100})`, headRefName: `ticket/${n - 100}`, labels: ['loop:blocked'] })),
+  };
+  const f = consoleFixture(root, store, lastPass('waiting', 'review: PR #714 no review can start at its head now'));
+  mkdirSync(join(f.state, 'runs'), { recursive: true });
+  const run = (id: string, pr: number, pid: number | undefined) => writeFileSync(join(f.state, 'runs', `${id}.json`), JSON.stringify({
+    id, taskId: `loop-review-pr${pr}-abcdef12-t1`, attempt: 1, repo: store.repo, runtime: 'pi-local', status: 'running', startedAt: '2026-12-01T10:00:00Z',
+    workClass: 'loop-review', runtimeDispatched: true, dispatchOwner: { host: hostname(), pid }, authority: { type: 'grant', id: 'grant_fixture', version: 1 },
+    limits: { maxAttempts: 2, maxConcurrentRuns: 1, maxPaidCallUsd: 0 }, profile: 'default', actions: ['review'],
+    settings: { requested: { model: 'm', effort: 'e' }, resolved: { model: 'm', effort: 'e' }, observed: { model: 'unknown', effort: 'unknown' } },
+  }));
+  run('run_killed', 714, spawnSync(process.execPath, ['-e', '']).pid);
+  run('run_live', 715, process.pid);
+  const { url, child } = await startConsole(f);
+  try {
+    await page.goto(url);
+    await expect(page.locator('.state-pill')).toHaveText('Needs you');
+    await expect(page.locator('.decision-row')).toHaveCount(1);
+    await expect(page.locator('.decision-row')).toContainText('PR #714');
+    await expect(page.getByRole('region', { name: 'Selected decision' })).toContainText('confirm that run run_killed stopped; then `agentsys resolve-pi` settles it');
+    expect(await modelCounts(f)).toMatchObject({ Working: 1, 'Needs you': 1 });
+    await page.screenshot({ path: join(SHOTS, 'board-killed-run.png') });
   } finally {
     await stopConsole(child, root);
   }

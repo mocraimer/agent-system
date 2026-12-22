@@ -321,7 +321,7 @@ async function actOnKnob(ctx: PassContext, deps: ImproveDeps, row: KnobRow, temp
     prompt: improvePrompt({
       stage: row.stage, tier: `${row.runtime}/${row.model}/${row.effort}`, digest: row.digest.slice(0, 12),
       ...(tierRow ? { tierRow: `${tierRow.runtime} ${tierRow.model} ${tierRow.effort}, ${tierRow.fiveHourPercent}% five-hour, ${tierRow.weeklyPercent}% weekly (${tierRow.line})` } : {}),
-      evidence, template: current, outputPath: out,
+      evidence, template: current,
     }),
   });
   const text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;

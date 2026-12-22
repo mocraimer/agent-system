@@ -463,7 +463,7 @@ describe('atomic dispatch claims', () => {
         const reports = await layer.recover();
         if (phase === 'dispatch boundary') {
           assert.equal(reports[0]?.blocksNewAttempt, true);
-          assert.equal(listReservations()[0]?.state, 'held', 'unknown effects retain account exposure');
+          assert.equal(listReservations()[0]?.state, 'outstanding', 'unknown effects retain account exposure, and nothing returns it by itself');
           assert.equal((await layer.dispatch(input({ approvalId }))).runtimeDispatched, false);
         } else {
           assert.equal(reports[0]?.blocksNewAttempt, false);

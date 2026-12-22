@@ -22,8 +22,8 @@ a deployed release, all under the target's store configuration.
 Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/loop/*.test.js`
 Proves: every stage against a fake store and fake git, the shipped example store configuration
 with the built-in queue rules, markers, ranking, operator labels and outside pull requests, the
-pull request status comment (one editable comment that says why a pull request is blocked or stopped,
-and changes only when the situation does) and the review record comment's layout, which fix and merge
+pull request status comment (one editable comment that says why a pull request is blocked, needs a person
+or is ready, and changes only when the situation does) and the review record comment's layout, which fix and merge
 still read; a runtime that cannot start raising one fault issue with its error line, taking no dispatch,
 stalling no stage, asked once in every pass while its issue is open, and used again on the first pass after its
 repair; arming for each repository through the built CLI with `systemctl` stubbed (a second
@@ -36,9 +36,13 @@ release and verify stages doing nothing, and nothing merged into `main` with eve
 merge grant in place; and the shape stage's review and labels where the `shape grants` row opts in
 (`shape.test.ts`: each verdict to its labels, questions comment and state line, the review retry, the
 reshape after a person removes `loop:needs-human`, no `auto` on a same-family review, and nothing new
-with the row missing or `none`).
-A refusal with a known end is `waiting` and moves no stall streak: a missing grant, or a window whose
-reset will let the job in. Any other cause stalls, except a runtime that cannot start: its own issue
+with the row missing or `none`); and the review handoff (`review-result.test.ts`, `review-handoff.test.ts`:
+a result line read in any layout but only with the run's own token, a head whose attempts are used up
+skipped with no dispatch or stall, a lost result recorded from its run only when GitHub shows the review,
+and what a person reads at `loop:needs-human` and `loop:ready`).
+A refusal with a known end is `waiting` and moves no stall streak: a missing grant, a window whose
+reset will let the job in, or a review run still going whose dispatcher is alive; one left by a killed loop needs a person. A pull request that waits for a person stalls
+nothing, and one the stage could not read neither moves the streak nor helps close an issue. Any other cause stalls, except a runtime that cannot start: its own issue
 covers it, and an item stalls on whatever else holds it. Each cause has one issue, however its numbers
 move. Its title names the stage and the cause, with no local path. Its body lists each item with the
 reason every option gave. An issue closes only after two passes that could have shown its cause and did not.

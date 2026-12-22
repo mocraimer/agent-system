@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { PiAdapter } from '../adapters/pi.js';
 import { GhStore } from './github.js';
+import { NEEDS_HUMAN_LABEL, onPull, onTicket, STATUS_READY } from './labels.js';
 
 /** Exercise the production gh subprocess boundary without a network or login. */
 describe('complete workflow history for an exact branch and commit', () => {
@@ -176,7 +177,7 @@ for (const page of data.pages) {
   it('is the actor of the newest labeled event for that label, across pages, past other labels and removals', async () => {
     respond([
       [event('labeled', 'apply-comment', 'first-person'), event('labeled', 'auto', 'someone-else'), event('commented', 'apply-comment', 'noise')],
-      [event('unlabeled', 'apply-comment', 'first-person'), event('labeled', 'apply-comment', 'octocat'), event('labeled', 'loop:stopped', 'octocat')],
+      [event('unlabeled', 'apply-comment', 'first-person'), event('labeled', 'apply-comment', 'octocat'), event('labeled', 'loop:needs-human', 'octocat')],
     ]);
     assert.equal(await new GhStore('owner/repo').labelActor(750, 'apply-comment'), 'octocat');
     const [call] = readFileSync(join(dir, 'arguments.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
@@ -198,6 +199,75 @@ for (const page of data.pages) {
   it('throws where the history cannot be read, which is not the same as nobody having applied it', async () => {
     respond([], 'HTTP 502: Bad Gateway');
     await assert.rejects(() => new GhStore('owner/repo').labelActor(750, 'apply-comment'), /HTTP 502/);
+  });
+});
+
+describe('the reviews on a pull request, and the account the loop writes as', () => {
+  let dir: string;
+  let originalPath: string | undefined;
+  const respond = (pages: unknown[], error = '') => writeFileSync(join(dir, 'response.json'), JSON.stringify({ pages, error }));
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-reviews-'));
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'gh'), `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, 'response.json'))}, 'utf8'));
+fs.appendFileSync(${JSON.stringify(join(dir, 'arguments.jsonl'))}, JSON.stringify(args) + '\\n');
+if (data.error) { console.error(data.error); process.exit(1); }
+const jq = args[args.indexOf('--jq') + 1];
+for (const page of data.pages) process.stdout.write(spawnSync('/usr/bin/jq', ['-cr', jq], { input: JSON.stringify(page), encoding: 'utf8' }).stdout);
+`, { mode: 0o700 });
+    originalPath = process.env['PATH'];
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+  });
+
+  afterEach(() => {
+    if (originalPath === undefined) delete process.env['PATH']; else process.env['PATH'] = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const calls = (): string[][] => readFileSync(join(dir, 'arguments.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+
+  it('lists every review across pages with its author, commit and time, and keeps one whose account is gone', async () => {
+    respond([[{ user: { login: 'operator' }, commit_id: 'a1', submitted_at: '2026-01-01T00:00:00Z' }],
+      [{ user: null, commit_id: 'b2', submitted_at: '2026-01-02T00:00:00Z' }, { user: { login: 'octocat' }, commit_id: null, submitted_at: null }]]);
+    assert.deepEqual(await new GhStore('owner/repo').pullReviews(7), [
+      { author: 'operator', commitId: 'a1', submittedAt: '2026-01-01T00:00:00Z' },
+      { author: '', commitId: 'b2', submittedAt: '2026-01-02T00:00:00Z' }, { author: 'octocat', commitId: '' },
+    ]);
+    assert.deepEqual(calls()[0]!.slice(0, 3), ['api', 'repos/owner/repo/pulls/7/reviews', '--paginate']);
+  });
+
+  it('reads its login afresh each time it is asked, and fails rather than name nobody', async () => {
+    const store = new GhStore('owner/repo');
+    respond([{ login: 'operator' }]);
+    assert.equal(await store.viewerLogin(), 'operator');
+    respond([{ login: 'another' }]);
+    assert.equal(await store.viewerLogin(), 'another', 'the store outlives a pass, so it remembers no account');
+    respond([]);
+    await assert.rejects(() => store.viewerLogin(), /named no login/);
+    respond([], 'HTTP 502');
+    await assert.rejects(() => new GhStore('owner/repo').pullReviews(7), /HTTP 502/);
+  });
+
+  it('asks GitHub which kind a number is before it writes a label, and refuses the wrong one', async () => {
+    const store = new GhStore('owner/repo');
+    const wrote = () => calls().filter((c) => c.includes('-X')).length;
+    respond([{ number: 7 }]);
+    await assert.rejects(() => store.removeLabel(onPull(7), NEEDS_HUMAN_LABEL), /#7 is a ticket, not a pull request/);
+    await assert.rejects(() => store.addLabel(onPull(7), NEEDS_HUMAN_LABEL), /#7 is a ticket, not a pull request/);
+    respond([]);
+    await assert.rejects(() => store.removeLabel(onPull(7), NEEDS_HUMAN_LABEL), /did not say/);
+    assert.equal(wrote(), 0);
+    respond([{ number: 7, pull_request: {} }]);
+    await assert.rejects(() => store.addLabel(onTicket(7), NEEDS_HUMAN_LABEL), /#7 is a pull request, not a ticket/);
+    assert.equal(wrote(), 0);
+    await store.removeLabel(onPull(7), NEEDS_HUMAN_LABEL);
+    assert.deepEqual(calls().at(-1), ['api', '-X', 'DELETE', 'repos/owner/repo/issues/7/labels/loop%3Aneeds-human']);
+    await store.addLabel(onPull(7), STATUS_READY);
+    assert.ok(calls().at(-1)!.includes('POST'));
   });
 });
 

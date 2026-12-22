@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { situationsByPull, STATUS_BLOCKED, STATUS_SKIPPED, STATUS_STOPPED, STATUS_WORKING } from './labels.js';
+import { situationsByPull, STATUS_BLOCKED, STATUS_SKIPPED, STATUS_NEEDS_HUMAN, STATUS_WORKING } from './labels.js';
 import { parsePrStatus } from './markers.js';
 import { causeOf, syncStatusComments } from './status-comment.js';
 import { FakeStore, SHA } from './testkit.js';
@@ -14,7 +14,7 @@ const NO_TIER = (pct: number, hours: number): string => `tier unavailable: claud
 const REVIEW_LIMIT = 'review limit reached (3/3): the loop did not open this pull request and has run 3 reviews of it; left for a person — the review-again label allows 3 more';
 
 const blocked = (reason: string): Decision => ({ kind: 'blocked', reason });
-const stopped = (reason: string): Decision => ({ kind: 'skip', reason, owner: STATUS_STOPPED });
+const needsHuman = (reason: string): Decision => ({ kind: 'skip', reason, owner: STATUS_NEEDS_HUMAN });
 
 const AT = (minute: number): Date => new Date(Date.UTC(2026, 10, 6, 7, minute));
 
@@ -31,9 +31,9 @@ describe('which reason a pull request carries', () => {
   it('keeps the stage and reason of the decision that earned the label, first in plan order on a tie', () => {
     const found = situationsByPull([
       plan('review', [{ ref: 'PR #1', decision: blocked(NO_TIER(6, 160)) }, { ref: 'PR #2', decision: { kind: 'dispatch', detail: 'would review' } }]),
-      plan('fix', [{ ref: 'PR #1', decision: stopped('round cap reached (3/3); left for a person') }, { ref: 'PR #2', decision: stopped('no progress: x') }]),
+      plan('fix', [{ ref: 'PR #1', decision: needsHuman('round cap reached (3/3); left for a person') }, { ref: 'PR #2', decision: needsHuman('no progress: x') }]),
     ]);
-    assert.equal(found.get(1)?.label, STATUS_BLOCKED, 'blocked outranks stopped');
+    assert.equal(found.get(1)?.label, STATUS_BLOCKED, 'blocked outranks needs-human');
     assert.equal(found.get(1)?.stage, 'review');
     assert.match(found.get(1)!.reason, /^tier unavailable/);
     assert.equal(found.get(2)?.label, STATUS_WORKING);
@@ -49,7 +49,7 @@ describe('the kind of reason', () => {
   });
 
   it('says what a person can do about a review limit, without the raw reason', () => {
-    const c = causeOf({ label: STATUS_STOPPED, stage: 'review', reason: REVIEW_LIMIT });
+    const c = causeOf({ label: STATUS_NEEDS_HUMAN, stage: 'review', reason: REVIEW_LIMIT });
     assert.equal(c.cause, 'review-limit');
     assert.match(c.next, /add the `review-again` label/);
     assert.doesNotMatch(`${c.why}${c.next}`, /3\/3/);
@@ -63,9 +63,10 @@ describe('the kind of reason', () => {
     ['no progress: round 2 left the head at abc and the re-review still has findings=1; left for a person', 'no-progress'],
     ['round cap reached (3/3); left for a person', 'round-cap'],
     ['no authority for merge-dev: no grant', 'no-authority'],
+    ['no review can start at abc1234 now: a used 2 of 2 permitted attempts; b: no authority on pi-local: Grant g has used 40 of 40 dispatches', 'review-held'],
   ] as const) {
     it(`recognises "${reason.slice(0, 40)}"`, () => {
-      assert.equal(causeOf({ label: reason.startsWith('reviewed') || reason.startsWith('no authority') ? STATUS_BLOCKED : STATUS_STOPPED, stage: 'fix', reason }).cause, cause);
+      assert.equal(causeOf({ label: reason.startsWith('reviewed') || reason.startsWith('no authority') || reason.startsWith('no review can start') ? STATUS_BLOCKED : STATUS_NEEDS_HUMAN, stage: 'fix', reason }).cause, cause);
     });
   }
 
@@ -74,7 +75,7 @@ describe('the kind of reason', () => {
   });
 
   it('falls back to a generic line whose key ignores numbers but not words', () => {
-    const k = (reason: string) => causeOf({ label: STATUS_STOPPED, stage: 'merge', reason }).cause;
+    const k = (reason: string) => causeOf({ label: STATUS_NEEDS_HUMAN, stage: 'merge', reason }).cause;
     assert.equal(k('waiting on 3 checks for 12 minutes'), k('waiting on 4 checks for 45 minutes'));
     assert.notEqual(k('waiting on 3 checks'), k('conflicts with the base'));
   });
@@ -98,11 +99,11 @@ describe('the status comment on a pull request', () => {
     assert.deepEqual(store.writes.map((w) => w.kind), ['comment'], 'one comment, and the pull request description is never written');
   });
 
-  it('says who must act and how when a pull request is stopped on a review limit', async () => {
+  it('says who must act and how when a pull request needs a person at a review limit', async () => {
     const store = setup(7);
-    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #7', decision: stopped(REVIEW_LIMIT) }])], AT(0), 'p');
+    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #7', decision: needsHuman(REVIEW_LIMIT) }])], AT(0), 'p');
     const body = statusComments(store, 7)[0]!.body;
-    assert.match(body, /Loop status: 🟡 stopped, needs a person/);
+    assert.match(body, /Loop status: 🟡 needs a person/);
     assert.match(body, /\*\*Next:\*\* Needs you: add the `review-again` label to allow more reviews, or review it yourself\./);
   });
 
@@ -139,8 +140,8 @@ describe('the status comment on a pull request', () => {
     const run = (stage: StageName, d: Decision, minute: number) =>
       syncStatusComments(store, store.pulls, 'dev', [plan(stage, [{ ref: 'PR #928', decision: d }])], AT(minute), `pass_${minute}`);
     await run('review', blocked(NO_TIER(6, 160)), 0);
-    await run('review', stopped(REVIEW_LIMIT), 15);       // label and cause change
-    await run('fix', stopped('round cap reached (3/3); left for a person'), 30); // stage and cause change
+    await run('review', needsHuman(REVIEW_LIMIT), 15);       // label and cause change
+    await run('fix', needsHuman('round cap reached (3/3); left for a person'), 30); // stage and cause change
     await run('fix', { kind: 'dispatch', detail: 'would fix' }, 45);               // back to working
     assert.deepEqual(store.writes.map((w) => w.kind), ['comment', 'update-comment', 'update-comment', 'update-comment']);
     assert.equal(statusComments(store, 928).length, 1, 'still one comment');
@@ -149,9 +150,9 @@ describe('the status comment on a pull request', () => {
     assert.match(body, /\*\*Next:\*\* Nothing is needed from you\./);
     const lines = body.split('\n').filter((l) => l.startsWith('- 2026'));
     assert.deepEqual(lines.map((l) => l.replace(/^- \S+ \S+ UTC: /, '')), [
-      'stopped → working (fix: the loop is working on it)',
-      'stopped → stopped (fix: fix rounds used up)',
-      'blocked → stopped (review: review limit reached)',
+      'needs-human → working (fix: the loop is working on it)',
+      'needs-human → needs-human (fix: fix rounds used up)',
+      'blocked → needs-human (review: review limit reached)',
       'first seen → blocked (review: no model tier has room)',
     ]);
   });
@@ -159,7 +160,7 @@ describe('the status comment on a pull request', () => {
   it('keeps only the last five changes', async () => {
     const store = setup(1);
     for (let i = 0; i < 8; i++) {
-      const d: Decision = i % 2 === 0 ? blocked(NO_TIER(1, 1)) : stopped(REVIEW_LIMIT);
+      const d: Decision = i % 2 === 0 ? blocked(NO_TIER(1, 1)) : needsHuman(REVIEW_LIMIT);
       await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #1', decision: d }])], AT(i), `p${i}`);
     }
     const parsed = parsePrStatus(statusComments(store, 1)[0]!.body)!;
@@ -185,7 +186,7 @@ describe('the status comment on a pull request', () => {
     const plans = (d: Decision) => [plan('review', [{ ref: 'PR #1', decision: d }])];
     await syncStatusComments(store, store.pulls, 'dev', plans(blocked(NO_TIER(1, 1))), AT(0), 'p');
     const dup = store.addComment(1, statusComments(store, 1)[0]!.body, 'loop');
-    await syncStatusComments(store, store.pulls, 'dev', plans(stopped(REVIEW_LIMIT)), AT(15), 'p2');
+    await syncStatusComments(store, store.pulls, 'dev', plans(needsHuman(REVIEW_LIMIT)), AT(15), 'p2');
     const edited = store.writes.find((w) => w.kind === 'update-comment');
     assert.equal(edited?.target, dup.id);
   });
@@ -203,7 +204,7 @@ describe('the status comment on a pull request', () => {
     await syncStatusComments(store, store.pulls, 'dev', plans(blocked(NO_TIER(1, 1))), AT(0), 'p');
     const original = statusComments(store, 1)[0]!;
     const reply = store.addComment(1, `${original.body.split('\n').map((l) => `> ${l}`).join('\n')}\n\nWhy is this blocked on quota?`, 'a-person');
-    await syncStatusComments(store, store.pulls, 'dev', plans(stopped(REVIEW_LIMIT)), AT(15), 'p2');
+    await syncStatusComments(store, store.pulls, 'dev', plans(needsHuman(REVIEW_LIMIT)), AT(15), 'p2');
     assert.equal(store.writes.find((w) => w.kind === 'update-comment')?.target, original.id);
     assert.match(reply.body, /Why is this blocked on quota\?/, 'the person\'s reply is untouched');
   });

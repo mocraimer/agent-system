@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
-import { assertApplicable, assertRemovable, labelDefinition } from './labels.js';
+import { assertApplicable, assertRemovable, assertSubject, labelDefinition } from './labels.js';
+import type { LabelSubject } from './labels.js';
 
 /**
  * The ticket store and pull requests, as the loop sees them.
@@ -49,6 +50,14 @@ export interface ReviewThreadComment {
 export interface ReviewThread {
   resolved: boolean;
   comments: ReviewThreadComment[];
+}
+
+/** A review on a pull request: who wrote it, the commit it was written against, and when it was submitted. */
+export interface PullReview {
+  author: string;
+  commitId: string;
+  /** Absent while its author has not submitted it. */
+  submittedAt?: string;
 }
 
 export interface PullRequest {
@@ -103,6 +112,10 @@ export interface StoreReader {
    */
   labelActor(number: number, label: string): Promise<string | undefined>;
   reviewThreads(number: number): Promise<ReviewThread[]>;
+  /** Every review submitted on a pull request, oldest first, or an error. */
+  pullReviews(number: number): Promise<PullReview[]>;
+  /** The login the store writes as: the account the loop's own comments and reviews come from. */
+  viewerLogin(): Promise<string>;
   listOpenPulls(): Promise<PullRequest[]>;
   pullsFromHead(branch: string): Promise<PullRequest[]>;
   /**
@@ -139,10 +152,10 @@ export interface StoreWriter {
   /** The console's operator actions: a person's acts, made through the same login. */
   addLabels(number: number, labels: string[]): Promise<void>;
   removeOperatorLabel(number: number, label: string): Promise<void>;
-  /** Add one of the loop-owned status labels. */
-  addLabel(number: number, label: string): Promise<void>;
-  /** Remove a loop-owned label or an operator instruction the loop consumed. */
-  removeLabel(number: number, label: string): Promise<void>;
+  /** Add a label the loop owns on that kind of subject. */
+  addLabel(on: LabelSubject, label: string): Promise<void>;
+  /** Remove a label the loop owns, or an operator instruction it consumed, on that kind of subject. */
+  removeLabel(on: LabelSubject, label: string): Promise<void>;
   /** Close an issue, with the loop's completed default or a console-selected reason. */
   closeIssue(number: number, reason?: 'completed' | 'not planned'): Promise<void>;
   removeAssignees(number: number, logins: string[]): Promise<void>;
@@ -277,6 +290,26 @@ export class GhStore implements Store {
     ]);
     const actor = (jsonLines(out).at(-1) as { actor?: unknown } | undefined)?.actor;
     return typeof actor === 'string' && actor !== '' ? actor : undefined;
+  }
+
+  async pullReviews(number: number): Promise<PullReview[]> {
+    const out = await runGh([
+      'api', `repos/${this.repo}/pulls/${number}/reviews`, '--paginate',
+      '--jq', '.[] | {author: .user.login, commitId: .commit_id, submittedAt: .submitted_at}',
+    ]);
+    return jsonLines(out).map((r) => {
+      const v = r as Record<string, unknown>;
+      return {
+        author: String(v['author'] ?? ''), commitId: String(v['commitId'] ?? ''),
+        ...(typeof v['submittedAt'] === 'string' ? { submittedAt: v['submittedAt'] } : {}),
+      };
+    });
+  }
+
+  async viewerLogin(): Promise<string> {
+    const login = (await runGh(['api', 'user', '--jq', '.login'])).trim();
+    if (login === '') throw new Error('GitHub named no login for the account the loop writes as');
+    return login;
   }
 
   async reviewThreads(number: number): Promise<ReviewThread[]> {
@@ -455,10 +488,18 @@ export class GhStore implements Store {
     await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/pulls/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }));
   }
 
-  async addLabel(number: number, label: string): Promise<void> {
-    assertApplicable(label);
+  /** GitHub, not the caller, says which kind a number is: each kind has its own rules for the same label. */
+  private async confirmSubject(on: LabelSubject): Promise<void> {
+    const isPull = (await runGh(['api', `repos/${this.repo}/issues/${on.number}`, '--jq', 'has("pull_request")'])).trim();
+    if (isPull !== 'true' && isPull !== 'false') throw new Error(`GitHub did not say whether #${on.number} is a pull request.`);
+    assertSubject(on, isPull === 'true');
+  }
+
+  async addLabel(on: LabelSubject, label: string): Promise<void> {
+    assertApplicable(label, on.kind);
+    await this.confirmSubject(on);
     const apply = (): Promise<string> => runGh(
-      ['api', '-X', 'POST', `repos/${this.repo}/issues/${number}/labels`, '--input', '-'],
+      ['api', '-X', 'POST', `repos/${this.repo}/issues/${on.number}/labels`, '--input', '-'],
       JSON.stringify({ labels: [label] }),
     );
     try {
@@ -487,10 +528,11 @@ export class GhStore implements Store {
     }
   }
 
-  async removeLabel(number: number, label: string): Promise<void> {
-    assertRemovable(label);
+  async removeLabel(on: LabelSubject, label: string): Promise<void> {
+    assertRemovable(label, on.kind);
+    await this.confirmSubject(on);
     try {
-      await runGh(['api', '-X', 'DELETE', `repos/${this.repo}/issues/${number}/labels/${encodeURIComponent(label)}`]);
+      await runGh(['api', '-X', 'DELETE', `repos/${this.repo}/issues/${on.number}/labels/${encodeURIComponent(label)}`]);
     } catch (e) {
       // GitHub says exactly this when the label is not on the item: the caller
       // asked for it gone and it is gone. A bare 404 is not enough to go on —
@@ -544,6 +586,8 @@ export class ReadOnlyStore implements Store {
   openedByCollaborator(n: number): Promise<boolean> { return this.inner.openedByCollaborator(n); }
   labelActor(n: number, label: string): Promise<string | undefined> { return this.inner.labelActor(n, label); }
   reviewThreads(n: number): Promise<ReviewThread[]> { return this.inner.reviewThreads(n); }
+  pullReviews(n: number): Promise<PullReview[]> { return this.inner.pullReviews(n); }
+  viewerLogin(): Promise<string> { return this.inner.viewerLogin(); }
   listOpenPulls(): Promise<PullRequest[]> { return this.inner.listOpenPulls(); }
   pullsFromHead(b: string): Promise<PullRequest[]> { return this.inner.pullsFromHead(b); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> { return this.inner.mergedPulls(base, head, since); }

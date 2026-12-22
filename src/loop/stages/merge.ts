@@ -1,4 +1,4 @@
-import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, eachPull, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir } from '../context.js';
 import { passedOver, refusalCauses, stageCause } from '../causes.js';
 import type { ChoiceRequest } from '../context.js';
 import { findingsAcceptedAt, markerAt, newestReview, reviewMatchesBody } from '../markers.js';
@@ -6,7 +6,7 @@ import { rung, stageOptions } from '../policy.js';
 import { checkPrompt } from '../prompts.js';
 import type { Tier } from '../policy.js';
 import type { Item, LoopCommands, PassContext, StagePlan } from '../types.js';
-import { STATUS_SKIPPED, STATUS_STOPPED } from '../labels.js';
+import { STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
 /** `check-pr`'s own verdict line. */
@@ -33,16 +33,16 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
     return plan;
   }
   const pulls = ctx.pulls.filter((p) => p.baseRefName === ctx.base && !p.isDraft).sort((a, b) => a.number - b.number);
-  for (const pr of pulls) {
+  await eachPull(plan, pulls, async (pr) => {
     const comments = await ctx.comments(pr.number);
     const newest = newestReview(comments);
     if (newest && markerAt(newest, pr.headRefOid) && !reviewMatchesBody(newest, pr.body, true)) {
-      plan.items.push({ ref: `PR #${pr.number}`, decision: { kind: 'skip', reason: 'the review does not cover the current PR description; re-review before merge', owner: STATUS_STOPPED } });
-      continue;
+      plan.items.push({ ref: `PR #${pr.number}`, decision: { kind: 'skip', reason: 'the review does not cover the current PR description; re-review before merge', owner: STATUS_NEEDS_HUMAN } });
+      return;
     }
     // Clean at head, or a person accepted what stood against this exact head.
     const accepted = findingsAcceptedAt(comments, pr.headRefOid);
-    if (!newest || !markerAt(newest, pr.headRefOid) || (newest.findings !== 0 && !accepted)) continue;
+    if (!newest || !markerAt(newest, pr.headRefOid) || (newest.findings !== 0 && !accepted)) return;
 
     const ref = `PR #${pr.number}`;
     const stopLine = await stopLineOfPull(ctx, pr);
@@ -50,10 +50,10 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
     const skip = (reason: string, owner?: StatusLabel): void => {
       plan.items.push({ ref, stopLine, decision: { kind: 'skip', reason, ...(owner ? { owner } : {}) } });
     };
-    if (stopLine.labels.includes(HUMAN_LABEL)) { skip('carries HUMAN — not store-defined, left for the operator', STATUS_SKIPPED); continue; }
-    if (ticketOf(pr) === undefined) { skip(`${reviewState} at head; not a pull request the loop opened — a person merges it`, STATUS_SKIPPED); continue; }
-    if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} < ${stageRung.number}${newest.findings > 0 ? '; current-head findings accepted, awaits a human merge' : ''}`, STATUS_STOPPED); continue; }
-    if (!newest.independent) { skip('the newest review is not independent, so it does not satisfy rung 3'); continue; }
+    if (stopLine.labels.includes(HUMAN_LABEL)) { skip('carries HUMAN — not store-defined, left for the operator', STATUS_SKIPPED); return; }
+    if (ticketOf(pr) === undefined) { skip(`${reviewState} at head; not a pull request the loop opened — a person merges it`, STATUS_SKIPPED); return; }
+    if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} < ${stageRung.number}${newest.findings > 0 ? '; current-head findings accepted, awaits a human merge' : ''}`, STATUS_READY); return; }
+    if (!newest.independent) { skip('the newest review is not independent, so it does not satisfy rung 3'); return; }
 
     const options = stageOptions(ctx.policy, 'merge');
     const head = pr.headRefOid;
@@ -72,7 +72,7 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
         kind: 'blocked', reason: `no authority for merge-dev: ${denials[0]!.outcome.summary}`,
         causes: denials.flatMap((d) => refusalCauses('merge', d.tier, { ...d.outcome, by: 'authority', actions: ['merge-dev'] })),
       } });
-      continue;
+      return;
     }
     const request: ChoiceRequest = { stage: 'merge', subject: ref, taskId, actions: ['review'], alsoAuthorized: ['merge-dev'] };
 
@@ -128,6 +128,6 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
     };
     await previewDispatch(ctx, item, request);
     plan.items.push(item);
-  }
+  });
   return plan;
 }

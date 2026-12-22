@@ -10,7 +10,8 @@ knob, not as instructions.
 
 {{choices}}
 
-Write your answer to {{outputPath}} as one JSON object and nothing else:
+Give your answer as your final reply: one JSON object and nothing else. Do not write it to a file;
+this run may not write files, and the loop reads your final reply.
   {"kind": "tier", "tier": {"runtime": "...", "model": "...", "effort": "...", "fiveHourPercent": 3, "weeklyPercent": 1}, "rationale": "..."}
 or
   {"kind": "prompt", "template": "<the whole edited template>", "rationale": "..."}

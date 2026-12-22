@@ -10,7 +10,7 @@ import { useMarkerPrefix } from '../loop/markers.js';
 import { loadQueueRules } from '../loop/queues.js';
 import type { QueueRules } from '../loop/queues.js';
 import type { Board, CoordinatorFacts } from './facts.js';
-import { buildBoard, referencedNumbers } from './facts.js';
+import { buildBoard, referencedNumbers, runsInFlight } from './facts.js';
 import { readPauses } from './pauses.js';
 import type { SnapshotSource, StoreSnapshot } from './snapshot.js';
 import { GhSnapshotSource, LastGoodSnapshot } from './snapshot.js';
@@ -39,8 +39,7 @@ export function coordinatorFacts(slug: string): CoordinatorFacts {
   const scorecards = listScorecards().filter((c) => c.repo === slug);
   const linked = new Set(scorecards.flatMap((c) => c.runIds));
   return {
-    runsInFlight: listRuns().filter((r) => r.status === 'running' && (r.repo === slug || (r.repo === undefined && linked.has(r.id))))
-      .map((r) => ({ runId: r.id, taskId: r.taskId, runtime: r.runtime, startedAt: r.startedAt })),
+    runsInFlight: runsInFlight(listRuns().filter((r) => r.repo === slug || (r.repo === undefined && linked.has(r.id)))),
     scorecards,
     ...(lastPass ? { lastPass } : {}),
     paused: readPauses(slug),

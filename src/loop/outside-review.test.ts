@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeFloor } from '../core/floor.js';
 import { FIXTURE_FLOOR } from './testkit.js';
@@ -9,7 +8,7 @@ import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import { ReadOnlyStore } from './github.js';
-import { ONE_SHOT_LABELS, REVIEW_AGAIN_LABEL, STATUS_STOPPED, STATUS_WORKING } from './labels.js';
+import { onPull, ONE_SHOT_LABELS, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN, STATUS_WORKING } from './labels.js';
 import {
   LOOP_SIGNATURE, newestReview, newestReviewRestart, operatorComment, renderReviewAgainMarker, writtenByLoop,
 } from './markers.js';
@@ -19,7 +18,7 @@ import { parseStoreConfig, PolicyError } from './policy.js';
 import { outsideReviewRules } from './stages/review.js';
 import type { PassReport } from './supervisor.js';
 import {
-  commitAt, completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn, SHA,
+  commitAt, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, replied, runToken, SHA,
 } from './testkit.js';
 import type { PassOptions } from './types.js';
 
@@ -35,10 +34,8 @@ const SLUG = 'example-org/larkspur';
 
 /** A review that finishes with one finding, naming the head its prompt gave it. */
 const finishing = (input: DispatchTaskInput): DispatchCommandResult => {
-  const path = outputFileIn(input.prompt);
   const head = /REVIEW_RESULT head=([0-9a-f]{7,64})/i.exec(input.prompt)?.[1];
-  if (path) writeFileSync(path, `Found one issue.\nREVIEW_RESULT head=${head} findings=1`, 'utf8');
-  return completed(input);
+  return replied(input, `Found one issue.\nREVIEW_RESULT head=${head} findings=1 run=${runToken(input.prompt)}`);
 };
 
 /**
@@ -135,7 +132,7 @@ describe('a review of a pull request the loop did not open ends', () => {
     assert.match(s.review(stopped).reason, /left for a person/);
     assert.match(s.review(stopped).reason, /review-again/);
     assert.equal(s.commands.dispatched.length, 3, 'no fourth review');
-    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_STOPPED), 'the pull request carries loop:stopped');
+    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN), 'the pull request carries loop:needs-human');
     assert.deepEqual(stopped.faults, [], 'stopping at the limit is not a fault');
     assert.ok(ageAtDispatch.length === 3 && ageAtDispatch.every((age) => age >= 30 * MIN), `each review followed 30 quiet minutes: ${ageAtDispatch.map((a) => a / MIN)}`);
 
@@ -146,7 +143,7 @@ describe('a review of a pull request the loop did not open ends', () => {
       assert.match(s.review(later).reason, /review limit reached \(3\/3\)/);
     }
     assert.equal(s.commands.dispatched.length, 3);
-    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_STOPPED));
+    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN));
     assert.ok(s.store.writes.length >= writesBefore);
     assert.equal(s.store.writes.filter((w) => w.kind === 'comment' && /larkspur-loop-review-again/.test(w.body ?? '')).length, 0);
   });
@@ -176,7 +173,7 @@ describe('an outside pull request waits for its newest commit to be quiet', () =
     assert.equal(s.commands.dispatched.length, 0);
     assert.deepEqual(report.faults, []);
     assert.equal(report.classification, 'waiting');
-    assert.deepEqual(s.store.pulls[0]!.labels, [STATUS_WORKING], 'queued for review, never loop:stopped');
+    assert.deepEqual(s.store.pulls[0]!.labels, [STATUS_WORKING], 'queued for review, never loop:needs-human');
     // And a later wait, then the review itself, move no label: the wait carries the status the review will.
     const settled = s.labelWrites();
     s.clock.now = T0 + 20 * MIN;
@@ -281,7 +278,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     assert.equal(operatorComment(s.store.commentsBy.get(s.number) ?? [])?.id === note.id, false);
     assert.ok(note.body.includes(LOOP_SIGNATURE));
     assert.ok(!s.store.pulls[0]!.labels.includes(REVIEW_AGAIN_LABEL), 'the label is taken back');
-    assert.ok(!s.store.pulls[0]!.labels.includes(STATUS_STOPPED), 'and loop:stopped no longer applies');
+    assert.ok(!s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN), 'and loop:needs-human no longer applies');
     assert.equal(s.review(restart).decision, 'dispatch', 'the head was already quiet, so the first of the next three runs');
     assert.equal(s.commands.ran.length, 4);
 
@@ -296,7 +293,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     assert.match(s.review(again).reason, /review limit reached \(3\/3\)/);
     assert.match(s.review(again).reason, new RegExp(`since the restart at ${stoppedAt.slice(0, 8)}`));
     assert.equal(s.commands.ran.length, 6);
-    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_STOPPED));
+    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN));
   });
 
   it('keeps the quiet period after the restart', async () => {
@@ -310,7 +307,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     assert.equal(s.review(report).decision, 'skip');
     assert.match(s.review(report).reason, /is 5 min old/);
     assert.equal(s.commands.ran.length, 3);
-    assert.ok(!s.store.pulls[0]!.labels.includes(STATUS_STOPPED), 'queued, not stopped');
+    assert.ok(!s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN), 'queued, not stopped');
     s.clock.now += 26 * MIN;
     assert.equal(s.review(await s.pass()).decision, 'dispatch');
   });
@@ -382,8 +379,8 @@ describe('a person brings a stopped pull request back with review-again', () => 
     assert.ok((ONE_SHOT_LABELS as readonly string[]).includes(REVIEW_AGAIN_LABEL));
     const store = new FakeStore();
     store.addPull({ number: 10, headRefOid: SHA('a'), labels: [REVIEW_AGAIN_LABEL] });
-    await assert.rejects(() => store.addLabel(10, REVIEW_AGAIN_LABEL), /person's to apply/);
-    await store.removeLabel(10, REVIEW_AGAIN_LABEL);
+    await assert.rejects(() => store.addLabel(onPull(10), REVIEW_AGAIN_LABEL), /person's to apply/);
+    await store.removeLabel(onPull(10), REVIEW_AGAIN_LABEL);
     assert.deepEqual(store.pulls[0]!.labels, []);
   });
 
@@ -474,7 +471,7 @@ describe('a description edit is a review too', () => {
     assert.equal(s.review(stopped).decision, 'skip');
     assert.match(s.review(stopped).reason, /review limit reached \(3\/3\)/);
     assert.match(s.review(stopped).reason, /left for a person/);
-    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_STOPPED));
+    assert.ok(s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN));
     assert.deepEqual(stopped.faults, []);
 
     // Further edits, and further passes, dispatch nothing.
