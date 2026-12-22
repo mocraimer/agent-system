@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../adapters/types.js';
+import type { RuntimeId } from '../core/authority.js';
+import type { UsageResult } from '../core/usage.js';
 import type { UsageEstimate, WindowVerdict } from '../core/admission.js';
 import type { AuthorityDecision, DispatchRequest } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
@@ -607,3 +610,76 @@ export const signedFixMarker = signed(renderFixMarker);
 export const signedAppliedMarker = signed(renderAppliedMarker);
 export const signedAcceptedMarker = signed(renderAcceptedMarker);
 export const signedReviewAgainMarker = signed(renderReviewAgainMarker);
+/** The runs in flight across every fake runtime that shares it, held until a test lets them end. */
+export class Gate {
+  peak = 0;
+  /** Off, a run ends as soon as it starts. */
+  hold = true;
+  private held = new Map<string, () => void>();
+  /** Task ids of the runs in flight, in the order they started. */
+  get active(): string[] { return [...this.held.keys()]; }
+  async pass(taskId: string): Promise<void> {
+    if (!this.hold) return;
+    await new Promise<void>((done) => {
+      this.held.set(taskId, done);
+      this.peak = Math.max(this.peak, this.held.size);
+    });
+  }
+  /** End one held run, or all of them. */
+  release(taskId?: string): void {
+    for (const id of taskId ? [taskId] : this.active) {
+      const done = this.held.get(id);
+      this.held.delete(id);
+      done?.();
+    }
+  }
+  /** End every run from now on as soon as it starts, and those held. */
+  open(): void { this.hold = false; this.release(); }
+  /** Resolves once exactly these runs are in flight and nothing further starts; fails when none starts at all. */
+  async settled(): Promise<string[]> {
+    let before: string | undefined;
+    const giveUp = Date.now() + 10_000;
+    for (let quiet = 0; quiet < 4;) {
+      if (Date.now() > giveUp && this.held.size === 0) throw new Error('no run is in flight');
+      await new Promise((r) => setTimeout(r, 10));
+      const now = this.active.join();
+      quiet = now === before && now !== '' ? quiet + 1 : 0;
+      before = now;
+    }
+    return this.active;
+  }
+}
+
+/**
+ * A runtime the real coordinator dispatches to, for tests that go through
+ * `dispatchTask`: it reads a fixed usage, is always ready, and finishes each run with
+ * what `answer` returns for its prompt.
+ */
+export class FakeRuntime implements RuntimeAdapter {
+  readonly capabilities: RuntimeCapabilities;
+  started: string[] = [];
+  constructor(runtime: RuntimeId, public answer: (input: DispatchInput) => string | undefined = () => undefined, readonly gate?: Gate, subscriptionId = `${runtime}-fixture`) {
+    this.capabilities = {
+      runtime, subscriptionId, supportsModelSelection: true, supportsEffortSelection: true,
+      effortLevels: ['low', 'high'], reportsEffectiveSettings: false, acceptsCallerSessionId: false, skillInvocationForm: '/skill:auto <task>',
+    };
+  }
+  readUsage(): Promise<UsageResult> {
+    return Promise.resolve({ ok: true, reading: { subscriptionId: this.capabilities.subscriptionId, observedAt: new Date().toISOString(), source: 'fixture',
+      windows: [{ kind: 'five-hour', usedPercent: 1, vendorLabel: 'five-hour' }, { kind: 'weekly', usedPercent: 1, vendorLabel: 'weekly' }] } });
+  }
+  checkReadiness(): Promise<Outcome | undefined> { return Promise.resolve(undefined); }
+  async dispatch(input: DispatchInput): Promise<DispatchResult> {
+    this.started.push(input.taskId);
+    await this.gate?.pass(input.taskId);
+    const text = this.answer(input);
+    // The coordinator reads a run's text from a file in that attempt's own evidence directory.
+    if (text !== undefined) writeFileSync(join(input.evidenceDir, 'output.md'), text, 'utf8');
+    const settings = { model: input.settings.model ?? 'vendor-default', effort: input.settings.effort ?? 'vendor-default' };
+    return {
+      outcome: { kind: 'completed', taskId: input.taskId, runId: input.runId, summary: 'fixture run completed', nextAction: 'none' },
+      settings: { requested: settings, resolved: settings, observed: { model: 'unknown', effort: 'unknown' } },
+    };
+  }
+  reconcile(): Promise<Outcome> { return Promise.resolve({ kind: 'remote-uncertain', summary: 'fixture cannot reconcile', nextAction: 'none' }); }
+}

@@ -273,7 +273,12 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           }));
           // Taken back once carried out, so the label is a single instruction
           // rather than a standing one the next pass would obey again.
-          if (instruction) await ctx.store.removeLabel(onPull(pr.number), APPLY_COMMENT_LABEL);
+          // Left on, it does no harm: the reply says which comment it carried out.
+          if (instruction) {
+            await ctx.store.removeLabel(onPull(pr.number), APPLY_COMMENT_LABEL).catch((err: unknown) => {
+              ctx.log(`fix: PR #${pr.number} ${APPLY_COMMENT_LABEL} not taken back: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          }
           if (newHead !== head) {
             ctx.commands.recordRepair(taskId, { trigger: 'review-finding', detail: `round ${round}: ${describe(newest, instruction)} at ${short(head)}`, head: newHead });
           }

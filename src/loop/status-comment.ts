@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { RUN_UNCONFIRMED } from './context.js';
 import { GRANT_AGAIN } from './grant.js';
+import { EVERY_PASS } from './github.js';
 import type { PullRequest, Store } from './github.js';
 import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
 import type { Situation } from './labels.js';
@@ -207,14 +208,14 @@ export async function syncStatusComments(
       if (!held) {
         if (!sit || !WRITTEN_FOR.includes(label)) continue;
         const change = { at: now, from: 'none', to: label, stage, cause: cause.cause };
-        await store.createComment(pr.number, renderStatusComment({ label, stage, cause, since: now, changes: [change] }, passId));
+        await store.createComment(pr.number, renderStatusComment({ label, stage, cause, since: now, changes: [change] }, passId), EVERY_PASS);
         lines.push(`status comment: PR #${pr.number} written (${label}, ${cause.cause})`);
         continue;
       }
       const { state, changes } = held;
       if (state.label === label && state.stage === stage && state.cause === cause.cause) continue;
       const change = { at: now, from: state.label, to: label, stage, cause: cause.cause };
-      await store.updateComment(existing!.id, renderStatusComment({ label, stage, cause, since: now, changes: [...changes, change].slice(-RECENT) }, passId));
+      await store.updateComment(existing!.id, renderStatusComment({ label, stage, cause, since: now, changes: [...changes, change].slice(-RECENT) }, passId), EVERY_PASS);
       lines.push(`status comment: PR #${pr.number} updated (${state.label} → ${label}, ${cause.cause})`);
     } catch (err) {
       lines.push(`status comment: PR #${pr.number} not written: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,4 +1,5 @@
 import { short, ticketOf } from '../context.js';
+import { AT_ONCE } from '../github.js';
 import type { PullRequest } from '../github.js';
 import { resolveStopLine, rung } from '../policy.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
@@ -37,10 +38,10 @@ export async function planRelease(ctx: PassContext): Promise<StagePlan> {
     act: async () => {
       const body = await releaseBody(ctx, due.merged);
       if (open) {
-        await ctx.store.updatePullBody(open.number, body);
+        await ctx.store.updatePullBody(open.number, body, AT_ONCE);
         return { produced: true, summary: `release PR #${open.number} body updated; it stays open for a person to merge` };
       }
-      const number = await ctx.store.createPull({ base: releaseBranch, head: ctx.base, title: `Release: ${ctx.base} → ${releaseBranch} (${ctx.startedAt.toISOString().slice(0, 10)})`, body });
+      const number = await ctx.store.createPull({ base: releaseBranch, head: ctx.base, title: `Release: ${ctx.base} → ${releaseBranch} (${ctx.startedAt.toISOString().slice(0, 10)})`, body }, AT_ONCE);
       return { produced: true, summary: `release PR #${number} opened against ${releaseBranch}; it stays open for a person to merge` };
     },
   };

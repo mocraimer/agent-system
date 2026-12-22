@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import type { RuntimeId } from '../../core/authority.js';
 import type { ReviewerRelationship } from '../../eval/scorecard.js';
 import {
-  authorFamily, eachPull, heldBy, howToSettle, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
+  authorFamily, eachPull, heldBy, holdSlot, howToSettle, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
   worktreeDir,
 } from '../context.js';
 import type { Unavailable } from '../context.js';
+import { EVERY_PASS } from '../github.js';
 import type { Comment, PullCommit, PullRequest, PullReview, StoreReader } from '../github.js';
 import {
   isReviewFinding, LOOP_SIGNATURE, loopTexts, markerAt, newestReview, newestReviewRestart, parseFixMarkers, parseReviewMarkers, renderReviewMarker, reviewMatchesBody, wroteIt,
@@ -352,13 +353,15 @@ async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family): Prom
   }
 }
 
-async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; reasons: string[]; causes: BlockCause[]; held: HeldBy }> {
+async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; grant?: string; reasons: string[]; causes: BlockCause[]; held: HeldBy }> {
   const reasons: string[] = [];
   const refused: Unavailable[] = [];
   const causes: BlockCause[] = [];
   for (const tier of tiers) {
     const available = await tierAvailability(ctx, 'review', tier, `${taskBase}-t${tier.order}`, [...REVIEW_ACTIONS], 'review-pr');
-    if (available.ok) return { tier, reasons, causes, held: {} };
+    if (available.ok) return { tier, reasons, causes, held: {}, ...(available.grant ? { grant: available.grant } : {}) };
+    // A grant at its concurrency limit still covers the tier; the review waits for a slot on it.
+    if (available.capacity) return { tier, reasons, causes, held: {} };
     refused.push(available);
     reasons.push(`${tierLabel(tier)}: ${available.reason}`);
     causes.push(...available.causes);
@@ -530,7 +533,8 @@ async function recordResult(ctx: PassContext, pr: PullRequest, r: Recording): Pr
     marker: renderReviewMarker({ sha: head, findings, independent: r.independent, reviewer, bodyDigest: digestOf(r.body) }),
     signature: `${reviewer} on ${r.runtime}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
   });
-  const commentId = await ctx.store.createComment(pr.number, body);
+  // Not kept for a person when GitHub turns it away: the next pass records the finished run again.
+  const commentId = await ctx.store.createComment(pr.number, body, EVERY_PASS);
 
   // Whatever the table says, what ran is what the scorecard reports; a run whose
   // observed model is not the tier's is a dispatch the table does not carry.
@@ -567,6 +571,12 @@ async function reviewOne(
   const unchanged = async (): Promise<boolean> => {
     return stillAsReviewed(ctx, pr, { head, body });
   };
+  // Hold a reviewer's slot before any git or GitHub work: a review waiting on a busy grant
+  // comes back here each time a run of that grant ends, and that must cost nothing.
+  const spent = new Set(tiers.filter((t) => heldTier(ctx, t, taskBase) !== undefined));
+  const mayRun = tiers.filter((t) => !spent.has(t) && (independentOf(t, family) || ![...spent].some((s) => independentOf(s, family))));
+  const first = await firstReachable(ctx, mayRun, taskBase);
+  if (first.tier) holdSlot(ctx, 'review', first.tier, `${taskBase}-t${first.tier.order}`, [...REVIEW_ACTIONS], first.grant);
   const dir = worktreeDir(ctx, `review-${pr.number}`);
   await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`, ctx.base]);
   await ctx.repo.addWorktree(dir, head);

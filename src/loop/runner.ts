@@ -8,10 +8,13 @@ import { mayProposePromptsTo, readFloor } from '../core/floor.js';
 import { readJson, stateRoot, writeJson } from '../core/store.js';
 import { GitRepo } from './git.js';
 import { GhSnapshotSource } from '../console/snapshot.js';
-import { GhStore, ReadOnlyStore, runGh } from './github.js';
+import { GhStore, LOOP_WRITE_RETRIES_MS, ReadOnlyStore, runGh } from './github.js';
 import { telegramFromEnv } from './notify.js';
 import { slugDir } from './context.js';
-import { acquireLoopLock, coordinatorCommands, lastPass, loopDir, runPass } from './pass.js';
+import { acquireLoopLock, coordinatorCommands, lastPass, loopDir, runPass, unsentDir } from './pass.js';
+import { listUnsent } from './unsent.js';
+import { unsentLines } from './supervisor.js';
+import type { RateLimitWaits } from './github.js';
 import type { NotifyDeps } from './pass.js';
 import type { ImproveDeps } from './stages/improve.js';
 import type { PassReport } from './supervisor.js';
@@ -38,12 +41,13 @@ export interface LoopRun extends PassOptions {
 export async function runLoop(opts: LoopRun, print: (line: string) => void = console.log): Promise<PassReport | undefined> {
   const repo = new GitRepo(resolve(opts.repoPath));
   const slug = await repo.slug();
-  const gh = new GhStore(slug);
+  const stopping = new AbortController();
+  const limited: RateLimitWaits = { waitsMs: LOOP_WRITE_RETRIES_MS, signal: stopping.signal, log: print, keepIn: unsentDir(slug) };
+  const gh = new GhStore(slug, limited);
   const store = opts.dryRun ? new ReadOnlyStore(gh) : gh;
   const release = opts.dryRun ? () => {} : acquireLoopLock(slug);
   const notify = opts.dryRun ? undefined : await notifyDeps(slug, print);
-  const improve = await improveDeps(repo, slug, opts.coordinatorRepo, print);
-  const stopping = new AbortController();
+  const improve = await improveDeps(repo, slug, opts.coordinatorRepo, print, limited);
   let wake: (() => void) | undefined;
   const stop = (): void => {
     stopping.abort();
@@ -93,7 +97,7 @@ async function notifyDeps(slug: string, print: (line: string) => void): Promise<
  * repository the floor names for them; otherwise, or when the checkout is not a
  * GitHub clone, the stage saves its draft in the state directory instead.
  */
-export async function improveDeps(repo: GitRepo, slug: string, coordinatorPath: string | undefined, print: (line: string) => void): Promise<ImproveDeps> {
+export async function improveDeps(repo: GitRepo, slug: string, coordinatorPath: string | undefined, print: (line: string) => void, limited?: RateLimitWaits): Promise<ImproveDeps> {
   const path = resolve(coordinatorPath ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..'));
   const deps: ImproveDeps = {
     snapshots: new GhSnapshotSource(slug),
@@ -108,7 +112,7 @@ export async function improveDeps(repo: GitRepo, slug: string, coordinatorPath: 
       print(`improve: prompt changes are saved as drafts, not proposed in ${coordinatorSlug}: the floor names ${readFloor().promptProposals ?? 'no repository'} for prompt proposals (agentsys floor --prompt-proposals <owner/name>)`);
       return deps;
     }
-    deps.coordinator = { git, store: new GhStore(coordinatorSlug), slug: coordinatorSlug, base: 'main', path, commit: await git.revParse('HEAD') };
+    deps.coordinator = { git, store: new GhStore(coordinatorSlug, limited), slug: coordinatorSlug, base: 'main', path, commit: await git.revParse('HEAD') };
   } catch (err) {
     print(`improve: ${path} is not a GitHub checkout of the coordinator, so prompt changes cannot be proposed: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -297,6 +301,7 @@ export async function armedStatus(): Promise<string[]> {
     const last = lastPass(loop.slug);
     lines.push(`${loop.slug}: ${loop.unit} ${active}, every ${loop.intervalSeconds}s${loop.legacy ? ' (armed by an older build; arm it again to move it to its own record)' : ''}`);
     lines.push(`  ${last ? `last pass ${last.passId} ended ${last.endedAt} — ${last.classification}: ${last.because}` : 'no pass recorded yet'}`);
+    lines.push(...unsentLines(listUnsent(unsentDir(loop.slug))).map((l) => `  not posted: ${l}`));
   }
   return lines;
 }

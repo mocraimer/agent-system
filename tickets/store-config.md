@@ -48,7 +48,7 @@ is held while that comment exists.
   armed on its own clone of this repository, not on the checkout the coordinator runs from.
 - **Identity**: the operator's `gh` login. Every write carries a hidden `<!-- agent-system-… -->`
   marker.
-- **Single-flight**: one loop per repository; it starts at most one ticket per pass.
+- **Single-flight**: one loop per repository. `sweep runs per pass` bounds the tickets it starts in a pass, and `concurrent runs` the model runs it has in flight at once.
 - **Priority**: oldest ready ticket first. An interrupted claim is resumed before a new ticket starts.
 - **Effort filter**: every label starting `effort:`, for the assessment. The sweep takes a granted
   ticket whether or not it carries one.
