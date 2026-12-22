@@ -97,41 +97,53 @@ or `refresh=none` (read nothing).
 
 ## The views
 
-The header holds the views — **Map**, **Time**, **Improve**, **More** — the count
-of what waits for you with the oldest wait, and a light/dark switch. The count
-opens the pile holding the oldest item. Old addresses (`#inbox`, `#board`,
-`#activity`, `#steer`, `#inspect`, `#advanced`) lead to the matching new place.
+The page opens on the map. The header holds the four views (**Map**, **Time**,
+**Improve**, **More**), the count of what waits for you with the oldest wait, and a
+light/dark switch. The count opens the pile holding the oldest item. Old addresses
+(`#inbox`, `#board`, `#activity`, `#steer`, `#inspect`, `#advanced`) lead to the
+matching new place.
 
 The page decides nothing about what a mark means: it draws what the server says
 (`src/console/live.ts`). It polls `GET /api/live` every 2 seconds while visible
-and every 15 when hidden. A poll never replaces what an operator is looking at.
-When polling fails, the page says it is not connected, stops calling anything
-current, disables decisions and recovers by itself.
+and every 15 when hidden, and a poll never replaces what you are looking at. When
+the server cannot be reached the page says so, stops calling anything current,
+disables decisions and recovers by itself.
 
 ### Map
 
-The home. One line per project across the nine stages, in pass order; past the
-stop-line buffer the line is dashed. A flag is what waits for you at a stage: the
-ask, how many and the oldest wait; higher means longer. A capsule on a station is a
-run, filled by how much of the usual time it has used. A run that is going on
-always has its capsule; runs whose end nobody knows share one dashed mark with a
-count at their station, and so do two or more lost ones, which opens them as a
-list. A pale thin line has no loop armed for it. Hollow circles are the
-queue, a barrier is blocked, a red hatch on the track is a stall. The line's head
-carries the last passes, the loop, the freshness of the store read, fault notices
-and runs no stage claims. The rail shows each subscription window with its limit;
-the band below shows the last three hours of runs. **What the marks mean** draws
-every mark. A station opens its queue, blocked items and Pause or Resume. While the records
-or the subscription windows are still being read, they are drawn as being read.
-On a narrow screen each line runs top to bottom.
+![The map: one line per project across the stages, with flags, runs and usage windows](console-screens/map.png)
+
+One line per project across the nine stages, in pass order. Past the stop-line
+buffer the line is dashed: that part is yours.
+
+- A **flag** is what waits for you at a stage: the ask, how many, the oldest
+  wait. A longer wait stands higher. Press it to decide.
+- A **capsule** is a run that is going on. A tint fills it as the usual time
+  passes, and it turns solid once the run is over that time. Press it to open the
+  run.
+- A dashed mark such as **6 end unknown** holds runs nobody knows the end of, or
+  two or more lost ones. Press it to list them with their age.
+- Hollow circles are queued items, a barrier is blocked, a red hatch is a stall,
+  a pale thin line has no loop armed for it.
+- The line's head has the project's name (which opens the project), its last
+  passes, what the loop and the store read are doing, fault notices and runs no
+  stage claims.
+- Press a station to see its queue and blocked items, and to **Pause** or
+  **Resume** the stage.
+
+At the side is each subscription window with its limit, and below the lines the
+last three hours of runs. **What the marks mean** draws every mark. On a narrow
+screen each line runs top to bottom.
 
 ### Decide
 
-A flag opens its pile beside the map: the items by age, then the question, where the
-item is on its line, the evidence as marks, and the current proposal, assessment or
-review. The action buttons stay in one place. J and K or the arrows move through the
-pile, Esc closes; no single letter acts. After an action the next item opens with
-the focus on its title, and a held Enter acts once. **Full record** opens
+![A decision beside the map: the pile, the question, the evidence and the buttons](console-screens/decide.png)
+
+A flag opens its pile beside the map: the items by age, then the question, where
+the item is on its line, the evidence, and the current proposal, assessment or
+review. The buttons stay in one place. J and K or the arrows move through the
+pile and Esc closes; no single letter acts. After an action the next item opens
+with the focus on its title, and a held Enter acts once. **Full record** opens
 everything recorded about the item. An item that stops waiting while it is open
 stays, says so, and offers no action.
 
@@ -165,39 +177,49 @@ same command as `agentsys feedback`.
 
 ### Run
 
-A capsule, a band or a bar in Time opens the run: elapsed time against past runs
-of the same stage and model, activity, the last steps, the settings that ran, its
-files, Stop (asked once more in the panel) or Re-dispatch, and **Freeze as case**.
-A runtime that reports nothing until it ends is said to.
+![A run: elapsed time against past runs, its steps and settings](console-screens/run.png)
+
+A capsule, a run in the band or a bar in Time opens the run: elapsed time against
+past runs of the same stage and model, activity, the last steps, the settings
+that ran and its files. **Stop** (asked once more) or **Re-dispatch** it, or
+**Freeze as case**. A runtime that reports nothing until it ends is said to.
 
 ### Project
 
-A project's name opens its line large: every item as a card at its station, oldest
-first, and the items off the line folded below by reason. At the stations are
-Pause and Resume and the tier each stage runs on; on the line, how far each type of
-work may go. Stop-lines, tiers and loop limits can be proposed: proposing commits
-the one table row on a branch of its own and opens a pull request against the base
-branch, or updates the one already open. The loop reads only merged policy, so the
-value shows *live* and *proposed* until a person merges it.
+![A project: its items as cards at their stations](console-screens/project.png)
+
+A project's name opens its line large: every item as a card at its station,
+oldest first, and the items off the line folded below by reason. Each station has
+Pause and Resume and the tier it runs on; the bars under the line show how far
+each type of work may go. Stop-lines, tiers and loop limits can be proposed.
+Proposing commits the one table row on a branch of its own and opens a pull
+request against the base branch, or updates the one already open. The loop reads
+only merged policy, so the value shows *live* and *proposed* until a person merges
+it.
 
 ### Time
 
-One linear axis over the last 3 hours, 12 hours, 3 days or 2 weeks: per project,
-runs as bars (one lane per stage when the project is opened) and the loop's passes
-as a strip under them; below all of it, the subscription windows with their limits
-and resets. Bar colour and shape say how a run ended. When runs are too many to
-draw one by one they become columns, and a column opens the hours around it.
-Filters: project, stage, model, only trouble. A hatched stretch between two
-passes has no record, which is not the same as idle.
+![Time: runs, passes and usage windows on one axis](console-screens/time.png)
+
+One axis over the last 3 hours, 12 hours, 3 days or 2 weeks: per project, runs as
+bars (one lane per stage when the project is opened) with the loop's passes under
+them, and below them the subscription windows with limits and resets. A bar's
+colour and shape say how the run ended. Runs too many to draw one by one become
+columns, and a column opens the hours around it. Filter by project, stage, model
+or only trouble. A hatched stretch has no record, which is not the same as idle.
 
 ### Improve
 
-Per project and stage, one row per variant (model, effort, prompt), each run a dot
-placed by its duration on a log scale. Solid dots are verdicts you gave, hollow
-ones derived; the counts are never added together and there are no rates. Dots
-that would overlap are counted as +N. Variants with fewer than five runs are too
-few to compare and share a short list at the foot of their stage. Proposed changes open their
-decision. Below, how far each type of work is allowed and the counts behind it.
+![Improve: run times per setting, coloured by verdict](console-screens/improve.png)
+
+Per project and stage, one row per setting (model, effort, prompt), its latest
+sixty runs placed by duration on a log scale. A run is a mark; where the marks would not
+fit, the column is a bar with one slice per run. Colour and shape say the
+verdict: filled is one you gave, hollow or lighter is derived from GitHub, a
+dashed outline is a run whose end is not confirmed. The counts are never added
+together and there are no rates. Settings with fewer than five runs are too few
+to compare and share a short list. A proposed change opens its decision. Below,
+how far each type of work may go and the counts behind it.
 
 ### Item record
 
@@ -225,6 +247,21 @@ The coordinator's controls, grouped by what you want to do:
   files, scorecard feedback.
 
 Each opens with a summary; raw answers are behind **Show raw**.
+
+### While something is being read, or cannot be
+
+What is still being read is drawn as being read, never as empty. What cannot be
+read is said where it would have stood:
+
+- **Run records**: the project says so, its runs are drawn as last read, with no
+  time counted, and nothing is called running.
+- **A damaged record file**: a warning mark with a count beside the project's
+  name lists the files left out.
+- **A board**: the total at the top reads as `31+` and names the project that is
+  not counted. A project alone without a board shows no number.
+- **The loop's state**: the line is dotted, nothing is said of paused stages, and
+  Pause and Resume are not offered.
+- **A usage window**: its gauge says the read failed.
 
 ## What it does not do
 
@@ -265,6 +302,13 @@ record. The `console*.spec.ts` and `decision-workspace.spec.ts` files drive the
 decision and run panels: every decision including a merge, a change under an open
 decision, a lost connection, pausing a stage, and stopping and redispatching a run
 with fake adapters.
+
+The pictures above come from invented work (`ui-tests/screens.spec.ts`). After
+`npm run test:ui`, copy them:
+
+```sh
+cp test-results/console-screens/{map,decide,run,project,time,improve}.png docs/console-screens/
+```
 
 ## Session and restart behavior
 

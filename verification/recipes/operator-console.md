@@ -76,6 +76,6 @@ Check: read
 
 ## Gotchas
 
-- `console.spec.ts` writes screenshots to `test-results/console-screens/`; the ones in
+- `screens.spec.ts` writes screenshots to `test-results/console-screens/`; the ones in
   `docs/console-screens/` are copied from there by hand (docs/CONTROL-UI.md has the command).
 - The browser specs import from `dist/`; run them after a build, never against a stale one.
