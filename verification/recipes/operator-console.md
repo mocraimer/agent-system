@@ -19,13 +19,15 @@ of stop-lines and tiers by pull request, and Inspect with Freeze as case.
 
 ### unit
 Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/console/*.test.js dist/ui/server.test.js`
-Proves: the column facts, derived verdicts, inbox actions, steering proposals, freezing a case, the
+Proves: the column facts (among them, a pull request at `loop:needs-human` with no review at its head
+under Needs you), derived verdicts, inbox actions, steering proposals, freezing a case, the
 last-snapshot cache, and the server's loopback bind, one-time token and session rules.
 
 ### board
 Run: `npm run --silent build && npx playwright test ui-tests/console.spec.ts`
 Proves: the real `agentsys ui --store-file` renders the board beside evidence with counts matching
-the fact model, "Nothing to do" on an empty store, the stale last snapshot, and a used bootstrap link.
+the fact model, "Nothing to do" on an empty store, a pull request at
+`loop:needs-human` as the one decision beside one still queued, the stale last snapshot, and a used bootstrap link.
 
 ### inbox-journey
 Run: `npm run --silent build && npx playwright test ui-tests/console-journey.spec.ts`

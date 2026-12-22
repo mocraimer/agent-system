@@ -72,7 +72,7 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
     policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4 })), rules: fixtureRules(), repo: new GitRepo(target), store,
     commands: coordinatorCommands(() => adapter), issues: store.issues, merged: [], pulls: store.pulls,
     triggerSource, stateDir: join(box.root, 'controller', '.state', 'loop'),
-    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
+    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(), forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
   };
   let worker: string | undefined;
   try {
@@ -188,7 +188,7 @@ it('real sweep dispatch retains no-PR-at-dispatch evidence and only attests the 
     rules: fixtureRules(), repo: new GitRepo(target), store, commands: coordinatorCommands(() => adapter),
     issues: store.issues, merged: [], pulls: store.pulls, triggerSource,
     stateDir: join(box.root, 'controller', '.state', 'loop'),
-    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
+    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(),
     forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
   };
   try {

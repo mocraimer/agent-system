@@ -96,6 +96,29 @@ export interface ActResult extends HeldBy {
   faults?: Fault[];
 }
 
+/**
+ * A completed review run whose result the loop has not recorded, with what it left behind: what the
+ * loop needs to record it when the run's own pass lost it.
+ */
+export interface RetainedReview {
+  runId: string;
+  taskId: string;
+  startedAt: string;
+  /** When the runtime finished, or the closest time the run record holds. */
+  endedAt: string;
+  runtime: RuntimeId;
+  model: string;
+  effort: string;
+  /** The model the runtime reported running, where it reported one. */
+  observedModel?: string;
+  independent?: boolean;
+  sessionId?: string;
+  /** The run's final reply, or the file it wrote; absent when it retained neither. */
+  reply?: string;
+  /** The result token stored when it was dispatched; absent for a run made before tokens. */
+  token?: string;
+}
+
 /** The head and description a review was given. */
 export interface ReviewedState {
   head: string;
@@ -133,6 +156,8 @@ export interface StagePlan {
   items: Item[];
   notes: string[];
   faults: Fault[];
+  /** Pull requests the stage failed on before it could say anything about them. */
+  unplanned?: number[];
 }
 
 /** The coordinator paths a pass uses, injectable so a test drives them with fakes. */
@@ -162,9 +187,24 @@ export interface LoopCommands {
    * description was recorded has none.
    */
   reviewsRun(repo: string, pr: number): ReviewedState[];
+  /**
+   * The completed review runs of this pull request at exactly this head and description whose result
+   * was never recorded, oldest first, with their retained replies. "Recorded" is read from each run's
+   * own record, so it survives a restart, a description edited and put back, and a deleted comment. A
+   * run older than one already recorded here is left out: taking it up again would answer a request
+   * for a fresh review with an old one.
+   */
+  retainedReviews(repo: string, pr: number, at: Required<ReviewedState>): RetainedReview[];
+  /**
+   * What this task has spent, from its own runs and never from why authority refused it: a full grant
+   * refuses before it counts attempts. `permitted` is the limit of the authority that covers the task
+   * now, or of its newest run where none does.
+   */
+  attempts(req: DispatchRequest): { used: number; permitted?: number; unconfirmed: boolean };
   /** A completed fix attested by the operator, requiring a newer review at the same head. */
   attestedDescription(repo: string, pr: number, head: string): { reviewCommentAtAttestation?: number; round?: number; bodyDigest?: string } | undefined;
-  recordLoop(taskId: string, record: Partial<LoopRecord> & Pick<LoopRecord, 'stage' | 'item' | 'workType'>): void;
+  /** `runId` names the run the record is about; without it, it is the task's latest. */
+  recordLoop(taskId: string, record: Partial<LoopRecord> & Pick<LoopRecord, 'stage' | 'item' | 'workType'>, runId?: string): void;
   recordReview(taskId: string, input: ReviewInput): void;
   recordRepair(taskId: string, input: RepairInput): void;
   /** Run a verification command; never a model. */
@@ -208,6 +248,8 @@ export interface PassContext {
   comments(number: number): Promise<Comment[]>;
   commits(number: number): Promise<PullCommit[]>;
   issue(number: number): Promise<Issue | undefined>;
+  /** The account the loop writes as, read once per pass. */
+  viewerLogin(): Promise<string>;
   /** Whether a runtime can start for this kind of entry. */
   readiness(runtime: RuntimeId, entry: RuntimeProbe['entry']): Promise<Outcome | undefined>;
   /** Every readiness answer this pass has had, in the order it came; no outcome means ready. */

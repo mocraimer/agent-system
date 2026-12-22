@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { UsageEstimate, WindowVerdict } from '../core/admission.js';
 import type { AuthorityDecision, DispatchRequest } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js';
 import type { Repo } from './git.js';
-import type { Comment, Issue, PullCommit, PullRequest, ReviewThread, Store, WorkflowRun } from './github.js';
-import { assertApplicable, assertRemovable } from './labels.js';
+import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from './github.js';
+import { assertApplicable, assertRemovable, assertSubject } from './labels.js';
+import type { LabelSubject } from './labels.js';
 import { useMarkerPrefix } from './markers.js';
 import type { QueueRules } from './queues.js';
-import type { LoopCommands, ReviewedState } from './types.js';
+import type { LoopCommands, RetainedReview, ReviewedState } from './types.js';
 
 /**
  * Test fixtures for the loop, for a made-up repository, `example-org/larkspur`.
@@ -159,6 +163,11 @@ export class FakeStore implements Store {
   closedPulls: PullRequest[] = [];
   commentsBy = new Map<number, Comment[]>();
   reviewThreadsBy = new Map<number, ReviewThread[]>();
+  /** The reviews submitted on each pull request; `reviewsError` makes the read fail instead. */
+  pullReviewsBy = new Map<number, PullReview[]>();
+  reviewsError?: string;
+  /** The login the store writes as. */
+  login = 'operator';
   commitsBy = new Map<number, PullCommit[]>();
   /** The heads force-pushes took off each pull request, oldest first. */
   replacedHeadsBy = new Map<number, string[]>();
@@ -209,6 +218,10 @@ export class FakeStore implements Store {
     this.labelActors.set(n, new Map([...(this.labelActors.get(n) ?? []), [label, actor]]));
   }
   reviewThreads(n: number): Promise<ReviewThread[]> { return Promise.resolve([...(this.reviewThreadsBy.get(n) ?? [])]); }
+  pullReviews(n: number): Promise<PullReview[]> {
+    return this.reviewsError ? Promise.reject(new Error(this.reviewsError)) : Promise.resolve([...(this.pullReviewsBy.get(n) ?? [])]);
+  }
+  viewerLogin(): Promise<string> { return Promise.resolve(this.login); }
   listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN')); }
   pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve([...this.pulls, ...this.closedPulls].filter((p) => p.headRefName === branch)); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
@@ -263,8 +276,15 @@ export class FakeStore implements Store {
     return Promise.resolve(number);
   }
   updatePullBody(n: number, body: string): Promise<void> { this.writes.push({ kind: 'update-pull', target: n, body }); return Promise.resolve(); }
-  async addLabel(n: number, label: string): Promise<void> {
-    assertApplicable(label);
+  /** As GitHub does for the real store: the number decides what it is, not the caller. */
+  private confirmSubject(on: LabelSubject): void {
+    const pull = this.pulls.some((p) => p.number === on.number);
+    if (pull || this.issues.some((i) => i.number === on.number)) assertSubject(on, pull);
+  }
+  async addLabel(on: LabelSubject, label: string): Promise<void> {
+    assertApplicable(label, on.kind);
+    this.confirmSubject(on);
+    const n = on.number;
     this.writes.push({ kind: 'add-label', target: n, body: label });
     const item = this.pulls.find((p) => p.number === n) ?? this.issues.find((i) => i.number === n);
     if (item && !item.labels.includes(label)) item.labels = [...item.labels, label];
@@ -274,9 +294,10 @@ export class FakeStore implements Store {
     const item = this.pulls.find((p) => p.number === n) ?? this.issues.find((i) => i.number === n);
     if (item) item.labels = [...new Set([...item.labels, ...labels])];
   }
-  async removeLabel(n: number, label: string): Promise<void> {
-    assertRemovable(label);
-    return this.removeOperatorLabel(n, label);
+  async removeLabel(on: LabelSubject, label: string): Promise<void> {
+    assertRemovable(label, on.kind);
+    this.confirmSubject(on);
+    return this.removeOperatorLabel(on.number, label);
   }
   removeOperatorLabel(n: number, label: string): Promise<void> {
     this.writes.push({ kind: 'remove-label', target: n, body: label });
@@ -361,15 +382,23 @@ export class FakeCommands implements LoopCommands {
   deniedActions = new Set<string>();
   /** Runtimes no grant covers, so a stage's other option is the one that can start. */
   deniedRuntimes = new Set<string>();
+  /** Runtimes whose grant has no dispatch left in its window, which authority answers before it counts attempts. */
+  fullGrants = new Set<string>();
   /** The refusal a denied runtime's authority check gives; the real one's text when a test feeds it. */
   denySummary = (action: string): string => `no grant covers ${action}`;
   /** Scripted admission refusals by runtime: the reason and window verdicts a real preview returns. */
   admission = new Map<string, { reason: string; windows: WindowVerdict[] }>();
-  loops: Array<{ taskId: string; record: Partial<LoopRecord> }> = [];
+  loops: Array<{ taskId: string; record: Partial<LoopRecord>; runId?: string }> = [];
+  /** Completed review runs the run store holds, by pull request. */
+  retained = new Map<number, Array<RetainedReview & ReviewedState>>();
   attestedDescriptions = new Map<string, { reviewCommentAtAttestation?: number; round?: number; bodyDigest?: string }>();
   reviews: Array<{ taskId: string; input: ReviewInput }> = [];
   repairs: Array<{ taskId: string; input: RepairInput }> = [];
   running = new Set<string>();
+  /** When set, a task that ran this many times is refused as out of attempts, as the coordinator refuses it. */
+  permittedAttempts?: number;
+  /** Task ids with a run nobody has confirmed stopped. */
+  uncertain = new Set<string>();
   execs: Array<{ command: string; args: string[] }> = [];
   execResult: (command: string, args: string[]) => { code: number | null; stdout: string; stderr: string } = () => ({ code: 0, stdout: 'ok', stderr: '' });
   constructor(public onDispatch: (input: DispatchTaskInput) => DispatchCommandResult | Promise<DispatchCommandResult> = completed) {}
@@ -386,7 +415,22 @@ export class FakeCommands implements LoopCommands {
   authorize(req: DispatchRequest): AuthorityDecision {
     const denied = req.actions.find((a) => this.deniedActions.has(a)) ?? (this.deniedRuntimes.has(req.runtime) ? req.actions[0] : undefined);
     if (denied) return { allowed: false, outcome: { kind: 'awaiting-approval', taskId: req.taskId, summary: this.denySummary(denied), nextAction: 'grant it' } };
+    if (this.fullGrants.has(req.runtime)) return { allowed: false, outcome: { kind: 'refused', taskId: req.taskId, summary: 'Grant grant_fixture has used 40 of 40 dispatches in its 24h window.', nextAction: 'wait' } };
+    const { used } = this.attempts(req);
+    if (this.permittedAttempts !== undefined && used >= this.permittedAttempts) {
+      return { allowed: false, outcome: { kind: 'attempts-exhausted', taskId: req.taskId, summary: `Task has used ${used} of ${this.permittedAttempts} permitted attempts.`, nextAction: 'review them' } };
+    }
+    if (this.uncertain.has(req.taskId)) {
+      return { allowed: false, outcome: { kind: 'remote-uncertain', taskId: req.taskId, summary: 'Task already has 1 run(s) in flight; its limit is 1.', nextAction: 'recover' } };
+    }
     return { allowed: true, authority: { type: 'grant', id: 'grant_fixture', version: 1 }, limits: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 0 } };
+  }
+  attempts(req: DispatchRequest): { used: number; permitted?: number; unconfirmed: boolean } {
+    return {
+      used: this.ran.filter((i) => i.taskId === req.taskId).length,
+      ...(this.permittedAttempts !== undefined ? { permitted: this.permittedAttempts } : {}),
+      unconfirmed: this.uncertain.has(req.taskId),
+    };
   }
   readiness(runtime: string): Promise<Outcome | undefined> {
     return Promise.resolve(this.unready.has(runtime) ? { kind: 'setup-blocked' as const, summary: `${runtime} unready`, nextAction: 'fix it' } : undefined);
@@ -409,10 +453,14 @@ export class FakeCommands implements LoopCommands {
       return [state];
     });
   }
+  retainedReviews(_repo: string, pr: number, at: Required<ReviewedState>): RetainedReview[] {
+    return (this.retained.get(pr) ?? []).filter((r) => r.head === at.head && r.bodyDigest === at.bodyDigest
+      && !this.loops.some((l) => l.runId === r.runId && l.record.wrote !== undefined));
+  }
   attestedDescription(_repo: string, pr: number, head: string): { reviewCommentAtAttestation?: number; round?: number; bodyDigest?: string } | undefined {
     return this.attestedDescriptions.get(`${pr}:${head}`);
   }
-  recordLoop(taskId: string, record: Partial<LoopRecord>): void { this.loops.push({ taskId, record }); }
+  recordLoop(taskId: string, record: Partial<LoopRecord>, runId?: string): void { this.loops.push({ taskId, record, ...(runId ? { runId } : {}) }); }
   recordReview(taskId: string, input: ReviewInput): void { this.reviews.push({ taskId, input }); }
   recordRepair(taskId: string, input: RepairInput): void { this.repairs.push({ taskId, input }); }
   exec(command: string, args: string[]) {
@@ -445,6 +493,34 @@ export function refusedByAdmission(input: DispatchTaskInput): DispatchCommandRes
     recovered: [],
     runtimeDispatched: false,
   };
+}
+
+/** A completed run whose final reply is `text`, as a claude-local run leaves it in its evidence. */
+export function replied(input: DispatchTaskInput, text: string): DispatchCommandResult {
+  const evidenceDir = mkdtempSync(join(tmpdir(), 'loop-evidence-'));
+  writeFileSync(join(evidenceDir, 'claude-local-stdout.json'), JSON.stringify({ result: text }));
+  const result = completed(input);
+  return { ...result, run: { ...result.run!, evidenceDir } };
+}
+
+/**
+ * A run that does what its prompt asks: writes `text` to the output file the prompt names, or, where
+ * the prompt names none, gives it as its final reply.
+ */
+export function writing(text: (input: DispatchTaskInput) => string) {
+  return (input: DispatchTaskInput): DispatchCommandResult => {
+    const path = outputFileIn(input.prompt);
+    if (!path) return replied(input, text(input));
+    writeFileSync(path, text(input), 'utf8');
+    return completed(input);
+  };
+}
+
+/** The result token a review prompt gave its run, which a run that follows its prompt copies onto its line. */
+export function runToken(prompt: string): string {
+  const token = /findings=<N> run=([0-9a-f]{16})/.exec(prompt)?.[1];
+  if (!token) throw new Error('the prompt gives no result token');
+  return token;
 }
 
 /** The output path a stage told the run to write, read back out of its prompt. */

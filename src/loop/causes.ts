@@ -22,7 +22,8 @@ export interface MissingGrant {
  * percentage, time, run id or local path — so the same cause keeps one fault
  * issue. `detail` is this pass's full reason, numbers included, for the pass log
  * and the issue's evidence. `wait` is set only when the block has a known end:
- * a usage window whose reset will let the job in, or a grant a person issues.
+ * a usage window whose reset will let the job in, a run still going that its time
+ * limit ends, or a grant a person issues.
  * `runtime` is the option's, where the cause belongs to one. `unready` marks a runtime that could not start,
  * which is reported once in a fault of its own. `passedOver` marks an option that could not start before
  * another one ran: it is evidence, and the run is what the item stalled on.
@@ -31,7 +32,7 @@ export interface BlockCause {
   key: string;
   detail: string;
   runtime?: RuntimeId;
-  wait?: { on: 'reset'; what: string } | { on: 'grant'; what: string; grant: MissingGrant };
+  wait?: { on: 'reset' | 'run'; what: string } | { on: 'grant'; what: string; grant: MissingGrant };
   unready?: true;
   passedOver?: true;
 }

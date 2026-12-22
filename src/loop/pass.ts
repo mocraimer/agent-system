@@ -7,16 +7,16 @@ import { authorizeDispatch } from '../core/authorize.js';
 import { integrationBase } from '../core/floor.js';
 import type { Outcome } from '../core/outcome.js';
 import type { RuntimeId } from '../core/authority.js';
-import { listRuns } from '../core/run.js';
+import { listRuns, spentAttempts } from '../core/run.js';
 import { alive, killGroup } from '../core/proc.js';
 import { newId, readJson, stateRoot, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
 import { adapterFor, dispatchTask, recoverUnsettled } from '../commands.js';
 import { listScorecards, recordLoop, recordRepairCycle, recordReview } from '../eval/scorecard.js';
 import { causeKey } from './causes.js';
-import { missingGrants, short, slugDir, ticketOf } from './context.js';
+import { missingGrants, retainedReply, short, slugDir, ticketOf } from './context.js';
 import { answerAsks, answerKey, answerOnce } from './operator-answer.js';
-import { ACCEPT_FINDINGS_LABEL, REVIEW_AGAIN_LABEL, syncStatusLabels } from './labels.js';
+import { ACCEPT_FINDINGS_LABEL, REVIEW_AGAIN_LABEL, onPull, syncStatusLabels } from './labels.js';
 import { syncStatusComments } from './status-comment.js';
 import {
   findingsAcceptedAt, LOOP_SIGNATURE, newestReviewRestart, parseFaultMarker, renderAcceptedMarker, renderReviewAgainMarker, ticketsNamedBy, useMarkerPrefix,
@@ -62,6 +62,9 @@ const PLANNERS: Record<StageName, (ctx: PassContext) => Promise<StagePlan>> = {
   release: planRelease,
   verify: planVerify,
 };
+
+/** The stages whose plans say where a pull request stands. */
+const SPEAKS_FOR_PULLS: ReadonlySet<string> = new Set(['review', 'fix', 'merge']);
 
 /** Where the loop keeps its state for one target repository. */
 export const loopDir = (slug: string): string => join(stateRoot(), 'loop', slugDir(slug));
@@ -186,6 +189,32 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
         return [state];
       });
     },
+    retainedReviews: (repo, pr, at) => {
+      const runs = listRuns().filter((r) => r.repo === repo && r.workClass === 'loop-review' && r.loop?.stage === 'review' && r.loop.item === `PR #${pr}`
+        && r.status === 'completed' && r.loop.head?.toLowerCase() === at.head && r.loop.bodyDigest?.toLowerCase() === at.bodyDigest)
+        .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+      // A recorded run started before it was recorded, so this leaves out the recorded ones as well.
+      const recordedAt = runs.filter((r) => r.loop!.wrote !== undefined).map((r) => r.timing?.adoptionEndedAt ?? r.endedAt ?? r.startedAt).sort().at(-1);
+      return runs.filter((r) => recordedAt === undefined || r.startedAt > recordedAt).map((r) => {
+        const reply = retainedReply(r);
+        return {
+          runId: r.id, taskId: r.taskId, startedAt: r.startedAt, endedAt: r.timing?.providerEndedAt ?? r.endedAt ?? r.startedAt,
+          runtime: r.runtime, model: r.settings.resolved.model, effort: r.settings.resolved.effort,
+          ...(r.settings.observed.model !== 'unknown' ? { observedModel: r.settings.observed.model } : {}),
+          ...(r.loop!.independent !== undefined ? { independent: r.loop!.independent } : {}),
+          ...(r.sessionId ? { sessionId: r.sessionId } : {}),
+          ...(reply !== undefined ? { reply } : {}),
+          ...(r.loop!.resultToken ? { token: r.loop!.resultToken } : {}),
+        };
+      });
+    },
+    attempts: (req) => {
+      const runs = spentAttempts(req.taskId);
+      const covered = authorizeDispatch(req, { checkCapacity: false });
+      const newest = [...runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).at(-1);
+      const permitted = covered.allowed ? covered.limits.maxAttempts : newest?.limits.maxAttempts;
+      return { used: runs.length, ...(permitted !== undefined ? { permitted } : {}), unconfirmed: runs.some((r) => r.status === 'remote-uncertain') };
+    },
     attestedDescription: (repo, pr, head) => {
       const attested = listRuns().filter((r) => r.repo === repo && r.delivery?.status === 'delivered' &&
         r.delivery.source === 'operator-attested')
@@ -195,7 +224,7 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
       return attested ? { ...(attested.reviewCommentAtAttestation ? { reviewCommentAtAttestation: attested.reviewCommentAtAttestation } : {}),
         ...(attested.round ? { round: attested.round } : {}), ...(attested.bodyDigest ? { bodyDigest: attested.bodyDigest } : {}) } : undefined;
     },
-    recordLoop: (taskId, record) => guarded(`the loop record for ${taskId}`, () => recordLoop(`card_${taskId}`, record)),
+    recordLoop: (taskId, record, runId) => guarded(`the loop record for ${taskId}`, () => recordLoop(`card_${taskId}`, record, runId)),
     recordReview: (taskId, input) => guarded(`the review for ${taskId}`, () => recordReview(`card_${taskId}`, input)),
     recordRepair: (taskId, input) => guarded(`the repair for ${taskId}`, () => recordRepairCycle(`card_${taskId}`, input)),
     exec: (command, args, options) => new Promise((resolve) => {
@@ -347,6 +376,9 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
 
     const wanted = options.stages ?? STAGES.map((s) => s.name);
     const planned: StagePlan[] = [];
+    // Pull requests a stage failed on: it said nothing about them, which is not the same as having
+    // nothing to say, so their label and comment stay as they are.
+    const unplanned = new Set<number>();
     const paused = readPauses(slug);
     const { policy } = ctx;
     /** Report a paused stage as not run; false when the operator has not paused it. */
@@ -369,10 +401,12 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       try {
         plan = await PLANNERS[name](ctx);
       } catch (err) {
+        if (SPEAKS_FOR_PULLS.has(name)) for (const p of ctx.pulls) unplanned.add(p.number);
         faults.push({ stage: name, kind: 'error', subject: `${name} stage`, detail: 'planning the stage threw', evidence: err instanceof Error ? err.stack ?? err.message : String(err) });
         continue;
       }
       planned.push(plan);
+      for (const n of plan.unplanned ?? []) unplanned.add(n);
       await act(ctx, plan);
     }
 
@@ -396,8 +430,9 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     // any of them said about it, and a partial pass saw only part of that.
     const wholePass = !options.stages && !deps.signal?.aborted;
     if (!options.dryRun && wholePass) {
+      const known = ctx.pulls.filter((p) => !unplanned.has(p.number));
       try {
-        for (const line of await syncStatusLabels(ctx.store, ctx.pulls, ctx.base, planned)) log(line);
+        for (const line of await syncStatusLabels(ctx.store, known, ctx.base, planned)) log(line);
       } catch (err) {
         // A label is how the pass is read, not how it acts: failing to write one
         // must not discard the work the pass already did.
@@ -406,7 +441,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       // Explanation of the label, never a precondition for it: a comment that cannot be written costs
       // the comment for this pass and no more.
       try {
-        for (const line of await syncStatusComments(ctx.store, ctx.pulls, ctx.base, planned, startedAt, passId)) log(line);
+        for (const line of await syncStatusComments(ctx.store, known, ctx.base, planned, startedAt, passId)) log(line);
       } catch (err) {
         log(`pass ${passId}: status comments not written: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -567,6 +602,7 @@ async function buildContext(
   const comments = new Map<number, Promise<Comment[]>>();
   const commits = new Map<number, Promise<PullCommit[]>>();
   const issueCache = new Map<number, Promise<Issue | undefined>>();
+  let viewer: string | undefined;
   const readiness = new Map<string, Promise<Outcome | undefined>>();
   const readinessAnswers: Array<RuntimeProbe & { outcome: Outcome | undefined }> = [];
   const memo = <K, T>(cache: Map<K, Promise<T>>, n: K, read: () => Promise<T>): Promise<T> => {
@@ -594,6 +630,7 @@ async function buildContext(
     comments: (n) => memo(comments, n, () => deps.store.comments(n)),
     commits: (n) => memo(commits, n, () => deps.store.pullCommits(n)),
     issue: (n) => memo(issueCache, n, () => deps.store.issue(n)),
+    viewerLogin: async () => (viewer ??= await deps.store.viewerLogin()),
     readiness: (runtime, entry) => memo(readiness, `${runtime}:${entry}`, async () => {
       const outcome = await deps.commands.readiness(runtime, entry);
       readinessAnswers.push({ runtime, entry, outcome });
@@ -662,7 +699,7 @@ async function pinAcceptances(ctx: PassContext): Promise<string[]> {
       }
       line = `accepted: PR #${pr.number} findings at ${head.slice(0, 8)} were already accepted; the label was taken back`;
     }
-    await ctx.store.removeLabel(pr.number, ACCEPT_FINDINGS_LABEL);
+    await ctx.store.removeLabel(onPull(pr.number), ACCEPT_FINDINGS_LABEL);
     ctx.forget(pr.number);
     lines.push(line);
   }
@@ -674,7 +711,7 @@ async function pinAcceptances(ctx: PassContext): Promise<string[]> {
  *
  * Runs once per real pass, ahead of the stages, so the review stage reads the restart as a
  * marker. The count lives in the loop's run records and the status labels are recomputed on every
- * pass, so a person could not bring a pull request back by clearing `loop:stopped`. A dry run
+ * pass, so a person could not bring a pull request back by clearing `loop:needs-human`. A dry run
  * leaves the label where it is and posts nothing.
  */
 async function restartReviews(ctx: PassContext): Promise<string[]> {
@@ -689,7 +726,7 @@ async function restartReviews(ctx: PassContext): Promise<string[]> {
       lines.push(`review-again: PR #${pr.number} not answered this pass: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
-    await ctx.store.removeLabel(pr.number, REVIEW_AGAIN_LABEL);
+    await ctx.store.removeLabel(onPull(pr.number), REVIEW_AGAIN_LABEL);
     ctx.forget(pr.number);
     lines.push(line);
   };
@@ -728,7 +765,7 @@ async function restartReviews(ctx: PassContext): Promise<string[]> {
       }
       line = `review-again: PR #${pr.number} reviews already restart at ${short(standing.head)}; nothing to restart, the label was taken back`;
     }
-    await ctx.store.removeLabel(pr.number, REVIEW_AGAIN_LABEL);
+    await ctx.store.removeLabel(onPull(pr.number), REVIEW_AGAIN_LABEL);
     ctx.forget(pr.number);
     lines.push(line);
   }

@@ -1,6 +1,6 @@
 import type { Scorecard } from '../eval/scorecard.js';
 import { findingsAcceptedAt, fixRounds, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
-import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_STOPPED } from '../loop/labels.js';
+import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { resolveStopLine } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
@@ -189,25 +189,30 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
   if (running) return { column: 'Working', because: `run ${running.runId} (${running.taskId}) in flight on ${running.runtime} since ${running.startedAt}` };
 
   const review = newestReview(pr.comments);
+  // Queued for a review, unless the loop says it cannot give one: its label is then the only sign of it here.
+  const awaitsReview = (because: string): ReturnType<typeof placePull> => ((pr.labels ?? []).includes(STATUS_NEEDS_HUMAN)
+    && (ticket || !(pr.labels ?? []).includes(REVIEW_AGAIN_LABEL))
+    ? { column: 'Needs you', waitsFor: 'a person: the loop cannot review this head', action: 'open', because: `carries ${STATUS_NEEDS_HUMAN}; its status comment says why. ${because}` }
+    : { column: 'In review', because });
   const attested = input.coordinator.scorecards.filter((c) => c.repo === input.read.snapshot?.repo)
     .flatMap((c) => c.attestedDeliveries ?? (c.loop?.attestedDelivery ? [c.loop.attestedDelivery] : []))
     .filter((d) => d.kind === 'description' && d.pr === pr.number && d.head === head)
     .sort((a, b) => b.at.localeCompare(a.at))[0];
   if (review && markerAt(review, head) && !reviewMatchesBody(review, pr.body ?? '', true)) {
-    return { column: 'In review', because: `The review does not establish it covers the current description at ${short}; an independent review of these bytes is needed. This is not a clean review.` };
+    return awaitsReview(`The review does not establish it covers the current description at ${short}; an independent review of these bytes is needed. This is not a clean review.`);
   }
   if (!review || !markerAt(review, head)) {
     // A pull request the loop did not open that it has stopped reviewing is waiting on a person, not on a review.
     if (!ticket && (pr.labels ?? []).includes(REVIEW_AGAIN_LABEL)) {
       return { column: 'In review', because: `${REVIEW_AGAIN_LABEL} is on it; the next pass restarts the review count (head ${short})` };
     }
-    if (!ticket && (pr.labels ?? []).includes(STATUS_STOPPED)) {
+    if (!ticket && (pr.labels ?? []).includes(STATUS_NEEDS_HUMAN)) {
       return {
         column: 'Needs you', waitsFor: 'a person: the loop has stopped reviewing this pull request', action: 'open',
-        because: `carries ${STATUS_STOPPED} and no review at ${short}; the pass log says why, and ${REVIEW_AGAIN_LABEL} brings back a pull request stopped at its review limit`,
+        because: `carries ${STATUS_NEEDS_HUMAN} and no review at ${short}; its status comment says why, and ${REVIEW_AGAIN_LABEL} brings back a pull request stopped at its review limit`,
       };
     }
-    return { column: 'In review', because: review ? `review pending: the newest review is at ${review.sha.slice(0, 8)}, the head is ${short}` : `review pending: never reviewed (head ${short})` };
+    return awaitsReview(review ? `review pending: the newest review is at ${review.sha.slice(0, 8)}, the head is ${short}` : `review pending: never reviewed (head ${short})`);
   }
   const accepted = findingsAcceptedAt(pr.comments, head);
   const marker = `findings=${review.findings} independent=${review.independent ? 'yes' : 'no'} sha=${review.sha.slice(0, 8)}${accepted ? '; findings accepted by the operator for this head' : ''}`;
@@ -227,7 +232,7 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
     }
     return { column: 'In review', because: `${marker}; fix round ${roundCount + 1} next` };
   }
-  if (!review.independent) return { column: 'In review', because: `${marker}; waiting for an independent reviewer` };
+  if (!review.independent) return awaitsReview(`${marker}; waiting for an independent reviewer`);
   if (pr.checks === 'pending' || pr.checks === 'none' || pr.mergeable !== 'MERGEABLE') {
     return { column: 'In review', because: `${marker}; checks ${pr.checks}, mergeable ${pr.mergeable.toLowerCase()}` };
   }

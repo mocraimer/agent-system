@@ -133,6 +133,8 @@ export interface LoopRecord {
   independent?: boolean;
   /** Review stage: findings the review reported. */
   findings?: number;
+  /** Review stage: the token this run was given for its result line, stored when it was dispatched. */
+  resultToken?: string;
   /** Fix stage: which review → fix round this was. */
   round?: number;
   /** Fix stage: PR branch and base pinned before dispatch. */
@@ -401,12 +403,15 @@ export function recordReview(id: string, input: ReviewInput): Scorecard {
  * Attach or extend the loop's record of a run it dispatched. Merges onto what is
  * already there on purpose: a later write for the same run adds what it learned
  * (the merge a check led to, say) without restating the rest.
+ *
+ * `runId` names the run the record is about; without it, it is the task's latest.
  */
-export function recordLoop(id: string, record: Partial<LoopRecord> & Pick<LoopRecord, 'stage' | 'item' | 'workType'>): Scorecard {
+export function recordLoop(id: string, record: Partial<LoopRecord> & Pick<LoopRecord, 'stage' | 'item' | 'workType'>, runId?: string): Scorecard {
   return appendEvidence(id, (card) => {
+    if (runId !== undefined && !card.runIds.includes(runId)) throw new ScorecardEvidenceError(`Run ${runId} is not one of ${id}'s runs.`);
     const loop: LoopRecord = { ...card.loop, ...record };
-    const latest = card.runIds.at(-1);
-    const run = latest ? getRun(latest) : undefined;
+    const about = runId ?? card.runIds.at(-1);
+    const run = about ? getRun(about) : undefined;
     // A dispatcher/recovery owns lifecycle fields until it finalizes its claim.
     // A card-only writer must not replay a pre-dispatch snapshot over the later
     // runtimeDispatched flag (or restore an owner that already settled).

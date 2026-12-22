@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import type { Comment, Issue, PullCommit, PullRequest, ReviewThread, Store, WorkflowRun } from '../loop/github.js';
-import { assertApplicable, assertRemovable } from '../loop/labels.js';
+import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from '../loop/github.js';
+import { assertApplicable, assertRemovable, assertSubject } from '../loop/labels.js';
+import type { LabelSubject } from '../loop/labels.js';
 import type { IssueFact, PullFact, SnapshotSource, StoreSnapshot } from './snapshot.js';
 
 /**
@@ -94,6 +95,8 @@ export class FileStore implements Store, SnapshotSource {
     return Promise.resolve([...events].reverse().find((e) => e.type === 'labeled' && e.label === label)?.actor || undefined);
   }
   reviewThreads(_n: number): Promise<ReviewThread[]> { return Promise.resolve([]); }
+  pullReviews(_n: number): Promise<PullReview[]> { return Promise.resolve([]); }
+  viewerLogin(): Promise<string> { return Promise.resolve(this.load().login); }
   listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.load().pulls.map(FileStore.toPull)); }
   pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve(this.allPulls(this.load()).filter((p) => p.headRefName === branch).map(FileStore.toPull)); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
@@ -173,9 +176,11 @@ export class FileStore implements Store, SnapshotSource {
       f.referencedPulls.push({ ...pr!, state: 'MERGED', mergedAt: this.now().toISOString(), mergedBy: f.login });
     });
   }
-  addLabel(n: number, label: string): Promise<void> {
-    assertApplicable(label);
+  addLabel(on: LabelSubject, label: string): Promise<void> {
+    assertApplicable(label, on.kind);
+    const n = on.number;
     return this.write('add-label', n, label, (f) => {
+      assertSubject(on, this.allPulls(f).some((p) => p.number === n));
       const item = this.allIssues(f).find((i) => i.number === n) ?? this.allPulls(f).find((p) => p.number === n);
       if (!item) throw new Error(`#${n} is not in the store file`);
       if (!item.labels) item.labels = [];
@@ -194,12 +199,13 @@ export class FileStore implements Store, SnapshotSource {
       }
     });
   }
-  removeLabel(n: number, label: string): Promise<void> {
-    assertRemovable(label);
-    return this.removeOperatorLabel(n, label);
+  removeLabel(on: LabelSubject, label: string): Promise<void> {
+    assertRemovable(label, on.kind);
+    return this.removeOperatorLabel(on.number, label, on);
   }
-  removeOperatorLabel(n: number, label: string): Promise<void> {
+  removeOperatorLabel(n: number, label: string, on?: LabelSubject): Promise<void> {
     return this.write('remove-label', n, label, (f) => {
+      if (on) assertSubject(on, this.allPulls(f).some((p) => p.number === n));
       const item = this.allIssues(f).find((i) => i.number === n) ?? this.allPulls(f).find((p) => p.number === n);
       if (!item) throw new Error(`#${n} is not in the store file`);
       item.labels = (item.labels ?? []).filter((l) => l !== label);

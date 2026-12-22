@@ -37,6 +37,8 @@ export interface StageReport {
   counts: StageCounts;
   items: ItemReport[];
   notes: string[];
+  /** Items the stage could not read this pass, so it says nothing about them. */
+  unread?: string[];
   /** The stage did not look at its queue this pass: the operator paused it. */
   notRun?: true;
 }
@@ -122,6 +124,7 @@ export function stageReport(plan: StagePlan): StageReport {
       ...causesOf(item),
     })),
     notes: plan.notes,
+    ...(plan.unplanned ? { unread: plan.unplanned.map((n) => `PR #${n}`) } : {}),
   };
 }
 
@@ -224,7 +227,8 @@ export function classify(
     const own = withoutRuntimeFaults(s, faults);
     const stuck = isStuck(own);
     const open = own.items.filter(isOpen);
-    if (!stuck) streaks[s.stage] = 0;
+    // An item the stage could not read is neither done nor seen to wait, so it leaves the streak alone.
+    if (!stuck && (s.counts.produced > 0 || !s.unread)) streaks[s.stage] = 0;
     else if (open.length === 0) streaks[s.stage] = previous[s.stage] ?? 0;
     else streaks[s.stage] = (previous[s.stage] ?? 0) + 1;
     if (stuck && open.length > 0 && streaks[s.stage]! >= stallAfter) {
@@ -284,8 +288,8 @@ export interface FaultReading {
  * Read an open fault against a pass.
  *
  * A pass counts toward closing a stall unless its stage did not run, or produced
- * nothing while an item the cause was seen on still shows that cause or waits on
- * the runtime it was seen on. A wait elsewhere says nothing about this cause, and
+ * nothing while an item the cause was seen on still shows that cause, waits on
+ * the runtime it was seen on, or could not be read. A wait elsewhere says nothing about this cause, and
  * may never end. An error or breach is about one item, and waits with it. A stage
  * the configuration no longer has cannot run again, so its faults count too.
  */
@@ -298,10 +302,10 @@ export function readFault(record: FaultRecord, stages: StageReport[], started: b
   const ran = stages.find((s) => s.stage === stage && !s.notRun);
   if (!ran) return configured(stage) ? reads('silent', record.seenOn) : reads('absent');
   // A cause with no runtime comes of the item's step as a whole, so only an item with nothing left but waits hides it.
-  const hides = (at: Sighting): boolean => ran.items.some((i) => i.ref === at.item && i.decision !== 'skip' && !i.produced
+  const hides = (at: Sighting): boolean => ran.unread?.includes(at.item) === true || ran.items.some((i) => i.ref === at.item && i.decision !== 'skip' && !i.produced
     && (at.runtime === undefined ? waitsOnly(i.causes) : (i.causes ?? []).some((c) => c.wait !== undefined && c.runtime === at.runtime)));
   if (kind !== 'stalled') return reads(hides({ item: subject! }) ? 'silent' : 'absent');
-  if (!isStuck(ran)) return reads('absent');
+  if (ran.counts.produced > 0 || (!isStuck(ran) && !ran.unread)) return reads('absent');
   const hidden = (record.seenOn ?? []).filter(hides);
   const now = [...stageCauses(ran)].find(([key]) => faultFingerprint({ stage: ran.stage, kind, subject: stallSubject(ran.stage, key) }) === record.fingerprint);
   if (now) return reads('seen', sightings(now[1].seenOn, hidden));

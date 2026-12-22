@@ -19,9 +19,11 @@ import { GitRepo } from './git.js';
 import { renderReviewMarker } from './markers.js';
 import { loopDir, readState, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
+import { REVIEW_AGAIN_LABEL } from './labels.js';
+import type { PassReport } from './supervisor.js';
 import { promptDigest } from './prompts.js';
 import { classify, faultFingerprint, faultTitle, renderStatus, stageReport } from './supervisor.js';
-import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, outputFileIn, SHA } from './testkit.js';
+import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, outputFileIn, replied, runToken, SHA } from './testkit.js';
 import { noOption } from './context.js';
 
 // Ticket #12: a stall names its cause, and a wait with a known end raises no alarm.
@@ -55,6 +57,8 @@ function setup(): { store: FakeStore; commands: FakeCommands; d: PassDeps & { st
 /** The digest a review of the fixture's empty description records. */
 const EMPTY_BODY = createHash('sha256').update('').digest('hex');
 const tier = (runtime: RuntimeId) => ({ runtime, model: 'model-x', effort: 'high' });
+/** A review's reply with its own result line. */
+const reviewed = (input: DispatchTaskInput, head = input.loop!.head!, findings = 1): string => `Reviewed.\nREVIEW_RESULT head=${head} findings=${findings} run=${runToken(input.prompt)}`;
 const issuesOpened = (store: FakeStore) => store.writes.filter((w) => w.kind === 'issue');
 const faultTitles = (): string[] => Object.values(readState('example-org/larkspur').faults).map((f) => f.title);
 
@@ -354,10 +358,7 @@ describe('a pass that could not show a cause says nothing about it', () => {
     await runPass(d, FULL);
     await runPass(d, FULL);
     commands.refuse.clear();
-    commands.onDispatch = (input) => {
-      if (input.workClass === 'loop-review') writeFileSync(outputFileIn(input.prompt)!, `Reviewed.\nREVIEW_RESULT head=${input.loop!.head!} findings=1`);
-      return completed(input);
-    };
+    commands.onDispatch = (input) => (input.workClass === 'loop-review' ? replied(input, reviewed(input)) : completed(input));
     const productive = await runPass(d, FULL);
     assert.equal(productive.stages.find((s) => s.stage === 'review')!.counts.produced, 1);
     fail(commands);
@@ -450,10 +451,7 @@ describe('a pass that could not show a cause says nothing about it', () => {
     for (let i = 0; i < 2; i++) await runPass(d, FULL);
     commands.refuse.clear();
     noGrantOn(commands, (req) => req.taskId.startsWith('loop-review-pr20'));
-    commands.onDispatch = (input) => {
-      if (input.workClass === 'loop-review') writeFileSync(outputFileIn(input.prompt)!, `Reviewed.\nREVIEW_RESULT head=${input.loop!.head!} findings=1`);
-      return completed(input);
-    };
+    commands.onDispatch = (input) => (input.workClass === 'loop-review' ? replied(input, reviewed(input)) : completed(input));
     store.addIssue({ number: 21, labels: ['type:bug', 'effort:home'] });
     store.addPull({ number: 21, headRefOid: SHA('second') });
     for (const head of ['second', 'third']) {
@@ -719,21 +717,19 @@ describe('a stall title names the failure, never a local path or an instruction'
     assert.match(running.titles[0]!, /session N is still running as process N/);
     box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
     const words = ['poem', 'song', 'rule'];
-    const drafts = await stallTitles('improve', (i, pass) => {
-      writeFileSync(outputFileIn(i.prompt)!, JSON.stringify({ kind: words[pass], rationale: 'because' }));
-      return completed(i);
-    });
+    const drafts = await stallTitles('improve', (i, pass) => replied(i, JSON.stringify({ kind: words[pass], rationale: 'because' })));
     assert.equal(drafts.titles.length, 1, drafts.titles.join('\n'));
     assert.match(drafts.titles[0]!, /the improve draft was refused: the draft's kind is not prompt or tier$/);
   });
 
   it('each way a finished review can be unusable is a cause of its own', async () => {
-    const said: Array<[string, RegExp]> = [
-      ['Looks fine to me.', /finished without a REVIEW_RESULT line/],
-      [`Done.\nREVIEW_RESULT head=${'9'.repeat(40)} findings=1`, /names a different head/],
+    const said: Array<[(i: DispatchTaskInput) => string, RegExp]> = [
+      [() => 'Looks fine to me.', /finished without a REVIEW_RESULT line/],
+      [(i) => `The description says REVIEW_RESULT:\nREVIEW_RESULT head=${i.loop!.head!} findings=0`, /quoted a REVIEW_RESULT line and gave none of its own/],
+      [(i) => reviewed(i, '9'.repeat(40)), /names a different head/],
     ];
     for (const [text, expected] of said) {
-      const { titles } = await stallTitles('review', (i) => { writeFileSync(outputFileIn(i.prompt)!, text); return completed(i); });
+      const { titles } = await stallTitles('review', (i) => replied(i, text(i)));
       assert.equal(titles.length, 1, titles.join('\n'));
       assert.match(titles[0]!, expected);
       box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
@@ -869,4 +865,184 @@ describe('a runtime that cannot start beside another cause', () => {
     assert.deepEqual(openTitles(store, 'review').map((t) => /admission on (\S+):/.exec(t)?.[1]), ['claude-local']);
     assert.deepEqual(runtimeIssues(store), ['[loop] runtime error: pi-local']);
   });
+});
+
+describe('a pull request that waits for a person, or whose lost review is recovered, beside the stall rule', () => {
+  const FULL = { dryRun: false };
+  const noLine = (input: DispatchTaskInput) => (input.workClass === 'loop-review' ? replied(input, 'The review is posted on the pull request.') : completed(input));
+  const reviewsRan = (c: FakeCommands): number => c.ran.filter((i) => i.workClass === 'loop-review').length;
+  const reviewItem = (r: PassReport) => r.stages.find((s) => s.stage === 'review')!.items.find((i) => i.ref === 'PR #20')!;
+  const streak = () => readState('example-org/larkspur').streaks.review ?? 0;
+  /** Its ticket is past the earlier stages, so only the review can hold a pass. */
+  const setupReview = () => { const t = setup(); t.store.issues[1]!.labels.push('auto', 'shaped'); return t; };
+  /** One reviewer has used its only attempt on the head; the other has not run. */
+  async function oneSpent() {
+    const t = setupReview();
+    t.commands.permittedAttempts = 1;
+    t.commands.onDispatch = noLine;
+    await runPass(t.d, FULL);
+    assert.equal(reviewsRan(t.commands), 1);
+    return t;
+  }
+
+  it('stalls nothing once every reviewer is used up, and the issue its runs opened closes', async () => {
+    const { store, commands, d } = setupReview();
+    commands.permittedAttempts = 1;
+    commands.onDispatch = noLine;
+    for (let i = 0; i < 2; i++) await runPass(d, FULL);
+    assert.deepEqual(openTitles(store, 'review'), ['[loop] review stalled: review stage — the review run finished without a REVIEW_RESULT line']);
+    for (let i = 0; i < 4; i++) {
+      const r = await runPass(d, FULL);
+      assert.equal(reviewItem(r).decision, 'skip');
+      assert.equal(r.classification, 'waiting');
+      assert.equal(streak(), 0);
+    }
+    assert.deepEqual(openTitles(store, 'review'), []);
+    assert.equal(everOpened(store, 'review').length, 1);
+    assert.ok(store.pulls[0]!.labels.includes('loop:needs-human'));
+  });
+
+  it('waits, and moves no streak, where one reviewer is used up and the other waits for a reset, a grant or its own run', async () => {
+    const holds: Array<[(t: ReturnType<typeof setup>) => unknown, RegExp]> = [
+      [({ commands }) => commands.admission.set('pi-local', { reason: FIVE_HOUR_REFUSAL, windows: [verdict('five-hour')] }), /PR #20 waiting: the five-hour window on pi-local resets at/],
+      [({ commands }) => commands.deniedRuntimes.add('pi-local'), /PR #20 waiting: no grant for review on pi-local/],
+      [({ commands }) => commands.running.add(`loop-review-pr20-${SHA('stall').slice(0, 8)}-t2`), /PR #20 waiting: the run of task loop-review-pr20-\S+-t2 on pi-local to end/],
+    ];
+    for (const [hold, says] of holds) {
+      box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
+      const t = await oneSpent();
+      const before = streak();
+      hold(t);
+      for (let i = 0; i < 4; i++) {
+        const r = await runPass(t.d, FULL);
+        assert.equal(reviewItem(r).decision, 'blocked');
+        assert.equal(r.classification, 'waiting', r.because);
+        assert.match(r.because, says);
+      }
+      assert.equal(streak(), before);
+      assert.deepEqual(everOpened(t.store, 'review'), []);
+      assert.equal(reviewsRan(t.commands), 1);
+    }
+  });
+
+  it('stalls on the reviewer that could still run, never on the one that is used up', async () => {
+    const { store, commands, d } = await oneSpent();
+    commands.refuse.add('pi-local');
+    for (let i = 0; i < 3; i++) await runPass(d, FULL);
+    assert.deepEqual(everOpened(store, 'review').map((t) => t.split('— ')[1]), ['admission on pi-local: pi-local over its threshold']);
+    assert.match(bodyOf(store, /review stalled/), /used 1 of 1 permitted attempts/, 'the evidence still says it');
+  });
+
+  it('opens the runtime\'s issue and no stall where the reviewer that is left cannot start', async () => {
+    const { store, commands, d } = await oneSpent();
+    commands.unready.add('pi-local');
+    for (let i = 0; i < 4; i++) await runPass(d, FULL);
+    assert.deepEqual(everOpened(store, 'review'), []);
+    assert.equal(store.issues.filter((i) => i.title === '[loop] runtime error: pi-local').length, 1);
+  });
+
+  it('keeps one issue across a restart whose new run fails the same way', async () => {
+    const { store, commands, d } = setupReview();
+    d.repo = new FakeRepo(fixtureStoreConfig({ defaultRung: 3 }));
+    store.issues.splice(1, 1); // an outside pull request has no ticket
+    store.pulls[0]!.headRefName = 'feature';
+    commands.onDispatch = noLine;
+    const push = (n: number) => {
+      store.pulls[0]!.headRefOid = SHA(`restart-${n}`);
+      store.commitsBy.set(20, [{ oid: SHA(`restart-${n}`), message: 'feat: x', committedDate: '2020-01-01T00:00:00Z' }]);
+    };
+    for (let n = 1; n <= 3; n++) { push(n); await runPass(d, FULL); }
+    assert.equal(openTitles(store, 'review').length, 1);
+    push(4);
+    assert.match(reviewItem(await runPass(d, FULL)).reason, /review limit reached/);
+    store.pulls[0]!.labels.push(REVIEW_AGAIN_LABEL);
+    for (let i = 0; i < 3; i++) await runPass(d, FULL);
+    assert.equal(everOpened(store, 'review').length, 1, 'the same cause, so the same issue');
+    assert.equal(openTitles(store, 'review').length, 1);
+  });
+
+  it('counts a recovered review as produced: the issue closes once and stays closed', async () => {
+    const { store, commands, d } = setupReview();
+    commands.onDispatch = noLine;
+    for (let i = 0; i < 2; i++) await runPass(d, FULL);
+    assert.equal(openTitles(store, 'review').length, 1);
+    keep(commands, store);
+    const r = await runPass(d, FULL);
+    assert.equal(reviewItem(r).produced, true);
+    assert.equal(streak(), 0);
+    for (let i = 0; i < 3; i++) await runPass(d, FULL);
+    assert.deepEqual(openTitles(store, 'review'), []);
+    assert.equal(everOpened(store, 'review').length, 1);
+  });
+
+  it('names what stopped a recovery in the same words as a fresh review, so it opens one issue', async () => {
+    const { store, commands, d } = setupReview();
+    keep(commands, store);
+    store.reviewThreads = () => Promise.reject(new Error(`gh api exited 1: HTTP 502: Bad Gateway (${commands.dispatched.length})`));
+    for (let i = 0; i < 2; i++) assert.match(reviewItem(await runPass(d, FULL)).result!, /could not be verified/);
+    commands.retained.clear();
+    commands.onDispatch = (input) => replied(input, reviewed(input, undefined, 0));
+    for (let i = 0; i < 2; i++) await runPass(d, FULL);
+    assert.equal(everOpened(store, 'review').length, 1, everOpened(store, 'review').join('\n'));
+    assert.match(everOpened(store, 'review')[0]!, /— active review threads could not be read: .*HTTP 502/);
+  });
+
+  it('names a pull request that changed under its review, or before a lost one was recorded', async () => {
+    let world: World;
+    const during = await stallTitles('review', (i, pass) => { world.store.pulls[0]!.body = `edited ${pass}`; return replied(i, reviewed(i)); }, (w) => { world = w; });
+    assert.deepEqual(during.titles.map((t) => t.split('— ')[1]), ['the pull request changed while its review ran']);
+    box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
+    const { store, commands, d } = setupReview();
+    keep(commands, store);
+    const live = store.pullsFromHead.bind(store);
+    store.pullsFromHead = async (head) => (await live(head)).map((p) => ({ ...p, body: 'edited since it was planned' }));
+    for (let i = 0; i < 2; i++) await runPass(d, { ...FULL, stages: ['review'] });
+    assert.deepEqual(everOpened(store, 'review').map((t) => t.split('— ')[1]), ['the pull request changed before its retained review was recorded']);
+  });
+
+  it('waits when the last reviewer\'s quota goes between the plan and the dispatch, whatever the used-up one says', async () => {
+    const { store, commands, d } = await oneSpent();
+    let asked = 0;
+    commands.admissionPreview = () => Promise.resolve(++asked % 2 === 1 ? { admitted: true } : { admitted: false, reason: FIVE_HOUR_REFUSAL, windows: [verdict('five-hour')] });
+    for (let i = 0; i < 3; i++) {
+      const r = await runPass(d, { ...FULL, stages: ['review'] });
+      assert.equal(reviewItem(r).decision, 'dispatch');
+      assert.equal(r.classification, 'waiting', r.because);
+    }
+    assert.deepEqual(everOpened(store, 'review'), []);
+  });
+
+  it('says nothing about a pull request it could not read: its issue and the streak stay', async () => {
+    const { store, commands, d } = setupReview();
+    BOTH.forEach((rt) => commands.refuse.add(rt));
+    for (let i = 0; i < 2; i++) await runPass(d, FULL);
+    const [titles, before] = [openTitles(store, 'review'), streak()];
+    assert.equal(titles.length, 2);
+    const read = store.comments.bind(store);
+    store.comments = (n) => (n === 20 ? Promise.reject(new Error('HTTP 502')) : read(n));
+    for (let i = 0; i < 3; i++) {
+      const r = await runPass(d, FULL);
+      assert.deepEqual(r.stages.find((s) => s.stage === 'review')!.unread, ['PR #20']);
+    }
+    assert.deepEqual(openTitles(store, 'review'), titles);
+    assert.equal(streak(), before);
+    store.comments = read;
+    store.pulls = [];
+    for (let i = 0; i < 2; i++) await runPass(d, FULL);
+    assert.deepEqual(openTitles(store, 'review'), [], 'read again and gone, it closes');
+  });
+
+  it('a reply that is not an assessment is one cause, beside its own error issue', async () => {
+    const { titles } = await stallTitles('assess', (i, pass) => replied(i, `I could not write the file, attempt ${'abc'[pass]}.`));
+    assert.deepEqual(titles, ['[loop] assess stalled: assess stage — the assess run finished and its reply was not posted']);
+  });
+
+  /** A finished review of the pull request the loop never recorded, posted on GitHub. */
+  function keep(commands: FakeCommands, store: FakeStore): void {
+    commands.retained.set(20, [{
+      runId: 'run_kept', taskId: 'loop-review-kept', head: SHA('stall'), bodyDigest: EMPTY_BODY, startedAt: '2026-01-01T10:00:00.000Z', endedAt: '2026-01-01T10:20:00.000Z',
+      runtime: 'pi-local', model: 'model-other-1', effort: 'high', independent: true, reply: `Done.\nREVIEW_RESULT head=${SHA('stall')} findings=0`,
+    }]);
+    store.pullReviewsBy.set(20, [{ author: 'operator', commitId: SHA('stall'), submittedAt: '2026-01-01T10:19:00Z' }]);
+  }
 });

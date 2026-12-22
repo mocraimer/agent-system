@@ -8,7 +8,7 @@ import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { attemptEvidencePins } from '../core/run.js';
 import { promptDigest, promptTemplate } from '../loop/prompts.js';
-import { completed, outputFileIn, SHA } from '../loop/testkit.js';
+import { completed, replied, SHA } from '../loop/testkit.js';
 import { CaseError, freezeIncidentCase, latestIncidentSuite } from './cases.js';
 import { compareConfigurations, freezeSuite, getSuite, listTrials, OracleError } from './oracle.js';
 import { parseConfiguration, renderConfiguration, ReplayError, replaySuite } from './replay-run.js';
@@ -78,8 +78,7 @@ describe('a frozen case replays against a configuration and records a trial', ()
     removeWorktree: () => Promise.resolve(),
   };
   const reviewing = (finding: string) => (input: DispatchTaskInput) => {
-    writeFileSync(outputFileIn(input.prompt) ?? join(scratch, 'none.md'), `1. [high] ${finding}\n`, 'utf8');
-    return Promise.resolve(completed(input));
+    return Promise.resolve(replied(input, `1. [high] ${finding}\n`));
   };
 
   it('reopens and replays an interrupted incident without rewriting its provenance or claiming its draft was delivered', async () => {

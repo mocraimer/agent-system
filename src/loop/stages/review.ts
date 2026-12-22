@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import type { RuntimeId } from '../../core/authority.js';
 import type { ReviewerRelationship } from '../../eval/scorecard.js';
 import {
-  authorFamily, heldBy, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, whyNot, neverStarted, noResult,
+  authorFamily, eachPull, heldBy, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
   worktreeDir,
 } from '../context.js';
 import type { Unavailable } from '../context.js';
-import type { Comment, PullCommit, PullRequest, StoreReader } from '../github.js';
+import type { Comment, PullCommit, PullRequest, PullReview, StoreReader } from '../github.js';
 import {
   LOOP_SIGNATURE, markerAt, newestReview, newestReviewRestart, parseFixMarkers, parseReviewMarkers, renderReviewMarker, reviewMatchesBody,
 } from '../markers.js';
@@ -14,10 +14,12 @@ import type { Family, LoopPolicy, ReviewTier } from '../policy.js';
 import { familyOf, optionalNumericLimit, reviewTiersFor, rung, tierLabel } from '../policy.js';
 import { reviewPrompt } from '../prompts.js';
 import { renderReviewComment, reviewNext, reviewSummary } from '../review-comment.js';
-import type { ActResult, Fault, HeldBy, Item, PassContext, StagePlan } from '../types.js';
+import { newResultToken, parseReviewResult } from '../review-result.js';
+import type { ReviewResult } from '../review-result.js';
+import type { ActResult, Fault, HeldBy, Item, PassContext, RetainedReview, StagePlan } from '../types.js';
 import { causeKey, passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
-import { REVIEW_AGAIN_LABEL, STATUS_SKIPPED, STATUS_STOPPED, STATUS_WORKING } from '../labels.js';
+import { REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
 const REVIEW_ACTIONS = ['review'] as const;
@@ -43,20 +45,7 @@ export function parseFindings(review: string): ParsedFinding[] {
   return out;
 }
 
-export interface ReviewResult {
-  head: string;
-  findings: number;
-}
-
-/** The live `/review-pr` wrapper's completion line. */
-export function parseReviewResult(review: string): ReviewResult | undefined {
-  const line = review.trimEnd().split(/\r?\n/).at(-1)?.trim();
-  const match = line ? /^REVIEW_RESULT\s+head=([0-9a-f]{7,64})\s+findings=(\d+)$/.exec(line) : undefined;
-  if (!match) return undefined;
-  const findings = Number(match[2]);
-  if (!Number.isSafeInteger(findings)) return undefined;
-  return { head: match[1]!, findings };
-}
+const digestOf = (body: string): string => createHash('sha256').update(body).digest('hex');
 
 /** The Loop limits rows that bound the loop's reviews of a pull request it did not open. */
 export const OUTSIDE_REVIEWS_ROW = 'reviews per outside pull request';
@@ -105,7 +94,7 @@ async function outsideHold(
     const since = restart ? ` since the restart at ${short(restart.head)}` : '';
     const asked = (pr.labels ?? []).includes(REVIEW_AGAIN_LABEL);
     return {
-      owner: STATUS_STOPPED,
+      owner: STATUS_NEEDS_HUMAN,
       reason: `review limit reached (${counted}/${rules.reviews}): the loop did not open this pull request and has run ${counted} reviews of it${since}; `
         + `left for a person — ${asked ? `${REVIEW_AGAIN_LABEL} is on it, and the next real pass restarts the count` : `the ${REVIEW_AGAIN_LABEL} label allows ${rules.reviews} more`}`,
     };
@@ -162,6 +151,9 @@ export async function markerStanding(
 }
 
 const independentOf = (tier: ReviewTier, author: Family): boolean => familyOf(tier.runtime) !== author;
+/** Independent rows first, in the table's order; the author's family only after all of them. */
+const independentFirst = (tiers: ReviewTier[], author: Family): ReviewTier[] =>
+  [...tiers.filter((t) => independentOf(t, author)), ...tiers.filter((t) => !independentOf(t, author))];
 const REVIEW_PR_MARKER = /<!--\s*manifest-dev:review-pr(?:\s|--)/;
 const JUDGMENT_MARKER = /<!--\s*manifest-dev:review-pr\s+judgment(?:\s|--)/;
 
@@ -191,15 +183,16 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
 
   const pulls = ctx.pulls.filter((p) => p.baseRefName === ctx.base).sort((a, b) => a.number - b.number);
   const outside = outsideReviewRules(ctx.policy);
-  for (const pr of pulls) {
+  const recovering = new Set<string>();
+  await eachPull(plan, pulls, async (pr) => {
     const ref = `PR #${pr.number}`;
     const stopLine = await stopLineOfPull(ctx, pr);
     const skip = (reason: string, owner?: StatusLabel): void => {
       plan.items.push({ ref, stopLine, decision: { kind: 'skip', reason, ...(owner ? { owner } : {}) } });
     };
-    if (stopLine.labels.includes(HUMAN_LABEL)) { skip('carries HUMAN — not store-defined, left for the operator', STATUS_SKIPPED); continue; }
-    if (pr.isDraft) { skip('draft', STATUS_SKIPPED); continue; }
-    if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`, STATUS_STOPPED); continue; }
+    if (stopLine.labels.includes(HUMAN_LABEL)) { skip('carries HUMAN — not store-defined, left for the operator', STATUS_SKIPPED); return; }
+    if (pr.isDraft) { skip('draft', STATUS_SKIPPED); return; }
+    if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`, STATUS_READY); return; }
 
     const comments = await ctx.comments(pr.number);
     const newest = newestReview(comments);
@@ -230,11 +223,12 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
     }
 
     const { family, basis } = await authorFamily(ctx, pr);
-    const tiers = reviewTiersFor(ctx.policy, family);
+    const tiers = independentFirst(reviewTiersFor(ctx.policy, family), family);
     const taskBase = `loop-review-pr${pr.number}-${short(head)}`;
 
+    let notIndependent: ({ reason: string; causes: BlockCause[] } & HeldBy) | undefined;
     if (newest && markerAt(newest, head) && !needsFreshReview) {
-      if (newest.independent) { skip(`reviewed at head (findings=${newest.findings})`); continue; }
+      if (newest.independent) { skip(`reviewed at head (findings=${newest.findings})`); return; }
       // Reviewed at head, but not independently. That stands only while no
       // independent tier is reachable; once one is, the review is redone by it.
       const reachable = await firstReachable(ctx, tiers.filter((t) => independentOf(t, family)), taskBase);
@@ -252,15 +246,61 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
         });
       }
       if (!reachable.tier) {
-        plan.items.push({ ref, stopLine, decision: { kind: 'blocked', reason: `reviewed at head, not independent; no independent tier reachable (${reachable.reasons.join('; ')})`, causes: reachable.causes, ...reachable.held } });
-        continue;
+        const { causes, held } = reachable;
+        notIndependent = { reason: `reviewed at head, not independent; no independent tier reachable (${reachable.reasons.join('; ')})`, causes, ...held };
       }
     }
 
-    // Only a pull request the loop did not open: its author may push after every review.
-    if (ticketOf(pr) === undefined) {
+    // A run that finished its review and whose result this loop lost is recorded from what it
+    // retained, with no new run. One answered since by a fix round reviewed what that answer replaced.
+    let unadopted: string | undefined;
+    if (!answeredWithoutCode) {
+      const found = await retainedResult(ctx, pr, tiers, family);
+      if (found.kind === 'adopt') {
+        recovering.add(ref);
+        plan.items.push({
+          ref, stopLine,
+          decision: { kind: 'dispatch', detail: `recover the retained review of run ${found.run.runId} at ${short(head)} (findings=${found.result.findings}); no new run` },
+          act: () => adoptReview(ctx, pr, { head, body: pr.body }, family, found.run, found.result, stopLine.workType, stopLine.rung),
+        });
+        return;
+      }
+      if (found.kind === 'unrecorded') unadopted = found.reason;
+    }
+
+    // Only a pull request the loop did not open: its author may push after every review. A review
+    // that waits for an independent tier is a redo, which neither the limit nor the wait bounds.
+    if (ticketOf(pr) === undefined && notIndependent === undefined) {
       const hold = await outsideHold(ctx, pr, comments, outside);
-      if (hold) { skip(hold.reason, hold.owner); continue; }
+      if (hold) { skip(hold.reason, hold.owner); return; }
+    }
+
+    // A tier that already ran this review, or may still be running it, is not one that could not be
+    // reached, so the author's family does not stand in for it. Where every tier allowed to review the
+    // head is in that state only a person moves it on; where one merely cannot start now, the loop waits.
+    const independents = tiers.filter((t) => independentOf(t, family));
+    const allowed = independents.length > 0 ? independents : tiers;
+    const held = allowed.map((t) => heldTier(ctx, t, taskBase));
+    if (held.some((h) => h !== undefined)) {
+      const { tier, reasons, causes, held: notReady } = await firstReachable(ctx, allowed.filter((_, i) => held[i] === undefined), taskBase);
+      const refusals = [...reasons];
+      const why = held.map((h) => h?.why ?? refusals.shift()).join('; ');
+      // A tier only a person moves on is in the reason and not among the causes: what the pull request
+      // still waits for, and may stall on, is the tiers that can come back by themselves.
+      const waits = { causes: [...causes, ...held.flatMap((h) => h?.causes ?? [])], ...notReady };
+      if (!tier && held.every((h) => h?.person)) {
+        skip(`no review can run at ${short(head)}: ${why}${unadopted ? `; ${unadopted}` : ''}; a person can: push a new commit, or review and merge it themselves`, STATUS_NEEDS_HUMAN);
+        return;
+      }
+      if (!tier && notIndependent === undefined) {
+        plan.items.push({ ref, stopLine, decision: { kind: 'blocked', reason: `no review can start at ${short(head)} now: ${why}${unadopted ? `; ${unadopted}` : ''}`, ...waits } });
+        return;
+      }
+      if (!tier && notIndependent !== undefined) notIndependent = { reason: notIndependent.reason, ...waits };
+    }
+    if (notIndependent !== undefined) {
+      plan.items.push({ ref, stopLine, decision: { kind: 'blocked', ...notIndependent } });
+      return;
     }
 
     // When the newest loop review sits at an older head — whoever pushed since — or a fix round
@@ -273,20 +313,20 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
     const item: Item = {
       ref,
       stopLine,
-      decision: { kind: 'dispatch', detail: `${newest ? `last reviewed at ${short(newest.sha)}` : 'never reviewed'}; author ${family} (${basis})` },
+      decision: { kind: 'dispatch', detail: `${newest ? `last reviewed at ${short(newest.sha)}` : 'never reviewed'}; author ${family} (${basis})${unadopted ? `; ${unadopted}` : ''}` },
     };
     item.act = () => reviewOne(ctx, pr, family, tiers, taskBase, stopLine.workType, stopLine.rung, priorContext);
     plan.items.push(item);
-  }
+  });
 
   // A dry run says which tier each review would go to, or why none can.
   if (ctx.options.dryRun) {
     for (const item of plan.items) {
-      if (item.decision.kind !== 'dispatch') continue;
+      if (item.decision.kind !== 'dispatch' || recovering.has(item.ref)) continue;
       const pr = pulls.find((p) => `PR #${p.number}` === item.ref)!;
       const { family } = await authorFamily(ctx, pr);
-      const tiers = reviewTiersFor(ctx.policy, family);
-      const reachable = await firstReachable(ctx, tiers, `loop-review-pr${pr.number}-${short(pr.headRefOid)}`);
+      const taskBase = `loop-review-pr${pr.number}-${short(pr.headRefOid)}`;
+      const reachable = await firstReachable(ctx, independentFirst(reviewTiersFor(ctx.policy, family), family), taskBase);
       item.decision = reachable.tier
         ? { kind: 'dispatch', detail: `${item.decision.detail}; would review on ${tierLabel(reachable.tier)}, independent=${independentOf(reachable.tier, family) ? 'yes' : 'no'}` }
         : { kind: 'blocked', reason: `tier unavailable: ${reachable.reasons.join('; ')}`, causes: reachable.causes, ...reachable.held };
@@ -309,15 +349,204 @@ async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: s
   return { reasons, causes, held: heldBy(refused) };
 }
 
+interface HeldTier {
+  why: string;
+  /** False where the run is only recorded as running: it settles by itself. */
+  person: boolean;
+  /** What the pull request waits for, where that is not a person. */
+  causes?: BlockCause[];
+}
+
+/**
+ * Whether this tier spent its permitted attempts at this head or has a run there that may still be
+ * going, read from the task's own runs. Never from an authority refusal: a grant whose window is full
+ * says only that, and hides that the attempts are gone.
+ */
+function heldTier(ctx: PassContext, tier: ReviewTier, taskBase: string): HeldTier | undefined {
+  const taskId = `${taskBase}-t${tier.order}`;
+  const { used, permitted, unconfirmed } = ctx.commands.attempts(tierRequest(ctx, 'review', tier, taskId, [...REVIEW_ACTIONS]));
+  if (permitted !== undefined && used >= permitted) return { why: `${tierLabel(tier)} used ${used} of ${permitted} permitted attempts`, person: true };
+  if (unconfirmed) {
+    return {
+      person: true,
+      why: `${tierLabel(tier)} waits on a run of task ${taskId} nobody has confirmed stopped (\`agentsys status --task ${taskId}\` finds it; once it has stopped, `
+        + `${tier.runtime === 'pi-local' ? '`agentsys resolve-pi`' : '`agentsys recover`'} settles it)`,
+    };
+  }
+  if (!ctx.commands.inFlight(taskId)) return undefined;
+  const why = `${tierLabel(tier)} has a run of task ${taskId} still going`;
+  return { why, person: false, causes: [{ key: `a review run is still going on ${tier.runtime}`, detail: why, runtime: tier.runtime, wait: { on: 'run', what: `the run of task ${taskId} on ${tier.runtime} to end` } }] };
+}
+
+type Retained =
+  | { kind: 'adopt'; run: RetainedReview; result: ReviewResult }
+  | { kind: 'unrecorded'; reason: string }
+  | { kind: 'none' };
+
+/** How long after a run ends its review may still reach GitHub, clock differences included. */
+const POSTED_WITHIN_MS = 5 * 60_000;
+
+/**
+ * Whether this GitHub review is the one a run posted: submitted, by the loop's account, against that
+ * head, while the run was going or shortly after. The loop writes as its operator, so a review the
+ * operator submits by hand at that head inside that window looks the same.
+ */
+const postedBy = (run: RetainedReview, login: string, head: string) => (r: PullReview): boolean => {
+  const at = Date.parse(r.submittedAt ?? ''); // not a number while unsubmitted, which fails both bounds
+  return r.author === login && r.commitId.toLowerCase() === head
+    && at >= Date.parse(run.startedAt) && at <= Date.parse(run.endedAt) + POSTED_WITHIN_MS;
+};
+
+/**
+ * A completed review run of this exact head and description whose reply reports a result the loop
+ * never recorded, with the review it posted present on GitHub. A run whose result was recorded, one of
+ * another head or description, one whose reply holds no result line of its own, a same-family run where
+ * an independent tier exists, and one whose review GitHub does not show are never adopted.
+ */
+async function retainedResult(ctx: PassContext, pr: PullRequest, tiers: ReviewTier[], family: Family): Promise<Retained> {
+  const head = pr.headRefOid.toLowerCase();
+  const independentExists = tiers.some((t) => independentOf(t, family));
+  const finished = ctx.commands.retainedReviews(ctx.slug, pr.number, { head, bodyDigest: digestOf(pr.body) }).reverse().flatMap((run) => {
+    const result = run.independent === true || !independentExists ? parseReviewResult(run.reply ?? '', run.token) : undefined;
+    return result && head.startsWith(result.head) ? [{ run, result }] : [];
+  });
+  if (finished.length === 0) return { kind: 'none' };
+  const said = `run ${finished[0]!.run.runId} finished a review at ${short(head)}, but`;
+  let login: string;
+  let reviews: PullReview[];
+  try {
+    login = await ctx.viewerLogin();
+    reviews = await ctx.store.pullReviews(pr.number);
+  } catch (err) {
+    return { kind: 'unrecorded', reason: `${said} whether its review is on GitHub could not be read (${err instanceof Error ? err.message : String(err)}), so its result is not recorded` };
+  }
+  const proven = finished.find(({ run }) => reviews.some(postedBy(run, login, head)));
+  return proven
+    ? { kind: 'adopt', ...proven }
+    : { kind: 'unrecorded', reason: `${said} no review ${login} submitted at that head during the run is on the pull request, so its result is not recorded` };
+}
+
+async function adoptReview(
+  ctx: PassContext, pr: PullRequest, planned: { head: string; body: string }, family: Family, run: RetainedReview, review: ReviewResult,
+  workType: string, stopLine: number,
+): Promise<ActResult> {
+  const live = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
+  if (live?.headRefOid !== planned.head || live.body !== planned.body) {
+    return { produced: false, summary: 'PR changed before the retained review was recorded', blocked: 'description or head changed; review the current PR in a new pass',
+      causes: [stageCause('the pull request changed before its retained review was recorded', run)] };
+  }
+  return recordResult(ctx, pr, {
+    ...planned, family, workType, stopLine, review, text: run.reply!, taskId: run.taskId, runId: run.runId,
+    runtime: run.runtime, model: run.model, effort: run.effort, independent: run.independent ?? false,
+    tierText: `${run.model}·${run.effort} on ${run.runtime}`, reviewerId: `${run.runtime}:${run.model}:${run.sessionId ?? run.runId}`,
+    ...(run.observedModel ? { observedModel: run.observedModel } : {}),
+    before: [], how: `recovered from run ${run.runId}'s retained reply, with no new run`,
+  });
+}
+
+interface Recording {
+  /** The head and description the review was given, as they were when it was planned. */
+  head: string;
+  body: string;
+  family: Family;
+  workType: string;
+  stopLine: number;
+  review: ReviewResult;
+  text: string;
+  taskId: string;
+  runId?: string;
+  runtime: ReviewTier['runtime'];
+  model: string;
+  effort: string;
+  independent: boolean;
+  tierText: string;
+  reviewerId: string;
+  observedModel?: string;
+  /** The tiers passed over before this one ran, as evidence. */
+  before: BlockCause[];
+  /** How the result reached the loop, for the pass log. */
+  how: string;
+}
+
+/**
+ * Record a review result the loop accepted: check a clean count against open review threads, post
+ * the loop's handoff comment and write the scorecard. The pull request must still be at the head and
+ * description reviewed.
+ */
+async function recordResult(ctx: PassContext, pr: PullRequest, r: Recording): Promise<ActResult> {
+  const faults: Fault[] = [];
+  const { head } = r;
+  let findings = r.review.findings;
+  if (findings === 0) {
+    try {
+      findings = await verifiedFindingCount(ctx, pr);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      return {
+        produced: false,
+        summary: 'the /review-pr run reported a clean result, but active review threads could not be verified',
+        blocked: why,
+        causes: [...passedOver(r.before), { key: `active review threads could not be read: ${causeKey(why)}`, detail: `${tierLabel(r)}: ${why}`, runtime: r.runtime }],
+        faults,
+      };
+    }
+  }
+  const live = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
+  if (live?.headRefOid !== head || live.body !== r.body) {
+    return { produced: false, summary: 'PR changed during review', blocked: 'description or head changed; the review result was not recorded',
+      causes: [...passedOver(r.before), stageCause('the pull request changed while its review ran', r)], faults };
+  }
+  const reviewer = `${r.model}·${r.effort}`;
+  // `/review-pr` owns the substantive GitHub review. This comment is only
+  // the loop's durable handoff to fix/merge, carrying its cycle summary and
+  // the fields those stages need without masquerading as another review.
+  const body = renderReviewComment({
+    verdict: { head: short(head), findings, independent: r.independent, reviewer },
+    summary: r.text,
+    next: reviewNext({
+      findings, independent: r.independent, outside: ticketOf(pr) === undefined, draft: pr.isDraft, human: (pr.labels ?? []).includes(HUMAN_LABEL),
+      stopLine: r.stopLine, fixRung: rung(ctx.policy, 'clean').number, mergeRung: rung(ctx.policy, 'dev').number,
+    }),
+    marker: renderReviewMarker({ sha: head, findings, independent: r.independent, reviewer, bodyDigest: digestOf(r.body) }),
+    signature: `— ${reviewer} on ${r.runtime}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
+  });
+  const commentId = await ctx.store.createComment(pr.number, body);
+
+  // Whatever the table says, what ran is what the scorecard reports; a run whose
+  // observed model is not the tier's is a dispatch the table does not carry.
+  if (r.observedModel && r.observedModel !== 'unknown' && r.observedModel !== r.model) {
+    faults.push({
+      stage: 'review', kind: 'breach', subject: `PR #${pr.number}`,
+      detail: `the review ran on ${r.observedModel}, which is not the tier the store configuration names`,
+      evidence: `dispatched ${r.tierText}; run ${r.runId} observed ${r.observedModel}`,
+    });
+  }
+
+  const relationship: ReviewerRelationship = r.independent ? 'independent' : 'not-independent';
+  ctx.commands.recordReview(r.taskId, {
+    author: `${r.family}-family author of PR #${pr.number}`,
+    reviewer: { id: r.reviewerId, relationship },
+    source: `https://github.com/${ctx.slug}/pull/${pr.number}`,
+    head,
+    findings: [],
+    findingCount: findings,
+  });
+  ctx.commands.recordLoop(r.taskId, {
+    stage: 'review', item: `PR #${pr.number}`, workType: r.workType, stopLine: r.stopLine, head, bodyDigest: digestOf(r.body), independent: r.independent, findings, wrote: `comment ${commentId}`,
+  }, r.runId);
+  return { produced: true, summary: `/review-pr completed; loop record comment ${commentId}: findings=${findings} on ${r.tierText} — ${r.how}`, faults };
+}
+
 async function reviewOne(
   ctx: PassContext, pr: PullRequest, family: Family, tiers: ReviewTier[], taskBase: string, workType: string, stopLine: number,
   priorContext?: { reviewBody: string; head: string; answer?: string },
 ): Promise<ActResult> {
   const head = pr.headRefOid;
-  const bodyDigest = createHash('sha256').update(pr.body).digest('hex');
+  const body = pr.body;
+  const bodyDigest = digestOf(body);
   const unchanged = async (): Promise<boolean> => {
     const live = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
-    return live?.headRefOid === head && live.body === pr.body;
+    return live?.headRefOid === head && live.body === body;
   };
   const dir = worktreeDir(ctx, `review-${pr.number}`);
   await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`, ctx.base]);
@@ -325,22 +554,41 @@ async function reviewOne(
   const faults: Fault[] = [];
   try {
     const unreachable: string[] = [];
-    const held = new Set<RuntimeId>();
+    const notReady = new Set<RuntimeId>();
+    /** What a later pass could still get past, which is what this item stalls on. */
     const causes: BlockCause[] = [];
-    // Independent rows first, in the table's order; the author's family only after all of them.
-    const ordered = [...tiers.filter((t) => independentOf(t, family)), ...tiers.filter((t) => !independentOf(t, family))];
-    for (const tier of ordered) {
+    /** The tiers that cannot run this review again by themselves: evidence, since the plan says who moves them. */
+    const aside: BlockCause[] = [];
+    for (const tier of tiers) {
       if (!await unchanged()) {
         return { produced: false, summary: 'PR changed before review dispatch', blocked: 'description or head changed; review the current PR in a new pass',
-          causes: [...passedOver(causes), stageCause('the pull request changed before its review started', tier)], faults };
+          causes: [...passedOver([...aside, ...causes]), stageCause('the pull request changed before its review started', tier)], faults };
+      }
+      const spent = heldTier(ctx, tier, taskBase);
+      if (spent) {
+        unreachable.push(spent.why);
+        aside.push({ key: `no further run on ${tier.runtime}`, detail: spent.why, runtime: tier.runtime });
+        causes.push(...(spent.causes ?? []));
+        continue;
       }
       const independent = independentOf(tier, family);
+      const held = independent ? [] : tiers.filter((t) => independentOf(t, family) && heldTier(ctx, t, taskBase) !== undefined);
+      if (held.length > 0) {
+        return {
+          produced: false,
+          summary: `no independent tier could run, and the author's own family may not stand in for ${held.map(tierLabel).join(', ')}, which already ran this review or may still be running it`,
+          blocked: `tier unavailable: ${unreachable.join('; ')}`,
+          causes, ...(notReady.size > 0 ? { heldBy: [...notReady] } : {}),
+          faults,
+        };
+      }
       const taskId = `${taskBase}-t${tier.order}`;
       const out = outputPath(ctx, taskId);
+      const token = newResultToken();
       const result = await runModel(ctx, {
-        outputPath: out, loop: { stage: 'review', item: `PR #${pr.number}`, workType, stopLine, head, bodyDigest, independent },
+        outputPath: out, loop: { stage: 'review', item: `PR #${pr.number}`, workType, stopLine, head, bodyDigest, independent, resultToken: token },
         stage: 'review', template: 'review', tier, taskId, cwd: dir, actions: [...REVIEW_ACTIONS], entry: 'review-pr', timeoutMs: REVIEW_TIMEOUT_MS,
-        prompt: reviewPrompt({ repo: ctx.slug, pr: { number: pr.number, title: pr.title, body: pr.body, base: ctx.base }, head, outputPath: out,
+        prompt: reviewPrompt({ repo: ctx.slug, pr: { number: pr.number, title: pr.title, body: pr.body, base: ctx.base }, head, resultToken: token,
           ...(priorContext ? { previousReviewBody: priorContext.reviewBody, previousHead: priorContext.head } : {}),
           ...(priorContext?.answer ? { fixAnswer: priorContext.answer } : {}) }),
       });
@@ -354,28 +602,31 @@ async function reviewOne(
         const why = noResult('review', tier, result).causes;
         if (neverStarted(result)) {
           causes.push(...why);
-          for (const runtime of result.heldBy ?? []) held.add(runtime);
+          for (const runtime of result.heldBy ?? []) notReady.add(runtime);
           continue;
         }
         return {
           produced: false, summary: `the review on ${tierLabel(tier)} ran and produced nothing`, blocked: `review failed: ${whyNot(result)}`,
-          causes: [...passedOver(causes), ...why], faults,
+          causes: [...passedOver([...aside, ...causes]), ...why], faults,
         };
       }
       // The run finished, so what it left is the cause; the tiers before it that could not start stay in the evidence.
-      const unusable = (key: string): BlockCause[] => [...passedOver(causes), stageCause(key, tier)];
+      const unusable = (key: string): BlockCause[] => [...passedOver([...aside, ...causes]), stageCause(key, tier)];
 
-      const review = parseReviewResult(text);
+      const review = parseReviewResult(text, token);
       if (!review) {
+        const quoted = parseReviewResult(text) !== undefined;
         return {
           produced: false,
-          summary: 'the /review-pr run finished without a REVIEW_RESULT line',
-          blocked: 'review output must end with a full-head REVIEW_RESULT line',
-          causes: unusable('the review run finished without a REVIEW_RESULT line'),
+          summary: quoted
+            ? 'the /review-pr run\'s reply holds a REVIEW_RESULT line, but none with this run\'s own token; a line it quoted is not its result'
+            : 'the /review-pr run finished without a REVIEW_RESULT line',
+          blocked: 'the review reply must carry a REVIEW_RESULT line with the run\'s own token',
+          causes: unusable(quoted ? 'the review run quoted a REVIEW_RESULT line and gave none of its own' : 'the review run finished without a REVIEW_RESULT line'),
           faults,
         };
       }
-      if (!head.toLowerCase().startsWith(review.head.toLowerCase())) {
+      if (!head.toLowerCase().startsWith(review.head)) {
         return {
           produced: false,
           summary: `the /review-pr result names ${short(review.head)}, not the checked-out head ${short(head)}`,
@@ -384,69 +635,17 @@ async function reviewOne(
           faults,
         };
       }
-
-      let findings = review.findings;
-      if (findings === 0) {
-        try {
-          findings = await verifiedFindingCount(ctx, pr);
-        } catch (err) {
-          const why = err instanceof Error ? err.message : String(err);
-          return {
-            produced: false,
-            summary: 'the /review-pr run reported a clean result, but active review threads could not be verified',
-            blocked: why,
-            causes: [...passedOver(causes), { key: `active review threads could not be read: ${causeKey(why)}`, detail: `${tierLabel(tier)}: ${why}`, runtime: tier.runtime }],
-            faults,
-          };
-        }
-      }
-      if (!await unchanged()) {
-        return { produced: false, summary: 'PR changed during review', blocked: 'description or head changed; the review result was not recorded',
-          causes: unusable('the pull request changed while its review ran'), faults };
-      }
-      const reviewer = `${tier.model}·${tier.effort}`;
-      // `/review-pr` owns the substantive GitHub review. This comment is only
-      // the loop's durable handoff to fix/merge, carrying its cycle summary and
-      // the fields those stages need without masquerading as another review.
-      const body = renderReviewComment({
-        verdict: { head: short(head), findings, independent, reviewer },
-        summary: text,
-        next: reviewNext({
-          findings, independent, outside: ticketOf(pr) === undefined, draft: pr.isDraft, human: (pr.labels ?? []).includes(HUMAN_LABEL),
-          stopLine, fixRung: rung(ctx.policy, 'clean').number, mergeRung: rung(ctx.policy, 'dev').number,
-        }),
-        marker: renderReviewMarker({ sha: head, findings, independent, reviewer, bodyDigest }),
-        signature: `— ${reviewer} on ${tier.runtime}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
+      const fellBack = independent ? '' : `not independent; every independent tier was unreachable (${unreachable.join('; ')})`;
+      return recordResult(ctx, pr, {
+        head, body, family, workType, stopLine, review, text, taskId, ...(result.run?.id ? { runId: result.run.id } : {}),
+        runtime: tier.runtime, model: tier.model, effort: tier.effort, independent,
+        tierText: `${tierLabel(tier)} (${tier.line})`, reviewerId: `${tier.runtime}:${tier.model}:${result.run?.sessionId ?? result.run?.id ?? taskId}`,
+        ...(result.run?.settings.observed.model ? { observedModel: result.run.settings.observed.model } : {}),
+        before: [...aside, ...causes],
+        how: fellBack || 'from this pass\'s run',
       });
-      const commentId = await ctx.store.createComment(pr.number, body);
-
-      // Whatever the table says, what ran is what the scorecard reports; a run whose
-      // observed model is not the tier's is a dispatch the table does not carry.
-      const observed = result.run?.settings.observed.model;
-      if (observed && observed !== 'unknown' && observed !== tier.model) {
-        faults.push({
-          stage: 'review', kind: 'breach', subject: `PR #${pr.number}`,
-          detail: `the review ran on ${observed}, which is not the tier the store configuration names`,
-          evidence: `dispatched ${tierLabel(tier)} (${tier.line}); run ${result.run?.id} observed ${observed}`,
-        });
-      }
-
-      const relationship: ReviewerRelationship = independent ? 'independent' : 'not-independent';
-      ctx.commands.recordReview(taskId, {
-        author: `${family}-family author of PR #${pr.number}`,
-        reviewer: { id: `${tier.runtime}:${tier.model}:${result.run?.sessionId ?? result.run?.id ?? taskId}`, relationship },
-        source: `https://github.com/${ctx.slug}/pull/${pr.number}`,
-        head,
-        findings: [],
-        findingCount: findings,
-      });
-      ctx.commands.recordLoop(taskId, {
-        stage: 'review', item: `PR #${pr.number}`, workType, stopLine, head, independent, findings, wrote: `comment ${commentId}`,
-      });
-      const fellBack = independent ? '' : ` — not independent; every independent tier was unreachable (${unreachable.join('; ')})`;
-      return { produced: true, summary: `/review-pr completed; loop record comment ${commentId}: findings=${findings} on ${tierLabel(tier)}${fellBack}`, faults };
     }
-    return { produced: false, summary: 'no tier produced a review', blocked: `tier unavailable: ${unreachable.join('; ')}`, causes, ...(held.size > 0 ? { heldBy: [...held] } : {}), faults };
+    return { produced: false, summary: 'no tier produced a review', blocked: `tier unavailable: ${unreachable.join('; ')}`, causes, ...(notReady.size > 0 ? { heldBy: [...notReady] } : {}), faults };
   } finally {
     await ctx.repo.removeWorktree(dir);
   }

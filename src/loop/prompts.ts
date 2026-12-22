@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loopName } from './markers.js';
+import { reviewResultLine } from './review-result.js';
 
 /**
  * Every prompt the loop hands to a model run.
@@ -131,12 +132,11 @@ export interface AssessPromptInput {
   baseSha: string;
   effortLabel: string;
   tickets: Array<{ number: number; title: string; labels: string[]; body: string }>;
-  outputPath: string;
 }
 
 export function assessPrompt(p: AssessPromptInput, template = promptTemplate('assess')): string {
   return renderTemplate(template, {
-    effortLabel: p.effortLabel, repo: p.repo, base: p.base, baseSha: p.baseSha, outputPath: p.outputPath,
+    effortLabel: p.effortLabel, repo: p.repo, base: p.base, baseSha: p.baseSha,
     ticketList: p.tickets.map((t) => `#${t.number}`).join(', '), workContextRule: WORK_CONTEXT_RULE,
     workContext: workContext(p.tickets.map((t) => ({ title: `Ticket #${t.number}: ${t.title} [${t.labels.join(', ')}]`, text: t.body }))),
   });
@@ -146,7 +146,8 @@ export interface ReviewPromptInput {
   repo: string;
   pr: { number: number; title: string; body: string; base: string };
   head: string;
-  outputPath: string;
+  /** The token a live review puts on its result line, so the loop can tell its line from one it quoted. A replay has none. */
+  resultToken?: string;
   /** What the diff is taken against; the fetched base branch, or a pinned commit when a review is replayed. */
   baseRef?: string;
   /** For re-reviews: the full body of the previous review comment. */
@@ -163,16 +164,18 @@ const reviewInstructions = (mode: ReviewPromptMode, p: ReviewPromptInput): strin
   if (mode === 'replay') {
     return [
       'This is a side-effect-free replay, not a live pull-request review. Do not invoke `/review-pr`, comment, push, approve, merge, or change repository files.',
-      `Write the review in Markdown to ${p.outputPath}. List each finding on its own line, numbered, as`,
+      'Give the review as your final reply, in Markdown; do not write it to a file, since this run may not write files. List each finding on its own line, numbered, as',
       '`1. [high] what is wrong, at file:line, and why` — severity one of critical, high, medium, low.',
       'Under each finding, quote the command you ran in this checkout and the output that shows the problem, and say what change would fix it. Drop any finding you could not show that way. If the change is sound, say so briefly and list no findings rather than inventing any.',
     ].join('\n');
   }
+  if (!p.resultToken) throw new PromptTemplateError('A live review prompt needs the token its result line carries.');
   const header = [
     `The coordinator is entering the manifest-dev /review-pr skill for https://github.com/${p.repo}/pull/${p.pr.number} now.`,
     'Let that skill inspect the pull request, advance its own prior threads, and post its findings. Do not post a second substantive review, push, approve, or merge outside that skill; the coordinator will add a bookkeeping record after it returns.',
-    `When the skill returns, write its complete cycle summary to ${p.outputPath}. Append exactly one machine-readable line:`,
-    `REVIEW_RESULT head=${p.head} findings=<N>`,
+    'When the skill returns — after any background agents it started have reported — give its complete cycle summary as your final reply, and end that reply with exactly one machine-readable line, on a line of its own and outside any code block:',
+    reviewResultLine(p.head, p.resultToken),
+    `The \`run=${p.resultToken}\` part is this run's own; copy it exactly. Do not write the summary or the line to a file: this run may not write files, and the coordinator reads your final reply. If a file write is refused, still give both in the reply. However long the summary, the line comes last, and nothing follows it.`,
   ];
   if (p.previousHead && p.previousReviewBody && p.fixAnswer) {
     return [...header,
@@ -282,12 +285,11 @@ export interface ImprovePromptInput {
   evidence: string;
   /** The stage's prompt template as it is now. */
   template: string;
-  outputPath: string;
 }
 
 export function improvePrompt(p: ImprovePromptInput, template = promptTemplate('improve')): string {
   return renderTemplate(template, {
-    stage: p.stage, tier: p.tier, digest: p.digest, outputPath: p.outputPath, workContextRule: WORK_CONTEXT_RULE,
+    stage: p.stage, tier: p.tier, digest: p.digest, workContextRule: WORK_CONTEXT_RULE,
     choices: p.tierRow === undefined
       ? [
         `The ${p.stage} stage has no tier row of its own — the review ladder decides it — so the one change`,

@@ -78,7 +78,7 @@ attempt at the same job until it is resolved.
 _Avoid_: Failed, completed.
 
 **Pull request status comment**:
-The one comment the loop keeps on a pull request that is blocked or stopped, editing it in place to say
+The one comment the loop keeps on a pull request that is blocked, needs a person or is ready, editing it in place to say
 why the label is what it is and who must act. Not the **status comment** on the tracking issue, which
 reports the whole pass.
 _Avoid_: Status update, label note.
@@ -90,10 +90,16 @@ also gets `auto`, under the configuration's "What the loop grants by itself" rul
 _Avoid_: auto-shape, self-grant mode.
 
 **loop:needs-human**:
-The ticket label meaning a person must answer the shape review's questions before the loop goes on. On a ticket the shape stage applies it
-with the questions its review left; the person answers and removes it, and the loop shapes again. The
-loop never removes it from a ticket.
-_Avoid_: human-input, blocked.
+The loop cannot go on with this ticket or pull request until a person acts. On a ticket the shape stage
+applies it with the questions its review left; the person answers and removes it, and the loop shapes
+again. The loop never removes it from a ticket. On a pull request it is a status the loop sets and clears
+by itself; the status comment says what the person can do.
+_Avoid_: human-input, blocked, stopped.
+
+**loop:ready**:
+The status of a pull request at its stop-line: the loop is done with it and it waits for a person's merge.
+It says nothing about whether the change is good.
+_Avoid_: stopped, approved, mergeable.
 
 **Knob**:
 A stage on a tier with a prompt digest: the unit the improve stage ranks and proposes one change to

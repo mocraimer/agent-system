@@ -233,29 +233,42 @@ describe('every open ticket and pull request lands in exactly one column for a s
 
   it('shows a pull request the loop did not open and has stopped reviewing as waiting on a person, until review-again is asked', () => {
     const head = SHA('outside-head');
-    const stopped = pull(101, { headRefName: 'chore/outside', headRefOid: head, comments: [review(SHA('older'), 1)], labels: ['loop:stopped'] });
+    const stopped = pull(101, { headRefName: 'chore/outside', headRefOid: head, comments: [review(SHA('older'), 1)], labels: ['loop:needs-human'] });
     const item = placed(board(snapshot({ pulls: [stopped] })), 'PR #101');
     assert.equal(item.column, 'Needs you');
-    assert.match(item.because, /carries loop:stopped and no review at/);
+    assert.match(item.because, /carries loop:needs-human and no review at/);
     assert.match(item.because, /review-again/);
 
-    const asked = pull(102, { headRefName: 'chore/outside', headRefOid: head, labels: ['loop:stopped', 'review-again'] });
+    const asked = pull(102, { headRefName: 'chore/outside', headRefOid: head, labels: ['loop:needs-human', 'review-again'] });
     const pending = placed(board(snapshot({ pulls: [asked] })), 'PR #102');
     assert.equal(pending.column, 'In review');
     assert.match(pending.because, /review-again is on it; the next pass restarts the review count/);
   });
 
-  it('leaves a ticket pull request, or a head the loop did review, where it was whatever label it carries', () => {
+  it('asks for a person where a review stands at the head but the loop says it cannot give the one still needed', () => {
+    const head = SHA('head');
+    const at = (n: number, independent: boolean, body: string, labels: string[]) => pull(n, {
+      headRefName: `ticket/${n}`, headRefOid: head, body, labels, comments: [{ ...review(head, 0), body: renderReviewMarker({ sha: head, findings: 0, independent, reviewer: 'x', bodyDigest: createHash('sha256').update('the text').digest('hex') }) }],
+    });
+    const b = board(snapshot({ pulls: [
+      at(101, false, 'the text', ['loop:needs-human']), at(102, true, 'edited', ['loop:needs-human']), at(103, false, 'the text', ['loop:blocked']), at(104, true, 'edited', ['loop:working']),
+    ] }));
+    assert.deepEqual([101, 102, 103, 104].map((n) => placed(b, `PR #${n}`).column), ['Needs you', 'Needs you', 'In review', 'In review']);
+    assert.match(placed(b, 'PR #101').because, /^carries loop:needs-human; its status comment says why\..*waiting for an independent reviewer/);
+  });
+
+  it('asks for a person on a ticket pull request the loop cannot review, without offering review-again, and leaves a reviewed head where it was', () => {
     const head = SHA('ticket-head');
     const b = board(snapshot({
       issues: [issue(1, { labels: ['type:chore'] })],
       pulls: [
-        pull(101, { headRefName: 'ticket/1', headRefOid: head, labels: ['loop:stopped'] }),
-        pull(102, { headRefName: 'chore/outside', headRefOid: head, comments: [review(head, 2)], labels: ['loop:stopped'] }),
+        pull(101, { headRefName: 'ticket/1', headRefOid: head, labels: ['loop:needs-human'] }),
+        pull(102, { headRefName: 'chore/outside', headRefOid: head, comments: [review(head, 2)], labels: ['loop:needs-human'] }),
       ],
     }));
-    assert.equal(placed(b, 'PR #101').column, 'In review');
-    assert.match(placed(b, 'PR #101').because, /review pending/);
+    assert.equal(placed(b, 'PR #101').column, 'Needs you');
+    assert.match(placed(b, 'PR #101').because, /carries loop:needs-human; its status comment says why\. review pending: never reviewed/);
+    assert.doesNotMatch(placed(b, 'PR #101').because, /review-again/, 'the loop refuses that label on its own pull request');
     assert.equal(placed(b, 'PR #102').column, 'Needs you');
     assert.match(placed(b, 'PR #102').waitsFor ?? '', /its author to fix the findings/);
   });

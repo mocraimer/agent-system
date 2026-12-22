@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitRepo } from '../dist/loop/git.js';
 import { FileStore } from '../dist/console/file-store.js';
+import { pull } from '../dist/console/testkit.js';
 import { consoleTarget, readBoard } from '../dist/console/service.js';
 import {
   consoleFixture, emptyStore, fixtureCards, lastPass, populatedStore, startConsole, stopConsole,
@@ -89,6 +90,30 @@ test('the real entry point puts the decision queue beside current evidence, whil
       await page.locator(`.subnav [data-advanced="${tab.toLowerCase()}"]`).click();
       await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     }
+  } finally {
+    await stopConsole(child, root);
+  }
+});
+
+test('a pull request the loop cannot review waits for the operator, apart from one still queued', async ({ page }) => {
+  test.setTimeout(60_000);
+  const root = mkdtempSync(join(tmpdir(), 'console-e2e-stuck-'));
+  const store = {
+    ...emptyStore(),
+    pulls: [
+      pull(712, { title: 'fix(sync): keep both edits when two devices save at once (#612)', headRefName: 'ticket/612', labels: ['loop:needs-human'] }),
+      pull(713, { title: 'fix(import): keep folder order when a file is imported (#613)', headRefName: 'ticket/613', labels: ['loop:working'] }),
+    ],
+  };
+  const f = consoleFixture(root, store, lastPass('waiting', 'review: PR #712 no review can run at its head'));
+  const { url, child } = await startConsole(f);
+  try {
+    await page.goto(url);
+    await expect(page.locator('.state-pill')).toHaveText('Needs you');
+    await expect(page.locator('.decision-row')).toHaveCount(1);
+    await expect(page.locator('.decision-row')).toContainText('PR #712');
+    await expect(page.getByRole('region', { name: 'Selected decision' })).toContainText('a person: the loop cannot review this head');
+    await page.screenshot({ path: join(SHOTS, 'board-needs-human.png') });
   } finally {
     await stopConsole(child, root);
   }

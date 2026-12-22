@@ -1220,7 +1220,7 @@ pass acts on what it decided.
 | shape | proposal, or granted where the store opts in | Drafts a shape and its Manifest (`figure-out`, then `define`) for an unshaped ticket whose proposal is missing or stale, and posts it as the proposal comment with the body's fingerprint. With the Loop limits row `shape grants` missing or `none`, that is all: it applies no label. Where the row is `shaped` or `auto`, a model of the other family reviews the proposal and the loop labels the ticket; see [When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself). |
 | assess | granted | For each effort whose assessment fingerprint moved, proposes a verdict per ungranted ticket and posts it as that effort's one assessment comment. Changes no ticket. |
 | sweep | pr-open | Picks one granted ticket — an interrupted claim first, otherwise the oldest ready one — writes the claim comment, and runs `run-ticket` in a worktree of `dev`, which opens the pull request and stops. The run is told to end every commit with a one-time attempt trailer; a pull request whose commits all carry it is credited as delivered, and any other stays unverified for you to attest. |
-| review | reviewed | Tries independent review tiers against `dev` at the current head. If none can start, it may use a same-family fallback marked `independent=no`; a tier that began reviewing but failed does not trigger that fallback. Posts the review with its marker, as a comment that opens with a one-line verdict, folds `/review-pr`'s summary away, and ends with a `Next:` line saying who acts. The marker's `findings=<N>` counts only findings at medium or above; low findings stay in the review text and never trigger a fix. A re-review — whenever the newest loop review sits at an older head, whoever pushed since — is given the previous review and its head, and counts as blocking: previous medium-or-above findings still unresolved, new medium-or-above findings in the change since that head, and new high or critical findings anywhere in the pull request. A pull request the loop did not open is reviewed only after its newest commit has aged past a quiet period, and only up to a limit; see [Pull requests the loop did not open](#pull-requests-the-loop-did-not-open). |
+| review | reviewed | Tries independent review tiers against `dev` at the current head. If none can start, it may use a same-family fallback marked `independent=no`; a tier that began reviewing but failed, has used its attempts, or may still be running does not trigger that fallback. Posts the review with its marker, as a comment that opens with a one-line verdict, folds `/review-pr`'s summary away, and ends with a `Next:` line saying who acts. The marker's `findings=<N>` counts only findings at medium or above; low findings stay in the review text and never trigger a fix. A re-review — whenever the newest loop review sits at an older head, whoever pushed since — is given the previous review and its head, and counts as blocking: previous medium-or-above findings still unresolved, new medium-or-above findings in the change since that head, and new high or critical findings anywhere in the pull request. A pull request the loop did not open is reviewed only after its newest commit has aged past a quiet period, and only up to a limit; see [Pull requests the loop did not open](#pull-requests-the-loop-did-not-open). |
 | fix | clean | For a pull request the loop opened, runs one fix only when its newest review at the current head has findings and matches the current PR description digest, rechecked before dispatch. A same-family fallback review (`independent=no`) is eligible; fix does not require independence. A changed description or historical digestless review needs a fresh review before automatic fixing; an explicit operator comment instruction is a separate path. The fix pushes to the branch and replies per finding. A run that pushes nothing but answers the findings (with evidence rather than code) has its reply posted as that round, and the review stage then re-reviews the same head with the answer in hand. Stops at the round cap, or when the re-review after such an answer still has findings. Each fix run is given the ticket's accepted scope (the shape proposal it was granted on, or the ticket body); a finding outside that scope is answered `[out-of-scope]`, not done. An `apply-comment` label sends your own comment to a fix run in place of the review, and does so on a pull request the loop did not open only when its author applied it; see [Operator labels](#operator-labels). |
 | merge | dev | See `merge-dev` above. Closed until a stop-line reaches 5. |
 | close | dev | Closes a ticket whose work has merged into `dev` — its `ticket/<n>` pull request, or one with a line starting `Closes`/`Fixes`/`Resolves #<n>` — when it carries the label the store configuration names (`auto` today): a DONE comment, its claim released, closed as completed. A merged ticket without that label, and without a human assignee or `HUMAN` label, gets a one-time warning comment and a grace period: the *Loop limits* row `close other merged tickets after days`, or 3 days when the row is absent. A reply after the warning, or a `HUMAN` label, keeps the ticket open and on the status comment for a person. If nobody replies and the grace period elapses, the loop closes it. When `close on assessment verdict: yes` is in the *Loop limits* table, the stage also acts on "should be closed" verdicts in the effort's current assessment: for each such ticket (duplicate, already done, or no longer true) it posts one comment citing the kind and the evidence, then closes the ticket as not planned. The assessment must be current; if any candidate changed since it was written, verdict closes for that effort are skipped. Tickets with a human assignee, `HUMAN`, `auto`, or `escalated` are left alone. Without the setting, only a person may close on a verdict. No model runs. |
@@ -1254,7 +1254,7 @@ and leaves findings on a head its author is about to replace.
 - **It stops after three reviews.** The loop counts every review it has run, whether a new commit or a
   description edit started it: each head and description it has reviewed counts once. It reads its run
   records rather than comments, so a review whose head moved before it finished still counts. After
-  the third, the loop runs no more: the pull request gets `loop:stopped` and waits for a person. A redo
+  the third, the loop runs no more: the pull request gets `loop:needs-human` and waits for a person. A redo
   of a review at the same head and description, as when an independent tier becomes reachable, adds
   nothing and is not held back.
 
@@ -1273,19 +1273,11 @@ already ends.
 ```
 
 A wait raises no fault and leaves the pull request `loop:working`, the status a review gives it. A
-stop leaves it `loop:stopped`, and the console shows it under **Needs you**. You can also keep a pull
-request out of the loop's way by making it a draft while its author's agent is still pushing; the loop
-skips drafts.
+stop leaves it `loop:needs-human` (see [Pull request status labels](#pull-request-status-labels)), and
+the console shows it under **Needs you**. You can also keep a pull request out of the loop's way by making
+it a draft while its author's agent is still pushing; the loop skips drafts.
 
-**Why a pull request carries its label.** When a pull request first becomes `loop:blocked` or `loop:stopped`,
-the loop writes one status comment on it saying why and who must act, and edits that comment in place
-from then on: when the label, the stage or the kind of reason changes, never when only a number in the
-reason moved. It mentions nobody, so an edit sends no notification. A pull request that is only ever
-`loop:working` or `loop:skipped`, and one no stage spoke for, gets none. A real pass over every stage writes
-it; a dry run or a `--stage` pass does not. See
-[the decision](adr/20261106-pull-request-status-is-one-editable-comment.md).
-
-**Bringing it back.** Add the `review-again` label. Clearing `loop:stopped` by hand does not work,
+**Bringing it back.** Add the `review-again` label. Clearing `loop:needs-human` by hand does not work,
 because the loop writes the status labels again on every pass. On its next real pass the loop posts a
 comment that names the head where counting restarts, with a marker it reads back. It then takes the
 `review-again` label off. Up to three more reviews follow, each after the quiet period; only reviews run
@@ -1296,6 +1288,55 @@ pull request that no limit applies there.
 
 **Rolling it back.** Revert the agent-system pull request, restore the `dist` the deploy backed up, and
 restart each armed loop's service. The restart comments stay on the pull requests and are ignored.
+
+### Pull request status labels
+
+Every whole real pass leaves each open pull request against the loop's base with exactly one of these:
+
+| Label | It means | Who acts |
+|---|---|---|
+| `loop:working` | A stage dispatched it, or has it queued. | The loop. |
+| `loop:blocked` | A stage wanted to act and was refused: quota, concurrency, authority, or no reachable tier. | The loop retries; the status comment says when it needs you. |
+| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a review run nobody has confirmed stopped, a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
+| `loop:ready` | It is at its stop-line. The loop is done, which does not mean the change is good: below the fix stage, findings may stand. | You review and merge it. |
+| `loop:skipped` | The loop does not act on it: a draft, `HUMAN`, or another author's. | Nobody, unless you want the loop to take it. |
+
+When two apply, the one higher in the table wins. On a ticket, `loop:needs-human` is the shape stage's and
+only you remove it; the pull request labels never touch a ticket. An older build set `loop:stopped`, and
+the loop takes it off. A pull request that a stage could not read, for example because GitHub did not answer,
+keeps the label it had; the others still move. See
+[the owner's decision](adr/20261221-needs-human-and-ready-replace-stopped.md) and
+[the situations it did not name](adr/20261221-labels-for-situations-the-owner-did-not-name.md).
+
+**When review attempts are used up.** A review counts as an attempt when it ran, even if it gave no
+result the loop could read. Once every independent tier has used its attempts at a head, the loop stops
+planning that head and says so. Where one has used its attempts and another cannot start yet, for example
+for quota, the pull request is `loop:blocked` and its comment names both reasons. In neither case does the
+review fall back to the author's own model family. Push a new commit to give it new attempts, or review and
+merge it yourself.
+
+**When a finished review was lost.** If a run finished and only its result was lost, the loop records it from
+the run's retained reply on a later pass, with no new run; the pass log then says
+`recover the retained review of run …`. That needs a review that your account submitted at the current head
+while the run was going, or within five minutes of its end. The status comment says so when there is none.
+A review you submit by hand in that time counts as the run's, because the loop writes as you. Each run is
+recorded once. To get a fresh review of the same head, delete the loop's review comment: the next pass runs a
+new review while an attempt is left.
+
+**When an assessment is not posted.** The loop posts an assessment only from its own heading on, and only when
+nothing before that heading says the run could not do the work. Otherwise it opens a fault issue that names
+the run.
+
+**Why a pull request carries its label.** When a pull request first becomes `loop:blocked`,
+`loop:needs-human` or `loop:ready`, the loop writes one status comment on it saying why and who must act,
+and edits that comment in place from then on: when the label, the stage or the kind of reason changes,
+never when only a number in the reason moved. It mentions nobody, so an edit sends no notification. A pull request that is only ever
+`loop:working` or `loop:skipped`, and one no stage spoke for, gets none. A real pass over every stage writes
+it; a dry run or a `--stage` pass does not. See
+[the decision](adr/20261106-pull-request-status-is-one-editable-comment.md).
+
+A build from before `loop:needs-human` and `loop:ready` does not manage them. After rolling back to one, take
+both labels off pull requests by hand.
 
 ### Operator labels
 
@@ -1394,7 +1435,7 @@ Every pass ends with one of these classifications:
 |---|---|---|
 | `idle-empty` | Every stage's queue was empty. | Nothing. It spends no model run and opens no issue. |
 | `progress` | At least one stage produced verified work. | Nothing, unless its waiting list is yours. |
-| `waiting` | Work remains, but no verified result or technical failure was recorded in this pass. This includes work held only by something with a known end: a usage window whose reset will let the job in, or a missing grant or approval. | Read each item's reason: it may need a decision, a review, or an in-flight run to finish. A window wait names the window, the runtime and the reset time, and clears itself. A missing grant is named by stage and runtime on the status comment until you issue one. |
+| `waiting` | Work remains, but no verified result or technical failure was recorded in this pass. This includes work held only by something with a known end: a usage window whose reset will let the job in, a missing grant or approval, or a review run still going from an earlier pass. | Read each item's reason: it may need a decision, a review, or an in-flight run to finish. A window wait names the window, the runtime and the reset time, and clears itself. A missing grant is named by stage and runtime on the status comment until you issue one. |
 | `blocked` | A stage has a technical blocker, refused dispatch, or read error. | Read the blocked item or error; fix the cause before retrying. |
 | `stalled` | A stage has had work for the configured number of passes in a row and produced nothing, for a cause without a known end. Examples are no usable usage reading, a reset time already past, and a run that keeps failing. A reset that cannot let the job in is one too (see below). A wait with a known end neither counts toward a stall nor resets the count. | Read the fault issue. Its title names the stage and the cause. Its evidence lists each item the cause holds, with the reason each of its options gave. |
 | `breach` | Something that ran contradicts the policy read: a same-family review when an independent tier was reachable, a review marker naming a commit the pull request never had (a commit a force-push replaced, as a Dependabot rebase does, is stale, not a breach; when GitHub's force-push history cannot be read the pass logs that and raises none), or a run on a tier the table does not carry. | Read the fault issue and decide; the loop does not undo anything. |
@@ -1435,6 +1476,10 @@ A full usage window is a stall, not a wait, when its reset would not make room f
   back when it ends, so it leaves the refusal a wait.
 - **The job's estimate and margin exceed the threshold.** Even an empty window has no room. Change the
   stage's estimate in the store configuration, or the threshold in the policy.
+
+A pull request at `loop:needs-human` or `loop:ready` stalls nothing: it waits for you, and its label and
+status comment say so. While only some of its reviewers have used their attempts, it stalls or waits on the
+others alone. A pull request a stage could not read neither moves the count nor helps close an issue about it.
 
 The loop closes a fault issue after 2 consecutive complete passes without the fault, with a comment
 naming when it was last seen. A dry run or a stage-restricted pass is not a complete pass. A pass
@@ -1487,9 +1532,9 @@ coordinator's records say now; nothing about the placement is stored.
 
 | Column | What puts an item there |
 |---|---|
-| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request the loop did not open that carries `loop:stopped` and has no review at its head, which is how the console shows a review limit. |
+| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description. |
 | **Working** | A loop run in flight for the item, or a loop claim with no pull request yet. |
-| **In review** | A pull request with no review at its head, a review waiting for an independent tier, findings with fix rounds left, or checks still pending. |
+| **In review** | Without `loop:needs-human`: a pull request with no review at its head, or a review waiting for an independent tier. Also findings with fix rounds left, or checks still pending. |
 | **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |
 
 Tracking issues, `question` tickets, `HUMAN` tickets, drafts, release pull requests
