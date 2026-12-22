@@ -75,6 +75,7 @@ async function moved(c: { freshness(): { revision: number } }, from: number): Pr
 
 const GRANTED = { ...ticket, events: [{ type: 'labeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-18T13:00:00Z' }] };
 
+// docs/adr/20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read.md
 describe('the console answers from what it last read', () => {
   it('shows the saved board while the store is still being read, first without the records, and derives nothing from it', async () => {
     const { c, source } = await restarted();

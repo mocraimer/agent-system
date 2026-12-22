@@ -52,9 +52,17 @@ what has been typed.
 - **Right after a start** the board comes from the saved snapshot, first without
   the local runs and scorecards, then with them. It says it is saved and how old
   it is, and derives no verdict from it, until a read of this process succeeds.
-- **Acting** (an inbox action, a frozen case, a policy proposal) does not rely on
-  what was shown: the server reads again, re-derives the decision token and
-  refuses on any difference, or when the base branch or the store cannot be read.
+- **Acting** does not rely on what the server holds. An action (inbox or board)
+  sends the decision token of what was on screen; the server reads again,
+  re-derives the token and refuses on any difference. A frozen case has no token:
+  it is pinned from a new read. A policy proposal has none either: it is written
+  on the base branch as fetched at that moment. Each is refused when what it
+  needs cannot be read.
+- **While the screen moves** a repaint nobody asked for never swaps the open
+  decision: one that leaves the queue stays, marked no longer waiting, without
+  buttons, until another is picked. A saved board offers no decision. When the
+  server cannot be reached the line reads "Not connected; this screen is not
+  updating", and recovers by itself.
 - **A failed read** keeps the last good board, marks it stale with the error and
   disables decisions, as below.
 - **Records** are kept in memory and only changed files are read again. A quiet
@@ -102,8 +110,8 @@ the number of decisions is unknown, not zero.
 Actions send the inspected decision token through the authenticated command
 boundary. A changed head, fingerprint or unreadable store can refuse the action.
 The refusal stays beside the selected evidence; refresh it before deciding again.
-The legacy Inbox also obtains a fresh token before each action and disables an
-auto grant when no assessment can be read. The browser does not decide whether
+The Inbox sends the token of the row that was clicked, reads a refused row again,
+and disables an auto grant when no assessment can be read. The browser does not decide whether
 the refreshed item remains eligible; the server does.
 
 ### Activity

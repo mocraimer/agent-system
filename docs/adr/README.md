@@ -2,7 +2,7 @@
 
 | Date | ADR | Status | Area |
 |------|-----|--------|------|
-| 2026-09-18 | [A local, GitHub-backed console, and an improve stage that only proposes](20260918-local-console-and-proposing-improve.md) | Accepted | Operator console |
+| 2026-09-18 | [A local, GitHub-backed console, and an improve stage that only proposes](20260918-local-console-and-proposing-improve.md) | Accepted; narrowed by [20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read](20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read.md): it answers from what it holds and reads behind the answer, not on every refresh; a decision is still made on a new read | Operator console |
 | 2026-10-14 | [The public repository is the only upstream, and every consumer's values live in configuration](20261014-consumer-values-live-in-configuration.md) | Accepted | Release and configuration |
 | 2026-10-14 | [Default queue rules are built in, and a target repository may override them](20261014-default-queue-rules-built-in.md) | Accepted | Ticket loop |
 | 2026-10-14 | [Prompt proposals open only in a repository the floor names](20261014-prompt-proposals-need-a-named-repository.md) | Accepted | Ticket loop |
@@ -22,3 +22,4 @@
 | 2026-12-21 | [A stopped Pi run whose prompt was never acknowledged ends final, on the same stop proof as a completed run](20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md) | Accepted | Run evidence |
 | 2026-12-22 | [A grant covers only the ticket text the person read](20261222-a-grant-covers-the-text-the-person-read.md) | Accepted | Ticket loop |
 | 2026-12-22 | [A review's effort follows the size of the pull request](20261222-review-effort-follows-size.md) | Accepted | Ticket loop |
+| 2026-12-22 | [The console answers from what it holds, and decides only on a read begun after the request](20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read.md) | Accepted | Operator console |
