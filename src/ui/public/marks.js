@@ -26,6 +26,24 @@ export const actionWords = (ask, action) => (action === 'close-not-planned'
   ? { label: 'Close as not planned' }
   : { label: askWords(ask || ASK_OF[action]).verb, note: DOES[action] });
 
+/** What a button says while its action runs, and what is said once it is done. */
+const OUTCOMES = {
+  'apply-shaped': ['Approving…', (ref) => `Approved ${ref}`],
+  'apply-auto': ['Letting it build…', (ref) => `Let ${ref} build`],
+  merge: ['Merging…', (ref) => `Merged ${ref}`],
+  'close-completed': ['Closing…', (ref) => `Closed ${ref}`],
+  'close-not-planned': ['Closing…', (ref) => `Closed ${ref} as not planned`],
+  'release-claim': ['Freeing the claim…', (ref) => `Freed the claim on ${ref}`],
+  'dismiss-fault': ['Dismissing…', (ref) => `Dismissed the fault ${ref}`],
+  'answer-escalation': ['Posting…', (ref) => `Answered ${ref}`],
+};
+export const busyWords = (action) => OUTCOMES[action]?.[0] || 'Working…';
+export const doneWords = (action, ref) => OUTCOMES[action]?.[1](ref) || `Done: ${ref}`;
+
+/** The stages in pass order. */
+export const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
+export const shortModel = (model) => String(model).replace(/^claude-/, '').replace(/-20\d{6}$/, '');
+
 /** How a run ended, in words; each also has its own shape wherever it is drawn. */
 export const END_WORDS = { running: 'running', confirmed: 'done', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'end unknown' };
 
@@ -66,15 +84,16 @@ export const spinner = (label) => h('span', { class: 'spinner', role: 'img', 'ar
 export function flagFace({ verb, short, count, wait, oldest, title, shape, titleLines, width, stacked }) {
   // The narrowest shape takes the short word when the whole verb has no room.
   const word = short && shape === 'tiny' && verb.length * (width < 58 ? 5.6 : 6.4) + 10 > width ? short : verb;
+  // On one row the age stands before the count: after it, “2 5d” reads as 25 days.
   const number = count > 1 ? h('b', { class: 'flag-count' }, count) : null;
   const waited = wait ? h('span', { class: 'flag-age' }, shape === 'big' && oldest ? `oldest, ${wait}` : wait) : null;
   return [
     h('span', { class: `flag-head ${shape}` },
       shape === 'tiny'
-        ? [h('span', { class: 'flag-verb' }, word), h('span', { class: `flag-row${stacked ? ' stacked' : ''}` }, number, waited)]
+        ? [h('span', { class: 'flag-verb' }, word), h('span', { class: `flag-row${stacked ? ' stacked' : ''}` }, waited, number)]
         : shape === 'big'
           ? [h('span', { class: 'flag-row' }, h('span', { class: 'flag-verb' }, word), number), waited]
-          : [h('span', { class: 'flag-verb' }, word), number, waited]),
+          : [h('span', { class: 'flag-verb' }, word), waited, number]),
     title && titleLines > 0 ? h('span', { class: 'flag-title', dir: 'auto', style: { '-webkit-line-clamp': titleLines } }, title) : null,
   ];
 }

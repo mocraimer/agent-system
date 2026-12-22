@@ -2,13 +2,12 @@
  * The map: one line per project across the nine stages. It places what the
  * server said is where; it decides nothing about what anything means.
  */
-import { age, clamp, clock, h, HOUR, initial, MINUTE, s, since, span } from './draw.js';
-import { askWords, capsuleFace, flagFace, foldedMark, itemNumber, passStrip, runName, runTimes, runWord, spinner, splitRuns } from './marks.js';
+import { age, clamp, clock, clockDay, h, HOUR, initial, MINUTE, s, since, span } from './draw.js';
+import { askWords, capsuleFace, flagFace, foldedMark, itemNumber, passStrip, runName, runTimes, runWord, spinner, splitRuns, STAGES } from './marks.js';
 
 export const lineClass = (index) => `l${index % 6}`;
 export const NARROW = 700;
 
-const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const HEAD = 36;
 const MIN_LANE = 124;
 /** The height a run takes under its station: with a word below it, and without. */
@@ -81,8 +80,18 @@ function stripLabel(project) {
   return project.passes.length ? `Last ${project.passes.length} passes: ${words}` : 'No pass recorded yet';
 }
 
-const quietLine = (project) => project.store.state !== 'none' && project.records === 'ready' && project.waiting && !project.waiting.count && !project.otherRuns.length && !project.loop.stall
+/** Nothing is drawn on the line: no flag, run, queue or block. */
+const emptyLine = (project) => project.store.state !== 'none' && project.records === 'ready' && project.waiting && !project.waiting.count && !project.otherRuns.length && !project.loop.stall
   && project.stations.every((st) => !st.runs.length && !st.queued.length && !st.blocked.length);
+
+/** What an empty line can be called: quiet only when its store has just been read. */
+function emptyWords(project, now) {
+  if (project.store.state === 'fresh') return 'all quiet';
+  return project.store.readAt ? `not known since ${clockDay(project.store.readAt, now)}` : 'not known';
+}
+
+/** A line whose reason is more than its words: reached by keyboard, and named with it. */
+export const reason = (why, words) => (why ? { 'data-tip': why, tabindex: 0, role: 'note', 'aria-label': `${words}: ${why}` } : {});
 
 /* ---------------------------------------------------------------- the line's head */
 
@@ -120,10 +129,10 @@ export function headRows(project, index, now, { strip, width, compact, link = tr
       project.records === 'reading' ? spinner('Reading the records') : project.store.refreshing ? spinner('Reading the store now') : null,
       damagedMark(project)),
     strip ? passStrip(project.passes, width, compact ? 24 : 34, { label: stripLabel(project), key: 'strip' }) : null,
-    stall ? h('p', { class: 'stall-line', 'data-key': 'stall', 'data-tip': stall.because }, stallWords(stall)) : null,
-    h('p', { class: `loop-line${loop.off ? ' off' : ''}${loop.bad ? ' bad' : ''}`, 'data-key': 'loop', 'data-tip': loop.tip || project.loop.lastPass?.because },
+    stall ? h('p', { class: 'stall-line', 'data-key': 'stall', ...reason(stall.because, stallWords(stall)) }, stallWords(stall)) : null,
+    h('p', { class: `loop-line${loop.off ? ' off' : ''}${loop.bad ? ' bad' : ''}`, 'data-key': 'loop', ...reason(loop.tip || project.loop.lastPass?.because, loop.text) },
       loop.on ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, loop.text, loop.after && !compact ? ` · ${loop.after}` : ''),
-    h('p', { class: `store-line${store.bad ? ' bad' : ''}`, 'data-key': 'store', 'data-tip': store.tip }, store.text),
+    h('p', { class: `store-line${store.bad ? ' bad' : ''}`, 'data-key': 'store', ...reason(store.tip, store.text) }, store.text),
     project.faults || project.otherRuns.length
       ? h('div', { class: 'head-extras', 'data-key': 'extras' }, faultFlag(project, now), otherRuns(project, index, now)) : null,
   ];
@@ -155,7 +164,7 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
     const state = runWord(run, times);
     const word = (col < 68 && times.quiet ? 'quiet' : state) || over;
     out.push(h('button', {
-      class: `cap on-line ${run.state}${compact ? ' tight' : ''}${col < 68 ? ' tiny' : ''}`, type: 'button', 'data-key': `run-${run.id}`, 'data-act': 'run', 'data-project': project.id, 'data-run': run.id,
+      class: `cap on-line ${lineClass(index)} ${run.state}${compact ? ' tight' : ''}${col < 68 ? ' tiny' : ''}`, type: 'button', 'data-key': `run-${run.id}`, 'data-act': 'run', 'data-project': project.id, 'data-run': run.id,
       style: { left: x - width / 2, top: cy - 15, width },
       'aria-label': runName(run, now), 'data-tip': [run.ref && itemNumber(run.ref), run.doing || run.title || runName(run, now)].filter(Boolean).join(' · '),
     }, capsuleFace(run, now)));
@@ -195,7 +204,9 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
   }
   if (st.blocked.length) {
     const [first] = st.blocked;
-    const bx = x + col * 0.5;
+    // Halfway to the next station; before the stop-line, which stands there, it keeps to this side of it.
+    const stops = !st.beyondStop && project.stations[i + 1]?.beyondStop;
+    const bx = x + col * (stops ? 0.3 : 0.5);
     out.push(h('button', {
       class: 'barrier', type: 'button', 'data-key': key('barrier'), 'data-act': 'station', 'data-project': project.id, 'data-stage': st.stage,
       style: { left: bx, top: ty },
@@ -348,7 +359,7 @@ function lane(project, index, geo, top, height, now, ctx) {
   const tall = height >= WIDE_STRIP;
   const compact = height < 190;
   const laneGeo = geo;
-  const quiet = quietLine(project);
+  const quiet = emptyLine(project);
   const laneCtx = { ...ctx, quiet };
 
   // The track sits where what hangs under it leaves room.
@@ -441,7 +452,7 @@ function lane(project, index, geo, top, height, now, ctx) {
   }
   // Records being read are said at the line's head: flags from the saved board may stand where this word goes.
   if (quiet || project.store.state === 'none') {
-    const words = project.store.state === 'none' ? 'store not read yet' : 'all quiet';
+    const words = project.store.state === 'none' ? 'store not read yet' : emptyWords(project, now);
     // Over the working part of the line, where the eye looks for flags.
     html.push(h('p', { class: 'lane-word', 'data-key': `word-${project.id}`, style: { left: (depot + (stopX ?? endX)) / 2, top: ty - 42 } }, words));
   }
