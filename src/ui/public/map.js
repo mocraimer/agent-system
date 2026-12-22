@@ -213,10 +213,12 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
       'aria-label': `${st.blocked.length} blocked at ${st.stage} on ${project.name}: ${first.ref} ${first.reason}`,
       'data-tip': `${first.ref} blocked: ${first.reason}`,
     }, h('i')));
-    const room = Math.min(col * 2, W - (x - 14) - 8);
+    // Centred under its station, so that nobody takes it for the next one's: as wide as both sides have room for.
+    const room = Math.min(col * 2, 2 * (W - x - 8), 2 * (x - X(0) + col / 2));
     const why = `${st.blocked.length > 1 ? `${st.blocked.length} blocked` : itemNumber(first.ref)}: ${first.reason}`;
-    out.push(h('span', { class: 'blocked-why', 'data-key': key('why'), style: { left: x - 14, top: y, 'max-width': room }, 'data-tip': `${first.ref} blocked: ${first.reason}` }, why));
-    taken(x - 14, Math.min(room, why.length * 6.5), y, 18);
+    out.push(h('span', { class: 'blocked-why', 'data-key': key('why'), style: { left: x, top: y, 'max-width': room }, 'data-tip': `${first.ref} blocked: ${first.reason}` }, why));
+    const wide = Math.min(room, why.length * 6.5);
+    taken(x - wide / 2, wide, y, 18);
     y += 19;
   }
   if (!project.stations.some((other) => other.pile || other.held) && ctx.quiet) y = Math.max(y, ty + 24);
@@ -256,10 +258,9 @@ function flagPlan({ pile }, words, room, above, wait = '') {
   const large = above >= 230 && width >= Math.max(124, words.verb.length * 10.2 + count + 18);
   const fits = width >= words.verb.length * 8.6 + count + 18;
   const shape = large || (above >= 140 && fits) ? 'big' : width >= oneLine ? 'slim' : 'tiny';
-  const stacked = shape === 'tiny' && Boolean(count && wait) && width < 64;
-  const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : stacked ? 54 : 38;
+  const head = large ? 56 : shape === 'big' ? 46 : shape === 'slim' ? 27 : 38;
   const lines = pile.count === 1 && pile.title && width >= 76 ? clamp(Math.floor((above - head - 34) / 16), 0, 3) : 0;
-  return { width, shape, large, stacked, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
+  return { width, shape, large, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
 }
 
 /** How far up its stem a flag sits: the log of the wait, the oldest of all at the top. */
@@ -317,7 +318,7 @@ function flags(project, index, geo, top, ty, now, ctx) {
       style: { left: x - 1.5, top: ty - off, width: plan.width },
       'aria-label': `${words.verb}: ${pile.count === 1 ? `${pile.refs[0]}${pile.title ? ` ${pile.title}` : ''}` : `${pile.count} items`} at ${st.stage} on ${project.name}${waited ? `, waiting ${waited}` : ''}${oldest ? ', the oldest wait' : ''}`,
       'data-tip': pile.count === 1 ? `${pile.refs[0]}${pile.title ? ` ${pile.title}` : ''}` : `${pile.count} items wait here${waited ? `, the oldest ${waited}` : ''}`,
-    }, flagFace({ ...words, count: pile.count, wait: waited, oldest, title: pile.title, shape: plan.shape, titleLines: plan.lines, width: plan.width, stacked: plan.stacked })));
+    }, flagFace({ ...words, count: pile.count, wait: waited, oldest, title: pile.title, shape: plan.shape, titleLines: plan.lines, width: plan.width })));
   });
   return { svg, html };
 }

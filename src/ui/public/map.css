@@ -49,7 +49,8 @@
 .bullet.small { width: 18px; height: 18px; font-size: 12px; }
 .strip { display: block; flex: none; overflow: visible; }
 .p-base { stroke: var(--faint); }
-.p-run { fill: var(--ok-fill); }
+/* Done is quiet; the outline is what carries it against the ground. */
+.p-run { fill: var(--ok-fill); stroke: var(--ok); stroke-width: 1; }
 .p-wait { fill: none; stroke: var(--mute); stroke-width: 1; }
 .p-idle { fill: var(--edge); }
 .p-bad, .p-stall { fill: var(--bad); }
@@ -77,7 +78,7 @@
 .station i { position: relative; width: 19px; height: 19px; border-radius: 50%; border: 5px solid var(--line); background: var(--ground); }
 .station:hover i { box-shadow: 0 0 0 5px color-mix(in srgb, var(--line) 35%, transparent); }
 .station.beyond i { width: 11px; height: 11px; border-width: 2px; }
-.station.flagged i { width: 23px; height: 23px; border-color: var(--you); box-shadow: inset 0 0 0 2px var(--line); }
+.station.flagged i { width: 23px; height: 23px; border-color: var(--you); box-shadow: inset 0 0 0 2px var(--line); outline: 1.5px solid var(--you-text); }
 .station.flagged.held i { box-shadow: none; border-width: 3px; }
 .station.passing i { width: 21px; height: 21px; border-color: var(--run-fill); box-shadow: 0 0 0 3px var(--ground), 0 0 0 5px var(--run-fill); }
 .station.paused i { width: 26px; height: 28px; border-radius: 6px; border: 2.5px solid var(--ink); box-shadow: none; }
@@ -99,7 +100,6 @@
 .slim .flag-verb { font-size: 16px; }
 .tiny .flag-verb { font-size: 14px; }
 .flag-count { padding: 0 5px; border-radius: 4px; background: var(--you-ink); color: var(--you); font-size: 16px; font-weight: 700; line-height: 20px; }
-.tiny .flag-count { font-size: 13px; line-height: 16px; padding: 0 3px; }
 .flag-age { font-size: 13px; font-weight: 600; }
 .slim .flag-age { margin-left: auto; }
 .flag-title { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; margin: 4px 0 0 5px; padding: 0 2px; background: var(--ground); font-size: 14px; font-weight: 500; line-height: 16px; overflow-wrap: anywhere; }
@@ -108,8 +108,8 @@
 .large .flag-count { font-size: 19px; line-height: 24px; padding: 0 6px; }
 .large .flag-age { font-size: 15px; }
 .large .flag-title { font-size: 16px; line-height: 18px; }
-.tiny .flag-row.stacked { flex-direction: column; align-items: flex-start; gap: 0; }
-.flag-head.tiny:has(.stacked) { height: 54px; }
+/* A count on a flag's corner, as on an app's icon. */
+.flag-count.corner { position: absolute; z-index: 1; top: -9px; right: -6px; min-width: 20px; padding: 0 4px; border: 2px solid var(--ground); border-radius: 10px; font-size: 13px; line-height: 16px; text-align: center; }
 .pinched .flag-head.tiny { padding: 0 1px 0 3px; }
 .pinched .flag-row { gap: 2px; }
 .pinched .flag-verb, .pinched .flag-age { font-size: 12px; }
@@ -170,7 +170,7 @@
 .queue b { font-size: 12px; font-weight: 600; color: var(--mute); }
 .barrier { position: absolute; z-index: 4; display: grid; place-items: center; width: 24px; height: 44px; transform: translate(-50%, -50%); }
 .barrier i { width: 11px; height: 34px; border-radius: 2px; background: repeating-linear-gradient(135deg, var(--bad) 0 5px, #fff 5px 9px); box-shadow: 0 0 0 2px var(--bad), 0 0 0 4px var(--ground); }
-.blocked-why { position: absolute; z-index: 3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; background: var(--ground); font: 600 13px var(--cond); color: var(--bad-text); }
+.blocked-why { position: absolute; z-index: 3; transform: translateX(-50%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; background: var(--ground); font: 600 13px var(--cond); color: var(--bad-text); }
 .paused-tag, .stall-tag { position: absolute; z-index: 3; transform: translateX(-50%); padding: 0 6px; border-radius: 4px; font: 700 12.5px/17px var(--cond); white-space: nowrap; }
 .paused-tag { background: var(--ink); color: var(--ground); }
 .stall-tag { background: var(--bad-soft); color: var(--bad-text); }
@@ -223,7 +223,7 @@
 .past { position: absolute; display: block; height: 16px; overflow: hidden; border-radius: 4px; padding: 0; font: 600 12px/16px var(--cond); white-space: nowrap; }
 .past.running { background: var(--run-fill); color: #fff; border-radius: 4px 1px 1px 4px; }
 /* Each ending has its own shape as well as its colour. */
-.past.confirmed { background: var(--ok-fill); }
+.past.confirmed { background: var(--ok-fill); border: 1px solid var(--ok); }
 .past.unconfirmed { box-shadow: inset 0 0 0 2px var(--edge); }
 .past.stopped { background: repeating-linear-gradient(135deg, var(--edge) 0 2.5px, transparent 2.5px 6px); box-shadow: inset 0 0 0 1px var(--edge); }
 .past.lost { border-radius: 4px 0 0 4px; background: linear-gradient(var(--you), var(--you)) left / calc(100% - 7px) 100% no-repeat, linear-gradient(to bottom right, var(--you) 49%, transparent 51%) right / 7.5px 100% no-repeat; }
@@ -245,7 +245,7 @@
 .key-card dl > div { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 12px; min-height: 44px; }
 .key-card dt { display: grid; place-items: center; }
 .key-card dd { margin: 0; line-height: 1.3; }
-.flag.sample { position: static; width: 130px; pointer-events: none; }
+.flag.sample { position: relative; width: 130px; pointer-events: none; }
 .station.sample { position: static; margin: 0; }
 .queue.sample, .barrier.sample { position: static; transform: none; }
 .key-card .cap { width: 76px; }

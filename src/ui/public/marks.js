@@ -81,19 +81,19 @@ export const spinner = (label) => h('span', { class: 'spinner', role: 'img', 'ar
  * The inside of a flag. `shape`: `big` two lines, `slim` one, `tiny` two small
  * lines for a narrow column.
  */
-export function flagFace({ verb, short, count, wait, oldest, title, shape, titleLines, width, stacked }) {
+export function flagFace({ verb, short, count, wait, oldest, title, shape, titleLines, width }) {
   // The narrowest shape takes the short word when the whole verb has no room.
   const word = short && shape === 'tiny' && verb.length * (width < 58 ? 5.6 : 6.4) + 10 > width ? short : verb;
-  // On one row the age stands before the count: after it, “2 5d” reads as 25 days.
-  const number = count > 1 ? h('b', { class: 'flag-count' }, count) : null;
+  // Beside the age a count is read as part of it: “3 7d”. Only the big flag has it in a row, next to the verb;
+  // a smaller one wears it on its top right corner.
+  const number = count > 1 ? h('b', { class: `flag-count${shape === 'big' ? '' : ' corner'}` }, count) : null;
   const waited = wait ? h('span', { class: 'flag-age' }, shape === 'big' && oldest ? `oldest, ${wait}` : wait) : null;
   return [
     h('span', { class: `flag-head ${shape}` },
-      shape === 'tiny'
-        ? [h('span', { class: 'flag-verb' }, word), h('span', { class: `flag-row${stacked ? ' stacked' : ''}` }, waited, number)]
-        : shape === 'big'
-          ? [h('span', { class: 'flag-row' }, h('span', { class: 'flag-verb' }, word), number), waited]
-          : [h('span', { class: 'flag-verb' }, word), waited, number]),
+      shape === 'big'
+        ? [h('span', { class: 'flag-row' }, h('span', { class: 'flag-verb' }, word), number), waited]
+        : [h('span', { class: 'flag-verb' }, word), waited]),
+    shape === 'big' ? null : number,
     title && titleLines > 0 ? h('span', { class: 'flag-title', dir: 'auto', style: { '-webkit-line-clamp': titleLines } }, title) : null,
   ];
 }

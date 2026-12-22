@@ -14,9 +14,10 @@ function pileButton(project, st, at, now, oldestAt) {
     'data-key': `${at}-${project.id}-${st.stage}`, 'data-act': 'pile', 'data-project': project.id, 'data-stage': st.stage, 'data-at': at,
     'aria-label': `${words.verb}: ${pile.count === 1 ? `${pile.refs[0]} ${pile.title || ''}` : `${pile.count} items`} at ${st.stage} on ${project.name}${waited ? `, waiting ${waited}` : ''}`,
   },
+  // The count stands by the verb and the age at the far end: side by side they read as one number.
   h('span', { class: 'flag-head slim' }, h('span', { class: 'flag-verb' }, words.verb),
-    waited ? h('span', { class: 'flag-age' }, oldest ? `oldest, ${waited}` : waited) : null,
-    pile.count > 1 ? h('b', { class: 'flag-count' }, pile.count) : null),
+    pile.count > 1 ? h('b', { class: 'flag-count' }, pile.count) : null,
+    waited ? h('span', { class: 'flag-age' }, oldest ? `oldest, ${waited}` : waited) : null),
   pile.count === 1 && pile.title ? h('span', { class: 'flag-title', dir: 'auto' }, pile.title) : null);
 }
 

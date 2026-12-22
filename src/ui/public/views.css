@@ -315,7 +315,7 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-hit { fill: transparent; }
 .t-run:focus-visible .t-hit, .t-column:focus-visible .t-hit { stroke: var(--run); stroke-width: 2.5; }
 .t-run:hover .t-hit { stroke: var(--ink); }
-.t-bar.confirmed { fill: var(--ok-fill); }
+.t-bar.confirmed { fill: var(--ok-fill); stroke: var(--ok); stroke-width: 1; }
 .t-bar.running { fill: var(--run-fill); }
 .t-bar.unconfirmed { fill: var(--raise); stroke: var(--edge); stroke-width: 2; }
 .t-bar.uncertain { fill: var(--raise); stroke: var(--edge); stroke-width: 1.5; stroke-dasharray: 3 2; }
@@ -327,12 +327,12 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-run.unconfirmed text, .t-run.uncertain text, .t-run.stopped text { paint-order: stroke; stroke: var(--raise); stroke-width: 3; }
 .t-run.lost text, .t-run.lost .glyph { fill: var(--you-ink); color: var(--you-ink); }
 .t-run .glyph path, .t-run .glyph circle { fill: none; stroke: currentcolor; stroke-width: 1.6; }
-.t-column .done { fill: var(--ok-fill); }
+.t-column .done { fill: var(--ok-fill); stroke: var(--ok); stroke-width: 1; }
 .t-column .trouble { fill: var(--you); }
 .t-column .going { fill: var(--run-fill); }
 .t-column:hover .done { fill: var(--ok); }
 .t-pass.p-progress { fill: var(--ok); }
-.t-pass.p-waiting { fill: var(--edge); opacity: .55; }
+.t-pass.p-waiting { fill: var(--edge); fill-opacity: .4; stroke: var(--edge); stroke-width: 1; }
 .t-pass.p-idle { fill: var(--edge); }
 .t-pass.p-bad, .t-pass.p-stalled { fill: var(--bad); }
 .t-stall-under { font: 700 12px var(--cond); fill: var(--bad-text); text-anchor: end; }
@@ -356,7 +356,7 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-legend .past { position: static; display: inline-block; width: 24px; height: 13px; }
 .key-pass { width: 16px; height: 8px; background: var(--ok); }
 .key-pass.p-idle { height: 2px; background: var(--edge); }
-.key-pass.p-waiting { background: var(--edge); opacity: .55; }
+.key-pass.p-waiting { background: color-mix(in srgb, var(--edge) 40%, transparent); box-shadow: inset 0 0 0 1px var(--edge); }
 .key-pass.p-stalled { height: 13px; background: var(--bad); }
 .key-pass.p-bad { width: 3px; height: 13px; background: var(--bad); }
 .key-trouble { width: 8px; height: 13px; background: var(--you); }
@@ -371,3 +371,11 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-reading { animation: breathe 1.6s ease-in-out infinite; }
 .t-fold summary { min-height: 30px; padding: 4px 0; font: 600 14px var(--cond); }
 .t-fold .t-filters { padding-top: 4px; }
+
+/* With the system's colours, what is chosen, what a swatch shows and the main button would all read as the ground. */
+@media (forced-colors: active) {
+  .views button[aria-current="page"], .more-head nav button[aria-current], .t-chip[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  /* The swatches keep the colours of the drawings they explain. */
+  .t-legend i, .past { forced-color-adjust: none; }
+  .primary { border: 2px solid; }
+}
