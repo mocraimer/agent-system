@@ -81,7 +81,7 @@ export type PiStartFailure = 'exited-at-startup' | 'no-answer' | 'answered-witho
 /** Written after a confirmed stop on a path whose evidence may be reconciled. */
 const STOP_MARKER = 'agentsys_local_process_stopped';
 /**
- * Written after a confirmed stop of a run whose prompt Pi never acknowledged. It is a
+ * Written after a confirmed stop of a run whose prompt Pi rejected or never acknowledged. It is a
  * different type so no reader can take it for the marker that lets a settled run
  * reconcile as completed.
  */
@@ -403,10 +403,10 @@ export class PiAdapter implements RuntimeAdapter {
     /**
      * Stop Pi and prove it: the process group absent, both pipes drained and the
      * evidence retained. Only then is a stop marker written. `stopped` marks a run
-     * that may be reconciled from its evidence; `unacknowledged` a run whose prompt
-     * Pi never acknowledged, which ends no better than "no confirmed success".
+     * that may be reconciled from its evidence; `unacknowledged` a run whose prompt Pi
+     * rejected or never acknowledged, which ends no better than "no confirmed success".
      */
-    const closeChild = async (marker?: 'stopped' | 'unacknowledged'): Promise<void> => {
+    const closeChild = async (marker: 'stopped' | 'unacknowledged'): Promise<void> => {
       proc.stdin.end();
       // A Pi that exited may have left a process of its group still writing why.
       if (exited) await waitFor(streamsDrained, LAST_WORDS_MS);
@@ -434,10 +434,8 @@ export class PiAdapter implements RuntimeAdapter {
       // The last evidence write. An unacknowledged prompt may still have emitted
       // agent_settled, so its marker is a different type that reconcile maps to
       // checks-failed and never to completed (docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md).
-      if (marker) {
-        recordEvent(JSON.stringify({ type: marker === 'stopped' ? STOP_MARKER : UNACKNOWLEDGED_STOP_MARKER }));
-        await stopOnEvidenceFailure();
-      }
+      recordEvent(JSON.stringify({ type: marker === 'stopped' ? STOP_MARKER : UNACKNOWLEDGED_STOP_MARKER }));
+      await stopOnEvidenceFailure();
     };
 
     const settledPromise = new Promise<void>((resolve) => {
@@ -539,7 +537,9 @@ export class PiAdapter implements RuntimeAdapter {
     if (promptResponse?.success !== true) {
       const rejected = promptResponse?.success === false;
       if (rejected) {
-        await closeChild();
+        // The marker of a prompt Pi did not take: should the coordinator die before it saves
+        // the outcome below, recovery still settles the run, and never as completed.
+        await closeChild('unacknowledged');
         return {
           outcome: {
             kind: 'refused',
@@ -643,7 +643,7 @@ export class PiAdapter implements RuntimeAdapter {
       // it, but nothing confirms the run did its work, whatever agent_settled says.
       return Promise.resolve({
         kind: 'checks-failed',
-        summary: `Pi session ${sessionId} was stopped, with its stop confirmed, before it acknowledged its prompt; no confirmed success.`,
+        summary: `Pi session ${sessionId} was stopped, with its stop confirmed, and either rejected its prompt or never acknowledged it; no confirmed success.`,
         nextAction: 'Read the retained event log and inspect what the local run changed before dispatching again.',
         ...(evidence.eventLog ? { details: { eventLog: evidence.eventLog, unacknowledged: true } } : {}),
       });

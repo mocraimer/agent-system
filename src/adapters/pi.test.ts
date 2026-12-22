@@ -371,6 +371,21 @@ describe('Pi prompt acknowledgement and settlement', () => {
     assert.match(readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8'), /"success":false/);
   });
 
+  it('leaves a rejected run settled after a coordinator crash, and never completed', async () => {
+    const { adapter, input } = fakePi({ success: false, error: 'rejected' }, ['agent_settled']);
+    await adapter.dispatch(input);
+    // The crash: the outcome above never reached the run record, so recovery has only the log.
+    const recovered = await adapter.reconcile('session-fixture', input.evidenceDir);
+    assert.equal(recovered.kind, 'checks-failed');
+    assert.match(recovered.summary, /rejected its prompt or never acknowledged it/);
+  });
+
+  it('keeps a rejected run uncertain when its stop marker cannot be retained', async () => {
+    const { adapter, input } = fakePi({ success: false, error: 'rejected' }, [], 'final-marker');
+    await assert.rejects(adapter.dispatch(input), PiEvidenceError);
+    assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'remote-uncertain');
+  });
+
   it('reports completion only after agent_settled and retains effective settings', async () => {
     const { adapter, input, requests } = fakePi({ success: true }, ['agent_end', 'agent_settled']);
     const result = await adapter.dispatch(input);

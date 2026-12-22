@@ -696,6 +696,9 @@ log records `agent_settled`, and a second attempt needs no command from you
 proof covers a process that Pi started outside its process group: it may still be
 running after either ending.
 
+A prompt Pi rejects ends its run `refused`. If the coordinator dies before it saves
+that, recovery settles the run as `checks-failed` from the same proof.
+
 To stop a run, the coordinator signals Pi's process group and gives it 10 seconds, then
 kills whatever is left of the group. Teardown or evidence-write failure remains
 `remote-uncertain` and holds the reservation. So does any new-form run whose log has no
