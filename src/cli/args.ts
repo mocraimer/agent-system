@@ -7,11 +7,18 @@
 export interface ParsedArgs {
   command: string[];
   flags: Map<string, string | true>;
+  /** Every value each flag was given, in order, for the flags that may be repeated. */
+  values: Map<string, string[]>;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const command: string[] = [];
   const flags = new Map<string, string | true>();
+  const values = new Map<string, string[]>();
+  const set = (name: string, value: string): void => {
+    flags.set(name, value);
+    values.set(name, [...(values.get(name) ?? []), value]);
+  };
   let i = 0;
   for (; i < argv.length; i++) {
     const a = argv[i]!;
@@ -23,19 +30,19 @@ export function parseArgs(argv: string[]): ParsedArgs {
     if (!a.startsWith('--')) continue;
     const eq = a.indexOf('=');
     if (eq !== -1) {
-      flags.set(a.slice(2, eq), a.slice(eq + 1));
+      set(a.slice(2, eq), a.slice(eq + 1));
       continue;
     }
     const name = a.slice(2);
     const next = argv[i + 1];
     if (next !== undefined && !next.startsWith('--')) {
-      flags.set(name, next);
+      set(name, next);
       i++;
     } else {
       flags.set(name, true);
     }
   }
-  return { command, flags };
+  return { command, flags, values };
 }
 
 export class UsageError extends Error {

@@ -148,7 +148,7 @@ export function runPicture(fact: RunFact, titles: Map<string, string>, usual: Us
 }
 
 export function runDetail(
-  fact: RunFact, ctx: { titles: Map<string, string>; usual: UsualTimes; stopped: boolean; files: string[]; now: Date },
+  fact: RunFact, ctx: { titles: Map<string, string>; usual: UsualTimes; stopped: Set<string>; files: string[]; now: Date },
 ): RunDetail {
   const { run, heard } = fact;
   const stage = stageOf(run);
@@ -175,9 +175,9 @@ export function runDetail(
   return {
     ...runPicture(fact, ctx.titles, ctx.usual, ctx.now),
     ...(endedAt ? { endedAt } : {}),
-    end: endOf(fact, ctx.stopped),
+    end: endOf(fact, ctx.stopped.has(run.id)),
     ...(run.summary ? { summary: run.summary.slice(0, 2000) } : {}),
-    past: past.map((p) => ({ id: p.run.id, ms: p.ms, end: endOf({ run: p.run, lost: false }, false) })),
+    past: past.map((p) => ({ id: p.run.id, ms: p.ms, end: endOf({ run: p.run, lost: false }, ctx.stopped.has(p.run.id)) })),
     ...(pulse ? { pulse } : {}),
     steps: heard?.steps ?? [],
     settings: {

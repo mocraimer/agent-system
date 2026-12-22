@@ -9,7 +9,8 @@ import type { ConsoleCommands } from './commands.js';
 import { FileStore } from './file-store.js';
 import type { FromWorker, ToWorker, WorkerStart } from './projects.js';
 import type { Records } from './records.js';
-import { consoleTarget } from './service.js';
+import { consoleTarget, GIT_READ_LIMIT_MS } from './service.js';
+import { GH_READ_LIMIT_MS } from './snapshot.js';
 
 /**
  * One project's console, in a thread of its own: the marker prefix its store
@@ -32,12 +33,15 @@ const records = (): Promise<Records> => new Promise((done, failed) => {
 async function open({ repoPath, storeFile }: WorkerStart): Promise<ConsoleCommands> {
   const repo = new GitRepo(resolve(repoPath));
   const fileStore = storeFile ? new FileStore(resolve(storeFile)) : undefined;
-  const target = await consoleTarget(repo, fileStore);
-  const store = fileStore ?? new GhStore(target.slug);
+  // The console's own reads are time-limited: one that hung would hold every later read behind it.
+  // The merge stage and a policy proposal run as the loop's do.
+  const target = await consoleTarget(new GitRepo(repo.path, GIT_READ_LIMIT_MS), fileStore);
+  const store = fileStore ?? new GhStore(target.slug, GH_READ_LIMIT_MS);
+  const loopStore = fileStore ?? new GhStore(target.slug);
   const log = (line: string): void => console.log(line);
   return createConsoleCommands({
     target, store, git: repo, coordinator: createCoordinatorCommands(), records,
-    mergeStage: (ref) => actOnStageItem({ repo, store, commands: coordinatorCommands(undefined, log), log }, 'merge', ref),
+    mergeStage: (ref) => actOnStageItem({ repo, store: loopStore, commands: coordinatorCommands(undefined, log), log }, 'merge', ref),
   });
 }
 

@@ -61,7 +61,7 @@ export class RecordDir<T> {
   readonly list: Shared<T[]> = shared(() => this.scan());
 
   constructor(
-    private readonly kind: 'run' | 'scorecard',
+    private readonly kind: 'run' | 'scorecard' | 'reservation',
     private readonly dir: string,
     /** Records stat'ed on every read, whether or not the directory moved. */
     private readonly live: (record: T) => boolean = () => false,

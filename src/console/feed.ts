@@ -1,0 +1,361 @@
+import { readdirSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join, resolve } from 'node:path';
+import { lostDispatcher } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
+import { digest, readJson, stateRoot } from '../core/store.js';
+import { slugDir } from '../loop/context.js';
+import { loopDir, readState } from '../loop/pass.js';
+import { listArmed } from '../loop/runner.js';
+import type { ArmedLoop } from '../loop/runner.js';
+import { Headroom } from './headroom.js';
+import type { HistoryPicture, ImprovePicture, LiveAnswer, LivePicture, ProjectPicture, RunDetail, StoreFreshness } from './live.js';
+import { readPauses } from './pauses.js';
+import { historyPicture, improvePicture, projectPicture, runDetail, usualTimes, windowPictures } from './picture.js';
+import type { RunFact, UsualTimes } from './picture.js';
+import type { ProjectFacts } from './commands.js';
+import type { Project } from './projects.js';
+import type { Freshness } from './reader.js';
+import { consoleRecords } from './records.js';
+import type { Records } from './records.js';
+import { EventTail, fileStamp, passesSince, recentPasses } from './tails.js';
+
+/**
+ * The live picture, kept in memory and composed again as its inputs move. Local
+ * files are looked at every couple of seconds; a store is read only while a page
+ * is looking, and after an action.
+ */
+
+export interface FeedOptions {
+  projects: Project[];
+  records?: () => Promise<Records>;
+  armed?: () => Promise<ArmedLoop[]>;
+  now?: () => Date;
+  watchMs?: number;
+  /** How often a store is read while a page polls. */
+  storeMs?: number;
+  /** How long after a poll a page still counts as looking. */
+  watchedMs?: number;
+}
+
+interface Held {
+  project: Project;
+  freshness?: Freshness;
+  facts?: ProjectFacts;
+  /** What the facts were built over; they are fetched again when it moves. */
+  key?: string;
+  error?: string;
+  busy: boolean;
+  lastStore: number;
+}
+
+const describe = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** The live process holding a repository's loop lock, on this host. */
+function loopPid(repo: string): number | undefined {
+  const lock = readJson<{ pid: number; host: string }>(join(stateRoot(), 'locks', `loop-${slugDir(repo)}.pid`));
+  if (!lock || lock.host !== hostname()) return undefined;
+  try {
+    process.kill(lock.pid, 0);
+    return lock.pid;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM' ? lock.pid : undefined;
+  }
+}
+
+const evidenceDir = (run: RunRecord): string => run.evidenceDir ?? join(stateRoot(), 'evidence', run.id);
+const eventsFile = (run: RunRecord): string => join(evidenceDir(run), 'pi-rpc-events.jsonl');
+const same = <T>(a: T[], b: T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+export class Feed {
+  private readonly held: Held[];
+  private readonly headroom = new Headroom();
+  private readonly tails = new Map<string, EventTail>();
+  private readonly options: Required<Omit<FeedOptions, 'projects'>>;
+  private records: Records = { runs: [], scorecards: [] };
+  private recordsReady = false;
+  private recordsError: string | undefined;
+  private usual = new Map<string, UsualTimes>();
+  private armed: ArmedLoop[] = [];
+  private armedStamp: string | undefined;
+  private current: LivePicture;
+  private polled = 0;
+  private timer: NodeJS.Timeout | undefined;
+  private ticking: Promise<void> | undefined;
+
+  constructor({ projects, ...options }: FeedOptions) {
+    this.options = {
+      records: consoleRecords, armed: listArmed, now: () => new Date(), watchMs: 2000, storeMs: 60_000, watchedMs: 120_000, ...options,
+    };
+    // Each project reads its store once as it starts.
+    const started = this.options.now().getTime();
+    this.held = projects.map((project) => ({ project, busy: false, lastStore: started }));
+    this.current = { revision: '', at: '', projects: [], windows: [] };
+    this.compose();
+  }
+
+  start(): void {
+    void this.tick();
+    this.timer = setInterval(() => void this.tick(), this.options.watchMs);
+    this.timer.unref();
+  }
+
+  async close(): Promise<void> {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    await Promise.all(this.held.map((h) => h.project.close()));
+  }
+
+  /** How many projects the console knows. */
+  get size(): number {
+    return this.held.length;
+  }
+
+  project(id: string): Project | undefined {
+    return this.held.find((h) => h.project.id === id)?.project;
+  }
+
+  /** Answered from memory. */
+  live(since?: string): LiveAnswer {
+    this.polled = this.options.now().getTime();
+    const { revision, at } = this.current;
+    return since === revision ? { revision, at, unchanged: true } : this.current;
+  }
+
+  /** An action was taken through this project: read its store again now. */
+  async acted(id: string): Promise<void> {
+    const held = this.held.find((h) => h.project.id === id);
+    if (!held) return;
+    this.compose();
+    held.lastStore = this.options.now().getTime();
+    try {
+      held.facts = await held.project.console.facts({ refresh: 'wait' });
+      held.freshness = held.facts.freshness;
+    } catch (err) {
+      held.error = describe(err);
+    }
+    this.compose();
+  }
+
+  async history(hours: number): Promise<HistoryPicture> {
+    await this.readRecords();
+    const to = this.options.now().getTime();
+    const from = to - hours * 3_600_000;
+    const projects = await Promise.all(this.held.filter((h) => h.project.repo).map(async ({ project }) => ({
+      id: project.id,
+      runs: this.runsOf(project.repo).map((run) => ({ run, lost: lostDispatcher(run) })),
+      stopped: this.stopped(project.repo),
+      passes: await passesSince(loopDir(project.repo), project.repo, from),
+    })));
+    return historyPicture({ from, to, projects, windows: await this.headroom.history(from, to) });
+  }
+
+  improve(): ImprovePicture {
+    const runs = new Map(this.records.runs.map((r) => [r.id, r]));
+    const lost = new Set(this.records.runs.filter((r) => lostDispatcher(r)).map((r) => r.id));
+    return improvePicture(this.held.filter((h) => h.project.repo).map(({ project, facts }) => {
+      const paused = readPauses(project.repo)['improve'];
+      const lastAt = readState(project.repo).lastImprove;
+      return {
+        id: project.id,
+        repo: project.repo,
+        cards: this.records.scorecards.filter((c) => c.repo === project.repo),
+        runs,
+        lost,
+        verdicts: facts?.board?.verdicts ?? [],
+        ...(facts?.policy ? { policy: facts.policy } : {}),
+        pulls: facts?.proposals ?? [],
+        ...(paused ? { paused } : {}),
+        ...(lastAt ? { lastAt } : {}),
+      };
+    }));
+  }
+
+  /** One run of one project; undefined for a run the project does not own. */
+  async run(id: string, runId: string): Promise<RunDetail | undefined> {
+    const held = this.held.find((h) => h.project.id === id);
+    if (!held?.project.repo) return undefined;
+    await this.readRecords();
+    const run = this.runsOf(held.project.repo).find((r) => r.id === runId);
+    if (!run) return undefined;
+    let files: string[] = [];
+    try {
+      files = readdirSync(evidenceDir(run), { withFileTypes: true }).filter((e) => e.isFile() && /^\w[\w.-]*$/.test(e.name)).map((e) => e.name).sort();
+    } catch {
+      // A run without an evidence folder has no files to list.
+    }
+    const heard = run.runtime === 'pi-local' ? (this.tails.get(run.id) ?? new EventTail(eventsFile(run))).read() : undefined;
+    return runDetail(
+      { run, lost: lostDispatcher(run), ...(heard ? { heard } : {}) },
+      {
+        titles: new Map(held.facts?.board?.items.map((i) => [i.ref, i.title]) ?? []),
+        usual: this.usualOf(held.project.repo),
+        stopped: this.stopped(held.project.repo),
+        files,
+        now: this.options.now(),
+      },
+    );
+  }
+
+  /** Look at everything once. Concurrent calls share one look. */
+  tick(): Promise<void> {
+    this.ticking ??= this.look().finally(() => { this.ticking = undefined; });
+    return this.ticking;
+  }
+
+  private async look(): Promise<void> {
+    await Promise.all([this.readRecords().catch(() => undefined), this.readShared()]);
+    // Not awaited: a project that answers slowly holds back only itself.
+    for (const held of this.held) void this.sync(held);
+    this.compose();
+  }
+
+  private async readShared(): Promise<void> {
+    try {
+      await this.headroom.refresh();
+    } catch (err) {
+      console.error(`The usage windows could not be read: ${describe(err)}`);
+    }
+    const stamp = fileStamp(join(stateRoot(), 'loop'));
+    const armedStamp = `${stamp}|${this.held.map((h) => fileStamp(join(loopDir(h.project.repo || '-'), 'armed.json'))).join('|')}`;
+    if (armedStamp === this.armedStamp) return;
+    try {
+      this.armed = await this.options.armed();
+      this.armedStamp = armedStamp;
+    } catch (err) {
+      console.error(`The armed loops could not be read: ${describe(err)}`);
+    }
+  }
+
+  private async readRecords(): Promise<void> {
+    try {
+      const next = await this.options.records();
+      if (!this.recordsReady || !same(next.runs, this.records.runs) || !same(next.scorecards, this.records.scorecards)) {
+        this.records = next;
+        this.usual.clear();
+      }
+      this.recordsReady = true;
+      this.recordsError = undefined;
+    } catch (err) {
+      if (this.recordsError === undefined) console.error(`The run records could not be read: ${describe(err)}`);
+      this.recordsError = describe(err);
+      throw err;
+    }
+  }
+
+  private async sync(held: Held): Promise<void> {
+    const { project } = held;
+    if (held.busy || project.failure()) return;
+    held.busy = true;
+    try {
+      const freshness = await project.console.freshness();
+      const now = this.options.now().getTime();
+      const due = now - this.polled < this.options.watchedMs && !freshness.refreshing && now - held.lastStore >= this.options.storeMs;
+      const key = JSON.stringify([
+        freshness.revision, this.recordsReady, this.records.runs.length, this.records.scorecards.length,
+        ...['state.json', 'paused.json'].map((f) => fileStamp(join(loopDir(project.repo), f))),
+        this.runsOf(project.repo).map((r) => r.status).join(),
+      ]);
+      held.freshness = freshness;
+      if (due || key !== held.key) {
+        if (due) held.lastStore = now;
+        held.facts = await project.console.facts({ refresh: due ? 'behind' : 'none' });
+        held.freshness = held.facts.freshness;
+        held.key = key;
+      }
+      delete held.error;
+    } catch (err) {
+      held.error = describe(err);
+    } finally {
+      held.busy = false;
+      if (this.timer) this.compose();
+    }
+  }
+
+  /** This repository's runs: its own, and those without an owner that its scorecards name. */
+  private runsOf(repo: string): RunRecord[] {
+    const linked = new Set(this.records.scorecards.filter((c) => c.repo === repo).flatMap((c) => c.runIds));
+    return this.records.runs.filter((r) => r.repo === repo || (r.repo === undefined && linked.has(r.id)));
+  }
+
+  private stopped(repo: string): Set<string> {
+    return new Set(this.records.scorecards.filter((c) => c.repo === repo).flatMap((c) => c.stops?.map((s) => s.runId) ?? []));
+  }
+
+  private usualOf(repo: string): UsualTimes {
+    let usual = this.usual.get(repo);
+    if (!usual) this.usual.set(repo, usual = usualTimes(this.runsOf(repo)));
+    return usual;
+  }
+
+  private armedFor(project: Project): ArmedLoop | undefined {
+    return this.armed.find((a) => a.slug.toLowerCase() === project.repo.toLowerCase())
+      ?? this.armed.find((a) => resolve(a.repoPath) === project.repoPath);
+  }
+
+  private storeOf(held: Held): StoreFreshness {
+    const error = held.project.failure() ?? held.error;
+    const f = held.freshness;
+    const readAt = f?.readAt ? { readAt: f.readAt } : {};
+    if (error) return { state: 'failed', ...readAt, refreshing: false, error };
+    if (!f) return { state: 'none', refreshing: true };
+    return {
+      state: f.error ? 'failed' : !f.readAt ? 'none' : f.saved ? 'saved' : 'fresh',
+      ...readAt,
+      refreshing: f.refreshing,
+      ...(f.error ? { error: f.error } : {}),
+    };
+  }
+
+  private pictureOf(held: Held, running: Set<string>, now: Date): ProjectPicture {
+    const { project, facts } = held;
+    const base = {
+      id: project.id, name: project.name, repo: project.repo, store: this.storeOf(held),
+      records: this.recordsReady ? 'ready' as const : 'reading' as const,
+      ...(facts?.board ? { board: facts.board } : {}),
+      ...(facts?.policy ? { policy: facts.policy } : {}),
+      now,
+    };
+    const nothing = { runs: [], usual: new Map(), paused: {}, loop: {}, passes: [] };
+    if (!project.repo) return projectPicture({ ...base, ...nothing });
+    try {
+      const runs: RunFact[] = this.runsOf(project.repo)
+        .filter((r) => r.status === 'running' || r.status === 'remote-uncertain')
+        .map((run) => {
+          if (run.runtime !== 'pi-local' || run.status !== 'running') return { run, lost: lostDispatcher(run) };
+          let tail = this.tails.get(run.id);
+          if (!tail) this.tails.set(run.id, tail = new EventTail(eventsFile(run)));
+          running.add(run.id);
+          return { run, lost: lostDispatcher(run), heard: tail.read() };
+        });
+      const state = readState(project.repo);
+      const armed = this.armedFor(project);
+      const pid = loopPid(project.repo);
+      return projectPicture({
+        ...base,
+        runs,
+        usual: this.usualOf(project.repo),
+        paused: readPauses(project.repo),
+        loop: {
+          ...(state.lastPass ? { lastPass: state.lastPass } : {}),
+          streaks: state.streaks,
+          ...(armed ? { armed: { intervalSeconds: armed.intervalSeconds } } : {}),
+          ...(pid !== undefined ? { pid } : {}),
+        },
+        passes: recentPasses(loopDir(project.repo), project.repo),
+      });
+    } catch (err) {
+      return projectPicture({ ...base, ...nothing, store: { ...base.store, state: 'failed', error: describe(err) } });
+    }
+  }
+
+  private compose(): void {
+    const now = this.options.now();
+    const running = new Set<string>();
+    const projects = this.held.map((h) => this.pictureOf(h, running, now));
+    for (const id of this.tails.keys()) if (!running.has(id)) this.tails.delete(id);
+    const windows = windowPictures(this.headroom.windows(), now);
+    const revision = digest({ projects, windows });
+    if (revision !== this.current.revision) this.current = { revision, at: now.toISOString(), projects, windows };
+  }
+}

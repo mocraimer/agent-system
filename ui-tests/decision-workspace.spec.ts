@@ -91,7 +91,7 @@ test('older board responses cannot replace a newer selection or Activity', async
   try {
     await page.goto(url);
     await expect(page.locator('.decision-detail h2')).toBeVisible();
-    const oldSelection = await deferResponse(page, '**/api/console/view');
+    const oldSelection = await deferResponse(page, '**/console/view');
     await page.getByRole('button', { name: 'Board', exact: true }).click();
     await oldSelection.requested;
     await page.getByRole('button', { name: 'Board', exact: true }).click();
@@ -102,7 +102,7 @@ test('older board responses cannot replace a newer selection or Activity', async
     await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
     await expect(page.locator('.decision-detail h2')).toBeFocused();
 
-    const oldBoard = await deferResponse(page, '**/api/console/view');
+    const oldBoard = await deferResponse(page, '**/console/view');
     await page.getByRole('button', { name: 'Board', exact: true }).click();
     await oldBoard.requested;
     await page.getByRole('button', { name: /^Activity/ }).click();
@@ -120,7 +120,7 @@ test('out-of-order Inspect results cannot replace a later decision or Steer', as
   try {
     await page.goto(url);
     await expect(page.locator('.decision-detail h2')).toBeVisible();
-    const oldDetail = await deferResponse(page, '**/api/console/inspect?ref=%23300*');
+    const oldDetail = await deferResponse(page, '**/console/inspect?ref=%23300*');
     await page.locator('.decision-row[data-ref="#300"]').click();
     await oldDetail.requested;
     // The pending detail leaves the queue accessible on the newly rendered board.
@@ -132,7 +132,7 @@ test('out-of-order Inspect results cannot replace a later decision or Steer', as
 
     await page.getByRole('button', { name: /^Activity/ }).click();
     await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
-    const oldInspect = await deferResponse(page, '**/api/console/inspect?ref=*');
+    const oldInspect = await deferResponse(page, '**/console/inspect?ref=*');
     await page.locator('.activity-list .panel li button.link').first().click();
     await oldInspect.requested;
     await page.getByRole('button', { name: /^Steer/ }).click();
@@ -236,7 +236,7 @@ test('an unconfirmed assessment cannot grant auto even when its text is readable
   const root = mkdtempSync(join(tmpdir(), 'decision-unconfirmed-assessment-'));
   const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
   const { url, child } = await startConsole(fixture);
-  await page.route('**/api/console/inspect?*', async (route) => {
+  await page.route('**/console/inspect?*', async (route) => {
     const response = await route.fetch();
     const data = await response.json();
     if (new URL(route.request().url()).searchParams.get('ref') === '#623') {
@@ -285,7 +285,7 @@ test('an escalation answer preserves typed text through inspection and action', 
     const row = page.locator('.inbox-row[data-ref="#652"]');
     await row.locator('textarea[name="answer"]').fill('Use the emulator fixture in tests/rules, not a live project.');
     await expect(row.locator('textarea[name="answer"]')).toHaveValue('Use the emulator fixture in tests/rules, not a live project.');
-    const actionRequest = page.waitForRequest((request) => request.url().endsWith('/api/console/actions'));
+    const actionRequest = page.waitForRequest((request) => request.url().endsWith('/console/actions'));
     await row.locator('button[data-action="answer-escalation"]').click();
     const request = await actionRequest;
     expect(JSON.parse(request.postData() || '{}')).toMatchObject({ ref: '#652', action: 'answer-escalation', text: 'Use the emulator fixture in tests/rules, not a live project.' });
@@ -342,7 +342,7 @@ test('loading, stale refusal, recovery, keyboard and reduced motion retain the d
     await page.emulateMedia({ reducedMotion: 'reduce' });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/console/view', async (route) => { await gate; await route.continue(); }, { times: 1 });
+    await page.route('**/console/view', async (route) => { await gate; await route.continue(); }, { times: 1 });
     await page.goto(url);
     await expect(page.locator('.loading')).toContainText('Loading');
     release();

@@ -37,6 +37,8 @@ export interface Project {
   id: string;
   name: string;
   repo: string;
+  /** The checkout it was opened from. */
+  repoPath: string;
   console: ProjectConsole;
   /** Why the project cannot be used; undefined while it can. */
   failure(): string | undefined;
@@ -105,6 +107,7 @@ export class WorkerProject implements Project {
   readonly id: string;
   readonly name: string;
   readonly repo: string;
+  readonly repoPath: string;
   readonly console: ProjectConsole;
   private worker: Worker | undefined;
   private broken: string | undefined;
@@ -118,6 +121,7 @@ export class WorkerProject implements Project {
     this.id = project.id;
     this.name = project.name;
     this.repo = project.repo;
+    this.repoPath = project.repoPath;
     this.console = Object.fromEntries(METHODS.map((method) => [method, (...args: unknown[]) => this.call(method, args)])) as unknown as ProjectConsole;
     this.broken = project.error;
     if (!this.broken) this.spawn();

@@ -288,7 +288,7 @@ describe('the deeper views', () => {
     });
     const tick = Math.floor(Date.parse(minutesAgo(10)) / 10_000);
     const heard = { lastHeardAt: minutesAgo(1), steps: [{ at: 'T', what: 'running npm' }], ticks: new Map([[tick, 2], [tick + 59, 3]]), whole: true };
-    const ctx = { titles: new Map(), usual: usualTimes(past), stopped: false, files: ['dispatch-request.json'], now: NOW };
+    const ctx = { titles: new Map(), usual: usualTimes(past), stopped: new Set<string>(), files: ['dispatch-request.json'], now: NOW };
     const detail = runDetail(fact(live, { heard }), ctx);
     assert.deepEqual(detail.past.map((p) => [p.ms, p.end]), [[600_000, 'unconfirmed'], [1_200_000, 'unconfirmed']]);
     assert.equal(detail.pulse!.counts.reduce((a, b) => a + b, 0), 5);

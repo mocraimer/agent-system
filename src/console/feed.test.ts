@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { saveRun } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
+import { OPERATOR, sandbox } from '../core/testkit.js';
+import type { Sandbox } from '../core/testkit.js';
+import { getPolicy, savePolicy } from '../core/admission.js';
+import { saveScorecard } from '../eval/scorecard.js';
+import { fixtureStoreConfig } from '../loop/testkit.js';
+import { Feed } from './feed.js';
+import type { FeedOptions } from './feed.js';
+import type { LivePicture } from './live.js';
+import { findProjects, WorkerProject } from './projects.js';
+import { consoleRecords } from './records.js';
+import type { Project, ProjectConsole } from './projects.js';
+import { card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile } from './testkit.js';
+
+const REPO = 'example-org/larkspur';
+
+let box: Sandbox;
+let dir: string;
+const feeds: Feed[] = [];
+beforeEach(() => { box = sandbox(); dir = mkdtempSync(join(tmpdir(), 'console-feed-')); });
+afterEach(async () => {
+  await Promise.all(feeds.splice(0).map((f) => f.close()));
+  box.cleanup();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const open = (options: FeedOptions): Feed => {
+  const feed = new Feed(options);
+  feeds.push(feed);
+  feed.start();
+  return feed;
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+async function until<T>(read: () => T | Promise<T>, ok: (value: T) => boolean, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() > end) assert.fail(`not reached within ${ms} ms: ${JSON.stringify(value)}`);
+    await sleep(20);
+  }
+}
+
+/** A project that only notes how fresh each answer was asked to be. */
+function noting(asked: string[]): Project {
+  const freshness = { revision: 1, refreshing: false, saved: false, readAt: '2026-09-18T12:00:00.000Z' };
+  return {
+    id: 'larkspur', name: 'larkspur', repo: REPO, repoPath: dir,
+    console: {
+      freshness: async () => freshness,
+      facts: async (options) => { asked.push(options?.refresh ?? 'behind'); return { freshness, proposals: [] }; },
+    } as Partial<ProjectConsole> as ProjectConsole,
+    failure: () => undefined,
+    close: async () => undefined,
+  };
+}
+
+const running = (id: string, over: Partial<RunRecord> = {}): RunRecord => ({
+  id, taskId: `loop-review-pr1-${id}`, attempt: 1, authority: { type: 'grant', id: 'g', version: 1 },
+  limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 1 }, runtime: 'pi-local', profile: 'default', actions: ['review'],
+  settings: { requested: { model: 'm', effort: 'high' }, resolved: { model: 'm', effort: 'high' }, observed: { model: 'm', effort: 'high' } },
+  startedAt: new Date(Date.now() - 60_000).toISOString(), status: 'running', repo: REPO,
+  dispatchOwner: { host: (process.env['HOSTNAME'] ?? ''), pid: process.pid }, ...over,
+});
+
+describe('the live picture is kept in memory', () => {
+  it('answers "unchanged" for the revision a page already has, and reads no store while no page asks', async () => {
+    const asked: string[] = [];
+    const feed = open({ projects: [noting(asked)], watchMs: 20, storeMs: 60, watchedMs: 250, armed: async () => [] });
+    await sleep(300);
+    assert.deepEqual([...new Set(asked)], ['none'], 'nobody has polled');
+
+    const first = feed.live() as LivePicture;
+    assert.deepEqual(first.projects.map((p) => [p.id, p.store.state, p.records]), [['larkspur', 'fresh', 'ready']]);
+    await sleep(40);
+    // Time passing alone moves nothing.
+    assert.deepEqual(feed.live(first.revision), { revision: first.revision, at: first.at, unchanged: true });
+    await until(() => asked.filter((a) => a === 'behind').length, (n) => n >= 2);
+
+    await sleep(400);
+    const reads = asked.filter((a) => a === 'behind').length;
+    await sleep(300);
+    assert.equal(asked.filter((a) => a === 'behind').length, reads, 'the page stopped polling');
+  });
+
+  it('moves its revision within five seconds of a new run record', async () => {
+    const feed = open({ projects: [noting([])], armed: async () => [] });
+    const before = await until(() => feed.live() as LivePicture, (p) => p.projects[0]!.records === 'ready');
+    saveRun(running('run_new'));
+    const after = await until(() => feed.live() as LivePicture, (p) => p.revision !== before.revision, 5000);
+    const runs = after.projects[0]!.stations.flatMap((s) => s.runs);
+    assert.deepEqual(runs.map((r) => r.id), ['run_new']);
+  });
+
+  it('shows a project\'s own board, runs and history, through its thread', async () => {
+    const root = join(dir, 'w');
+    mkdirSync(root);
+    const { path } = fixtureTargetRepo(root, fixtureStoreConfig({ typeRows: ['| `type:bug` | 3 |'] }));
+    const storeFile = join(root, 'store.json');
+    writeStoreFile(storeFile, snapshot({ issues: [issue(12, { body: 'b', comments: [proposal('b')] })] }));
+    const evidence = join(box.root, 'evidence', 'run_live');
+    mkdirSync(evidence, { recursive: true });
+    const event = (tool: string, file: string): string =>
+      `${JSON.stringify({ type: 'tool_execution_start', toolCallId: file, toolName: tool, args: { path: file }, agentsysReceivedAt: new Date().toISOString() })}\n`;
+    writeFileSync(join(evidence, 'pi-rpc-events.jsonl'), event('read', 'sync.ts'));
+    writeFileSync(join(evidence, 'dispatch-request.json'), '{}');
+    saveRun(running('run_live', { taskId: 'loop-shape-12-a', evidenceDir: evidence, loop: { stage: 'shape', item: '#12', workType: 'bug' } }));
+    saveScorecard(card('card_loop-shape-12-a', { stage: 'shape', item: '#12', workType: 'bug' }, { runIds: ['run_live'] }));
+    savePolicy({ ...getPolicy('claude-max'), applicableWindows: ['weekly'] });
+    mkdirSync(join(box.root, 'usage-readings'), { recursive: true });
+    // A reading every 30 s for three hours: 360 files, of which about 200 are drawn.
+    for (let i = 360; i > 0; i--) {
+      const observedAt = new Date(Date.now() - i * 30_000).toISOString();
+      writeFileSync(join(box.root, 'usage-readings', `claude-max-${observedAt.replace(/[:.]/g, '-')}.json`),
+        JSON.stringify({ subscriptionId: 'claude-max', observedAt, source: 'fixture', windows: [{ kind: 'weekly', usedPercent: i % 100, vendorLabel: 'week' }] }));
+    }
+
+    const [found] = await findProjects([{ repoPath: path, storeFile }], async () => []);
+    const project = new WorkerProject(found!, consoleRecords);
+    const feed = open({ projects: [project], watchMs: 50, armed: async () => [] });
+    const live = await until(() => feed.live() as LivePicture,
+      (p) => p.projects[0]!.store.state === 'fresh' && p.windows.length > 0 && p.projects[0]!.stations.some((s) => s.runs[0]?.doing !== undefined));
+    const shape = live.projects[0]!.stations[0]!;
+    assert.deepEqual([shape.runs[0]!.id, shape.runs[0]!.doing, shape.runs[0]!.title], ['run_live', 'reading sync.ts', 'ticket 12']);
+    assert.deepEqual(live.windows.map((w) => [w.subscription, w.kind]), [['claude-max', 'weekly']]);
+
+    appendFileSync(join(evidence, 'pi-rpc-events.jsonl'), event('edit', 'queue.ts'));
+    await until(() => feed.live() as LivePicture, (p) => p.projects[0]!.stations[0]!.runs[0]!.doing === 'editing queue.ts', 5000);
+
+    await project.console.pause(OPERATOR, 'review', true);
+    await feed.acted('larkspur');
+    assert.ok((feed.live() as LivePicture).projects[0]!.stations.find((s) => s.stage === 'review')!.paused);
+
+    const detail = (await feed.run('larkspur', 'run_live'))!;
+    assert.deepEqual([detail.end, detail.files, detail.steps.map((s) => s.what)],
+      ['running', ['dispatch-request.json', 'pi-rpc-events.jsonl'], ['editing queue.ts', 'reading sync.ts']]);
+    assert.equal(await feed.run('larkspur', 'run_absent'), undefined);
+    assert.equal(await feed.run('heron', 'run_live'), undefined);
+
+    const history = await feed.history(3);
+    assert.deepEqual(history.projects.map((p) => [p.id, p.runs.map((r) => r.id)]), [['larkspur', ['run_live']]]);
+    const points = history.windows[0]!.points;
+    assert.ok(points.length > 150 && points.length <= 201, `${points.length} points`);
+    assert.equal(points.at(-1)![1], 1, 'the newest reading of the last slice');
+
+    const improve = feed.improve();
+    assert.deepEqual(improve.projects[0]!.stages.map((s) => [s.stage, s.variants[0]!.marks.map((m) => m.run)]), [['shape', ['run_live']]]);
+  });
+});

@@ -37,7 +37,16 @@ function showToast(message, error = false) {
   showToast.timer = window.setTimeout(() => { toast.hidden = true; }, 5000);
 }
 
-async function api(path, options = {}) {
+// This page shows one project, the first; every console route names it.
+let projectConsole;
+async function consolePath(path) {
+  projectConsole ??= api('/api/live').then((live) => `/api/projects/${live.projects?.[0]?.id || '-'}/console/`)
+    .catch((error) => { projectConsole = undefined; throw error; });
+  return path.replace('/api/console/', await projectConsole);
+}
+
+async function api(route, options = {}) {
+  const path = route.startsWith('/api/console/') ? await consolePath(route) : route;
   const headers = { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
   if (state.csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
   // A repaint would take the screen out from under an act in flight.
