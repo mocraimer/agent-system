@@ -210,10 +210,13 @@ Pi start names that id as its provider (`pi --provider openai-codex`), so a Pi r
 spends the subscription admission meters, whatever Pi's own default provider is. Whether those are literally the same
 account has not been established—the two tools keep separate credential stores.
 Sharing is the cautious reading: if it is one account the accounting is right, and
-if it is two the system holds back more than it needs to. Override with
-`AGENTSYS_PI_SUBSCRIPTION` and `AGENTSYS_CODEX_SUBSCRIPTION` once you know. The Pi
-setting must be a provider name Pi knows, because it moves the provider as well as the
-meter; to separate the two while Pi stays on `openai-codex`, rename the Codex one.
+if it is two the system holds back more than it needs to.
+
+Leave the two ids equal. `AGENTSYS_PI_SUBSCRIPTION` moves Pi's provider and its meter
+together, and admission needs a usage reading for the id it names. Only the Codex meter
+supplies one, under Codex's own id (`AGENTSYS_CODEX_SUBSCRIPTION`), so while the two ids
+differ admission refuses every Pi run for lack of a reading. An empty
+`AGENTSYS_PI_SUBSCRIPTION` is refused, with a message that names the setting.
 
 ---
 

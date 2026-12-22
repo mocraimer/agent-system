@@ -40,10 +40,12 @@ const skillCommandFor = (entry: 'skill' | 'review-pr' | 'prompt'): string =>
  * is an assumption, not a verified fact: Pi and the Codex CLI keep separate
  * credential stores and neither prints a comparable non-secret account identifier.
  * Sharing is the conservative reading — if it is one account this is correct, and if
- * it is two this over-restricts rather than overspends. Override per install once
- * the identity is established. Every Pi start passes this id as `--provider`, so it
- * has to be a provider name Pi knows; to separate the two subscriptions while Pi
- * stays on `openai-codex`, rename Codex's (`AGENTSYS_CODEX_SUBSCRIPTION`).
+ * it is two this over-restricts rather than overspends.
+ *
+ * Every Pi start passes this id as `--provider`, so the setting moves the provider and
+ * the meter together. Admission needs a usage reading for the id, and only the Codex
+ * meter supplies one, under Codex's id: while the two ids differ, admission refuses
+ * every Pi run for want of a reading.
  */
 export const PI_DEFAULT_SUBSCRIPTION = process.env['AGENTSYS_PI_SUBSCRIPTION'] ?? 'openai-codex';
 
@@ -83,6 +85,15 @@ const STOP_MARKER = 'agentsys_local_process_stopped';
  * reconcile as completed.
  */
 const UNACKNOWLEDGED_STOP_MARKER = 'agentsys_unacknowledged_process_stopped';
+
+/** An empty id would start Pi with no provider named and meter nothing; undefined when one is set. */
+function subscriptionMissing(id: string): Pick<Outcome, 'summary' | 'nextAction'> | undefined {
+  if (id.trim() !== '') return undefined;
+  return {
+    summary: 'AGENTSYS_PI_SUBSCRIPTION is set but empty, so no Pi run has a provider to name or a subscription to meter.',
+    nextAction: 'Unset AGENTSYS_PI_SUBSCRIPTION to use the default, `openai-codex`, or set it to a provider name Pi knows.',
+  };
+}
 
 export const PI_CAPABILITIES: RuntimeCapabilities = {
   runtime: 'pi-local',
@@ -181,6 +192,11 @@ export class PiAdapter implements RuntimeAdapter {
     // server that will not start. Asserting a cause here instead produced a message
     // that named the wrong remedy once the real failure changed underneath it: the
     // app-server starts perfectly well and the vendor rejects the refresh token.
+    const { subscriptionId } = this.capabilities;
+    const missing = subscriptionMissing(subscriptionId);
+    if (missing) {
+      return { ok: false, unavailable: { subscriptionId, reason: missing.summary, operatorAction: missing.nextAction, source: 'AGENTSYS_PI_SUBSCRIPTION', attemptedAt: new Date().toISOString() } };
+    }
     const viaCodex = await this.codexUsage();
     if (viaCodex.ok) return viaCodex;
     return {
@@ -202,7 +218,7 @@ export class PiAdapter implements RuntimeAdapter {
    * once per pass, instead of by a dispatch that spends an attempt.
    */
   async checkReadiness(entry: 'skill' | 'review-pr' | 'prompt' = 'skill'): Promise<Outcome | undefined> {
-    const missing = this.skillMissing(entry);
+    const missing = this.setupMissing(entry);
     if (missing) return missing;
     const args = [...this.startArgs(PI_DEFAULT_MODEL), '--no-session', '--offline'];
     const probe = await probeCommands(this.bin, args, this.waits.commandsMs, this.teardownTimeoutMs);
@@ -223,8 +239,10 @@ export class PiAdapter implements RuntimeAdapter {
     };
   }
 
-  /** A skill entry needs the manifest-dev skill on disk before Pi can register it. */
-  private skillMissing(entry: 'skill' | 'review-pr' | 'prompt'): Outcome | undefined {
+  /** What a start needs that can be checked without one: a subscription id, and for a skill entry the manifest-dev skill on disk. */
+  private setupMissing(entry: 'skill' | 'review-pr' | 'prompt'): Outcome | undefined {
+    const unmetered = subscriptionMissing(this.capabilities.subscriptionId);
+    if (unmetered) return { kind: 'setup-blocked', ...unmetered };
     if (entry === 'prompt') return undefined;
     const skillPath = entry === 'review-pr'
       ? join(this.distributionRoot, 'claude-plugins/manifest-dev-tools/skills/review-pr/SKILL.md')
@@ -271,9 +289,9 @@ export class PiAdapter implements RuntimeAdapter {
     const entry = input.entry ?? 'skill';
     const viaSkill = entry !== 'prompt';
     const skillCommand = skillCommandFor(entry);
-    // Only the on-disk check: this start's own `get_commands` is the probe, so a
+    // Only what needs no start: this start's own `get_commands` is the probe, so a
     // second start to ask the same question would add nothing.
-    const notReady = this.skillMissing(entry);
+    const notReady = this.setupMissing(entry);
     if (notReady) {
       return {
         outcome: {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { sandbox } from '../core/testkit.js';
+import { admit } from '../core/admission.js';
 import type { Sandbox } from '../core/testkit.js';
 import { PI_WAITS, PiAdapter, PiEvidenceError, PiTeardownError, processGroupAbsent } from './pi.js';
 import type { PiWaits } from './pi.js';
@@ -619,6 +620,19 @@ describe('pi reports its subscription usage without inventing a cause', () => {
     assert.equal(result.reading.observedAt, reading.observedAt);
     assert.deepEqual(result.reading.windows, reading.windows);
     assert.deepEqual(result.reading, reading, 'the reading arrives unmodified');
+  });
+
+  it('is refused admission while its reading carries another id, which is what separating the two ids does', async () => {
+    const pi = new PiAdapter('pi', '/nonexistent', {
+      readUsage: () => Promise.resolve({ ok: true as const, reading: { ...reading, subscriptionId: 'codex-elsewhere',
+        windows: [{ kind: 'weekly' as const, usedPercent: 1, resetsAt: new Date(Date.now() + 86_400_000).toISOString(), vendorLabel: 'primary' }] } }),
+    });
+    const decision = await admit({
+      subscriptionId: pi.capabilities.subscriptionId, taskId: 't', runId: 'r', preview: true, readUsage: () => pi.readUsage(),
+      estimate: { fiveHourPercent: 0, weeklyPercent: 1, basis: 'operator-bound', uncertaintyPercent: 1, detail: 'x' },
+    });
+    assert.equal(decision.admitted, false);
+    assert.match(decision.outcome?.summary ?? '', /codex-elsewhere/);
   });
 
   it('passes the reading’s windows through rather than emptying them', async () => {

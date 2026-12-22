@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -385,6 +385,27 @@ describe('Pi readiness through the real CLI', () => {
     assert.ok(broken.stdout.includes(cause), broken.stdout);
     const repaired = await readiness("require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => console.log(JSON.stringify({ type: 'response', id: JSON.parse(l).id, success: true, data: { commands: [{ name: 'skill:auto' }] } })));");
     assert.deepEqual([repaired.stdout, repaired.code], ['pi-local: ready\n', 0]);
+  });
+});
+
+describe('an empty AGENTSYS_PI_SUBSCRIPTION', () => {
+  it('is refused by name at readiness and at admission, and no Pi is started', async () => {
+    const started = join(state, 'started');
+    const env = { AGENTSYS_PI_SUBSCRIPTION: '', PATH: pathWithStubPi(state, `require('node:fs').writeFileSync(${JSON.stringify(started)}, '');`) };
+    const readiness = await agentsysWith(env, 'readiness', '--runtime', 'pi-local');
+    assert.equal(readiness.code, 1);
+    assert.match(readiness.stdout, /pi-local: NOT READY\s+Setup incomplete: AGENTSYS_PI_SUBSCRIPTION is set but empty[^]*Unset AGENTSYS_PI_SUBSCRIPTION/);
+
+    await agentsys('init', '--operator', OP);
+    const approve = await agentsys('approve', '--as', OP, '--repo', REPO, '--scope', 'x', '--class', 'ci-repair',
+      '--runtime', 'pi-local', '--profile', 'default', '--actions', 'author-changes');
+    const dispatch = await agentsysWith(env, 'dispatch', '--task', 'unmetered', '--repo', REPO, '--class', 'ci-repair',
+      '--runtime', 'pi-local', '--profile', 'default', '--actions', 'author-changes',
+      '--approval', /"id": "(apv_[a-z0-9]+)"/.exec(approve.stdout)![1]!, '--prompt', 'x',
+      '--estimate-five-hour', '2', '--estimate-weekly', '1', '--estimate-basis', 'operator-bound');
+    assert.notEqual(dispatch.code, 0);
+    assert.match(dispatch.stdout + dispatch.stderr, /AGENTSYS_PI_SUBSCRIPTION is set but empty/);
+    assert.equal(existsSync(started), false);
   });
 });
 
