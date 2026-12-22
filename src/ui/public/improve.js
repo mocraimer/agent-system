@@ -201,9 +201,8 @@ const promptWords = (v) => (v.prompt ? `prompt ${v.prompt}` : 'prompt not record
 
 function variantName(variant) {
   const n = variant.marks.length;
-  // The server sends the latest sixty of a setting, with `total` when it has more; without it, sixty is not a total.
-  const runs = variant.total > n ? `${n} of ${variant.total} runs`
-    : variant.total === undefined && n >= 60 ? `latest ${n} runs` : `${n} run${n === 1 ? '' : 's'}`;
+  // `total` comes when a setting has more runs than the marks sent.
+  const runs = variant.total ? `${n} of ${variant.total} runs` : `${n} run${n === 1 ? '' : 's'}`;
   return h('p', { class: 'variant-name', 'data-key': 'name' },
     h('b', { 'data-tip': `${PROVIDERS[variant.provider]} ${variant.model}, ${promptWords(variant)}` }, nameOf(variant)),
     variant.inUse ? h('span', { class: 'in-use-tag' }, 'in use') : null,

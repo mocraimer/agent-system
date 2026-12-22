@@ -1814,9 +1814,9 @@ cannot certify that no application sent traffic of its own.
 After the UI package is present, start the loopback-only operator console with:
 
 ```bash
-agentsys ui --repo ~/src/larkspur
-# or, for the coordinator's own views only
 agentsys ui
+# adds a repository no loop is armed for
+agentsys ui --repo ~/src/larkspur
 ```
 
 The command prints the URL and stays alive until Ctrl-C. It passes the trusted

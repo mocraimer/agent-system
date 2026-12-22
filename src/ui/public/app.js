@@ -49,12 +49,9 @@ const asLastRead = (run) => ({ ...run, old: true, state: ENDED_AWAY.has(run.stat
 function asKnown(project) {
   const old = project.records === 'failed';
   const unsure = project.loop.state === 'unknown';
-  // A store never read has no board, whatever count came with it.
-  const unread = project.store.state === 'failed' && !project.store.readAt;
-  if (!old && !unsure && !unread) return project;
+  if (!old && !unsure) return project;
   return {
     ...project,
-    ...(unread ? { waiting: undefined, offTheLine: undefined } : {}),
     loop: unsure ? { state: 'unknown', error: project.loop.error, stagesNow: [], lastPass: project.loop.lastPass, stall: project.loop.stall } : { ...project.loop, stagesNow: [] },
     stations: project.stations.map((st) => ({ ...st, paused: unsure ? undefined : st.paused, runs: old ? st.runs.map(asLastRead) : st.runs })),
     otherRuns: old ? project.otherRuns.map(asLastRead) : project.otherRuns,
@@ -101,7 +98,7 @@ const viewElement = () => $(`#${route.view}-view`);
 
 function header() {
   const button = $('#waiting');
-  const projects = current()?.projects || [];
+  const projects = picture?.projects || [];
   button.hidden = !projects.length;
   if (button.hidden) return;
   const count = projects.reduce((n, p) => n + (p.waiting?.count ?? 0), 0);

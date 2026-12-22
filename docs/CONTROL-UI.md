@@ -5,20 +5,18 @@ runs. It is not a hosted dashboard and it does not expose a public HTTP service.
 
 ## Start it
 
-From the system repository root, after building:
-
 ```sh
-npm run build
-node dist/cli/main.js ui --repo ~/src/larkspur
-# or, after installing the package: agentsys ui --repo ~/src/larkspur
+agentsys ui
+# without installing the package, from the system repository root:
+npm run build && node dist/cli/main.js ui
 ```
 
-The console shows every repository a loop is armed for, and each one named with
-`--repo`, which takes a target repository's checkout whose `origin` is the GitHub
-repository and may be repeated. They are trusted startup configuration: a request
-selects a project by its id and never names a repository or a path. With no
-project at all the map says how to start one; More still has the coordinator's
-own controls.
+It opens every repository a loop is armed for. `--repo ~/src/larkspur` adds one
+that is not armed: the flag takes a target repository's checkout whose `origin` is
+the GitHub repository, and may be repeated. Repositories are trusted startup
+configuration: a request selects a project by its id and never names a repository
+or a path. With no project at all the map says how to start one; More still has
+the coordinator's own controls.
 `--store-file <file.json>` reads a fixture store from a file instead of GitHub,
 for tests and design reviews; nothing it does reaches GitHub. Give one for each
 `--repo`, in the same order.
