@@ -326,7 +326,11 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     ask(ref);
     let r = await answer(refresh, true);
     // An item the held facts do not have may be closed, or newer than they are.
-    if (!itemIn(r, ref) && refresh === 'behind') r = await answer('wait', true);
+    if (!itemIn(r, ref) && refresh === 'behind') {
+      r = await answer('wait', true);
+      // A number there is no item for would otherwise be asked for on every later read.
+      if (!itemIn(r, ref) && !r.board.stale) (ref.startsWith('PR #') ? asked.pulls : asked.issues).delete(numberOf(ref));
+    }
     return found(r, ref);
   };
 

@@ -21,9 +21,12 @@ import { card, FIXTURE_SLUG, fixtureTargetRepo, issue, proposal, snapshot, write
 class Pending implements SnapshotSource {
   reads = 0;
   private waiting: Array<{ resolve(s: StoreSnapshot): void; reject(e: Error): void }> = [];
+  /** The closed issue numbers each read was asked for. */
+  asked: number[][] = [];
 
-  read(): Promise<StoreSnapshot> {
+  read(referenced?: { issues: number[] }): Promise<StoreSnapshot> {
     this.reads++;
+    this.asked.push(referenced?.issues ?? []);
     return new Promise((resolve, reject) => { this.waiting.push({ resolve, reject }); });
   }
 
@@ -139,6 +142,19 @@ describe('the console answers from what it last read', () => {
     await source.answer(snapshot({ issues: [{ ...ticket, comments: [...ticket.comments, proposal('b')] }] }));
     await refused;
     assert.deepEqual(writes(), []);
+  });
+
+  it('asks for an item it does not hold, and stops asking for a number there is none for', async () => {
+    const { c, source } = await restarted();
+    const missing = assert.rejects(c.inspect('#99'), /not an item/);
+    await source.answer(SAVED);
+    await source.answer(SAVED);
+    await missing;
+    assert.ok(source.asked.at(-1)!.includes(99));
+    const next = c.view({ refresh: 'wait' });
+    await source.answer(SAVED);
+    await next;
+    assert.ok(!source.asked.at(-1)!.includes(99));
   });
 
   it('acts on a token from saved data when the fresh read finds the item as it was', async () => {
