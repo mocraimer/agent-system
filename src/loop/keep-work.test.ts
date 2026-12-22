@@ -610,7 +610,7 @@ describe('what is saved, and for whom', () => {
       await openWorktree(ctx, dir, 'origin/ticket/20', 'ticket/20');
       const aside = join(dirname(dir), readdirSync(dirname(dir)).find((n) => n.startsWith(`${basename(dir)}-unsaved-`))!);
       assert.equal(readFileSync(join(aside, 'later.txt'), 'utf8'), 'not committed\n');
-      for (const args of [['add', '-A'], ['commit', '-qam', 'late'], ['push', 'origin', 'HEAD:ticket/20']]) assert.throws(() => git(aside, ...args), /not a git repository/);
+      for (const args of [['add', '-A'], ['commit', '-qam', 'late'], ['push', 'origin', 'HEAD:ticket/20']]) assert.throws(() => git(aside, ...args), /not a git repository|not point to a valid repository/);
       assert.equal(git(dir, 'status', '--porcelain'), '');
       assert.ok(existsSync(join(dir, 'pushed.txt')));
     }
