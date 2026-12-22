@@ -177,6 +177,9 @@ export class FakeRepo implements Repo {
   }
   addWorktree(dir: string): Promise<void> { this.worktrees.add(dir); this.added.push(dir); return Promise.resolve(); }
   removeWorktree(dir: string): Promise<void> { this.worktrees.delete(dir); return Promise.resolve(); }
+  /** No fixture run changes a file; `keep-work.test.ts` uses a real worktree. */
+  snapshot(): Promise<string> { return Promise.resolve(SHA('tree')); }
+  writePatch(): Promise<void> { return Promise.reject(new Error('no fixture run changes a file')); }
 }
 
 export interface Write { kind: string; target: number; body?: string }

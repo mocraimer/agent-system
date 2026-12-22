@@ -2934,6 +2934,20 @@ describe('a fix round that answers without code', () => {
     assert.equal((store.commentsBy.get(30) ?? []).length, before);
   });
 
+  it('goes on with one option while another has used its attempts, and asks for a person when all have', async () => {
+    const { store, repo, head } = noCodeSetup();
+    repo.storeConfig = repo.storeConfig.replace(/(\| fix \| claude-local \|.*)/, '$1\n| fix | pi-local | model-fix-2 | low | 0 | 1 |');
+    const commands = answering(repo, head, reply);
+    const spent = new Set(['claude-local']);
+    commands.attempts = (req) => ({ used: spent.has(req.runtime) ? 2 : 0, permitted: 2, unconfirmed: false });
+    const plan = async () => (await runPass(deps(store, commands, repo), { dryRun: true, stages: ['fix'] })).stages[0]!.items[0]!;
+    assert.equal((await plan()).decision, 'dispatch');
+    spent.add('pi-local');
+    const item = await plan();
+    assert.equal(item.decision, 'skip');
+    assert.match(item.reason, /^fix attempts used up at \w{8} \(2 of 2\)$/);
+  });
+
   it('does not take a local commit it never pushed as an answer', async () => {
     const { store, repo } = noCodeSetup();
     const unpushed = new FakeCommands((input) => {

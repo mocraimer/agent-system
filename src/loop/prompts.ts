@@ -225,7 +225,13 @@ export interface FixPromptInput {
   commitTrailer: string;
   /** The ticket's title and body as granted. Absent for a pull request with no ticket, or one nobody granted. */
   scope?: string;
+  /** The patch an earlier attempt at this head left when it stopped before pushing. */
+  earlier?: string;
 }
+
+/** Tells an attempt about the work an earlier one left. */
+const earlierPatch = (file: string): string =>
+  `An earlier attempt stopped before it pushed. What it had changed is the patch ${file}: read it, and apply it with \`git apply\` where it is right instead of doing that work again. It is unfinished, so check it as you would your own.`;
 
 export function fixPrompt(p: FixPromptInput, template = promptTemplate('fix')): string {
   return renderTemplate(template, {
@@ -234,6 +240,7 @@ export function fixPrompt(p: FixPromptInput, template = promptTemplate('fix')): 
     scopeSection: p.scope
       ? 'The ticket\'s accepted scope is in the WORK CONTEXT. A finding that asks for work outside that scope is answered `[out-of-scope]`; do not widen the pull request to address it.'
       : '',
+    earlierWork: p.earlier === undefined ? '' : earlierPatch(p.earlier),
     workContext: workContext([
       ...(p.scope ? [{ title: 'Ticket scope: what this pull request was granted to do', text: p.scope }] : []),
       { title: `Newest review of pull request #${p.pr.number}`, text: p.review },
@@ -251,6 +258,8 @@ export interface SweepPromptInput {
   commitTrailer: string;
   /** The proposal the ticket's `shaped` label accepted, checked by the loop. */
   shape?: string;
+  /** The patch an earlier attempt left when it stopped before its work was pushed. */
+  earlier?: string;
 }
 
 export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('sweep')): string {
@@ -260,9 +269,9 @@ export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('swee
       ? 'The accepted shape is in the WORK CONTEXT too: work to the definition of done and scope written there. If it\ncontradicts the ticket\'s body, stop and record that rather than choosing.'
       : '',
     loopName: loopName(),
-    recovery: p.recovering
+    recovery: (p.recovering
       ? 'This is a recovery: an earlier attempt was interrupted. Reconcile from the attempt comment, the branch and any pull request before new work.'
-      : 'No earlier attempt exists as far as the loop can see.',
+      : 'No earlier attempt exists as far as the loop can see.') + (p.earlier === undefined ? '' : ` ${earlierPatch(p.earlier)}`),
     workContext: workContext([{ title: `Issue #${p.issue.number}: ${p.issue.title}`, text: p.issue.body }, ...(p.shape ? [{ title: 'Accepted shape', text: p.shape }] : [])]),
   });
 }

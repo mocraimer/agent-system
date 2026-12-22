@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, waitsOnRun, whyNot, worktreeDir,
+  chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, tierRequest, waitsOnRun, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
+import { closeWorktree, earlierWork, openWorktree, PATCH } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import {
@@ -22,7 +23,7 @@ import type { ActResult, Item, OperatorAsk, PassContext, StagePlan } from '../ty
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
-/** What the fix run's commits end with, so its work is attributable to the loop. */
+const FIX_ACTIONS = ['author-changes', 'push-branch'] as const;
 
 /**
  * Rung 4: a pull request the loop opened, whose review at its current head has
@@ -183,8 +184,14 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
       return;
     }
     if (lost) { skip(waitsOnRun(taskId), STATUS_NEEDS_HUMAN); return; }
+    // Said while planning: a dispatch that can only be refused would call the pull request `working` on every pass.
+    const spent = stageOptions(ctx.policy, 'fix').map((tier) => ctx.commands.attempts(tierRequest(ctx, 'fix', tier, taskId, [...FIX_ACTIONS])));
+    if (spent.length > 0 && spent.every(({ used, permitted }) => permitted !== undefined && used >= permitted) && !ctx.commands.inFlight(taskId)) {
+      skip(`fix attempts used up at ${short(head)} (${spent[0]!.used} of ${spent[0]!.permitted})${earlierWork(taskId) === undefined ? '' : `; what they changed was not pushed, and is kept as ${PATCH} in the evidence folder of a run \`agentsys status --task ${taskId}\` lists`}`, STATUS_NEEDS_HUMAN);
+      return;
+    }
     const scope = ticket.scope;
-    const request: ChoiceRequest = { stage: 'fix', subject: ref, taskId, actions: ['author-changes', 'push-branch'] };
+    const request: ChoiceRequest = { stage: 'fix', subject: ref, taskId, actions: [...FIX_ACTIONS] };
     const attemptTrailer = `Agent-System-Fix-Attempt: ${randomUUID()}`;
     const item: Item = {
       ref,
@@ -197,7 +204,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         const tier = picked.tier;
         const dir = worktreeDir(ctx, `fix-${pr.number}`);
         await ctx.repo.fetch([`+refs/heads/${pr.headRefName}:refs/remotes/origin/${pr.headRefName}`]);
-        await ctx.repo.addWorktree(dir, `origin/${pr.headRefName}`, pr.headRefName);
+        await openWorktree(ctx, dir, `origin/${pr.headRefName}`, pr.headRefName);
         try {
           const checkedOut = await ctx.repo.revParse(`origin/${pr.headRefName}`);
           if (checkedOut !== head) return { produced: false, summary: `the branch moved to ${short(checkedOut)} since the review; the next pass reviews it` };
@@ -216,6 +223,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           if (!instruction && (granted.refusal || granted.scope !== scope)) return withdrawn(`the grant of #${ticketNumber} stopped covering it${granted.refusal ? ` (${granted.refusal.reason})` : ''}`);
           const descriptionBeforeDigest = createHash('sha256').update(current.body).digest('hex');
           const out = outputPath(ctx, taskId);
+          const earlier = earlierWork(taskId);
           const result = await runModel(ctx, {
             outputPath: out, loop: { stage: 'fix', item: ref, workType: stopLine.workType, stopLine: stopLine.rung, head, round, descriptionBeforeDigest,
               fixBranch: pr.headRefName, fixBase: ctx.base,
@@ -224,7 +232,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
             prompt: fixPrompt({
               repo: ctx.slug, pr: { number: pr.number, branch: pr.headRefName, base: ctx.base }, head,
               review: brief, outputPath: out, commitTrailer: `${modelTrailer(tier, 'fix')}\n${attemptTrailer}`,
-              ...(granted.scope !== undefined ? { scope: granted.scope } : {}),
+              ...(granted.scope !== undefined ? { scope: granted.scope } : {}), ...(earlier !== undefined ? { earlier } : {}),
             }),
           });
           // A run that did not finish leaves no comment: a half-posted reply would
@@ -232,6 +240,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           if (result.outcome.kind !== 'completed') {
             return { produced: false, summary: `fix run did not finish: ${whyNot(result)}`, ...noResult('fix', tier, result, picked) };
           }
+          const kept = result.kept!;
           const newHead = await ctx.store.branchHead(pr.headRefName);
           const unproven = (key: string, next: string): { blocked: string; causes: BlockCause[] } =>
             ({ blocked: next, causes: [...passedOver(picked.causes), stageCause(key, tier, next)] });
@@ -251,21 +260,32 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
             if (!answers) {
               return {
                 produced: false,
-                summary: `Runtime completed with no pushed head${reply ? ', and its reply does not judge the findings' : ' and no reply'}; PR description edits cannot be attributed to this run. Attempted output retained at ${result.run?.outputPath ?? out} and remains unverified.`,
+                summary: `Runtime completed with no pushed head${reply ? ', and its reply does not judge the findings' : ' and no reply'}; PR description edits cannot be attributed to this run. Attempted output retained at ${result.run?.outputPath ?? out} and remains unverified.${kept.said}`,
                 ...unproven(`the fix run pushed nothing and ${reply ? 'its reply does not judge the findings' : 'left no reply'}`, 'Inspect the retained output and pending checks before retrying.'),
               };
             }
             if (localHead.toLowerCase() !== head.toLowerCase()) {
               return {
                 produced: false,
-                summary: `Runtime completed without pushing, but its local HEAD is ${short(localHead)}, not ${short(head)}. Attempted output retained at ${result.run?.outputPath ?? out} and remains unverified.`,
+                summary: `Runtime completed without pushing, but its local HEAD is ${short(localHead)}, not ${short(head)}. Attempted output retained at ${result.run?.outputPath ?? out} and remains unverified.${kept.said}`,
                 ...unproven('the fix run left a commit it did not push', 'Inspect the retained output and the unpushed commit before retrying.'),
+              };
+            }
+            // Work that stopped short of a commit is not an answer, whatever its reply judges. What a
+            // check wrote into the tree looks the same as a new source file, so nothing here guesses:
+            // the fix prompt has a run that answers without code leave the checkout as it found it.
+            if (kept.changed !== false) {
+              const left = kept.changed ? 'left changes it did not commit' : 'left a worktree that could not be read';
+              return {
+                produced: false,
+                summary: `Runtime completed without pushing, and ${left}, so its reply is not posted as an answer and stays with the run.${kept.said}`,
+                ...unproven(`the fix run ${left}`, 'Inspect the retained output and the changes it left before retrying.'),
               };
             }
           } else {
             if (!reply) return { produced: false, summary: 'The fix left no finished reply; its artifact needs inspection.', ...unproven('the fix run pushed and left no reply', 'Inspect the changed PR and retained run evidence.') };
             if (localHead.toLowerCase() !== newHead.toLowerCase()) {
-              return { produced: false, summary: `The branch moved to ${short(newHead)}, but this worker's local HEAD is ${short(localHead)}. Output remains unverified.`,
+              return { produced: false, summary: `The branch moved to ${short(newHead)}, but this worker's local HEAD is ${short(localHead)}. Output remains unverified.${kept.said}`,
                 ...unproven('the branch moved to a commit that is not the fix run\'s', 'Inspect the intervening push and retained attempt before attributing the changed head.') };
             }
             const commits = await ctx.store.pullCommits(pr.number);
@@ -298,7 +318,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
             ? `round ${round}: answered at ${short(head)} without a code change, reply comment ${commentId}; the next pass re-reviews this head`
             : `round ${round}: ${short(head)} → ${short(newHead)}, reply comment ${commentId}; the next pass reviews the new head` };
         } finally {
-          await ctx.repo.removeWorktree(dir);
+          await closeWorktree(ctx, dir);
         }
       },
     };

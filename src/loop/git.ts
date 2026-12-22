@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -39,6 +40,13 @@ export interface Repo {
   /** Create a worktree at `dir`. With `branch`, check out that branch; otherwise detach at `ref`. */
   addWorktree(dir: string, ref: string, branch?: string): Promise<void>;
   removeWorktree(dir: string): Promise<void>;
+  /**
+   * The files of a worktree as a tree: tracked ones and untracked ones git does not ignore, committed or
+   * not. Two snapshots are equal when nothing was changed between them.
+   */
+  snapshot(dir: string): Promise<string>;
+  /** Write what changed between two snapshots to `file`, as a patch for `git apply`. */
+  writePatch(from: string, to: string, file: string): Promise<void>;
 }
 
 export class GitRepo implements Repo {
@@ -134,7 +142,7 @@ export class GitRepo implements Repo {
 
   addWorktree(dir: string, ref: string, branch?: string): Promise<void> {
     return this.change(async () => {
-      // A worktree left by a pass that died is removed first; its contents were never pushed work.
+      // A folder already there is removed: a run's unsaved work is seen to before this, in `openWorktree`.
       await this.dropWorktree(dir);
       mkdirSync(dirname(dir), { recursive: true });
       await this.locking(['worktree', 'add', '--force', ...(branch ? ['-B', branch] : ['--detach']), dir, ref]);
@@ -175,5 +183,27 @@ export class GitRepo implements Repo {
       }
     }
     await this.locking(['worktree', 'prune']);
+  }
+
+  async snapshot(dir: string): Promise<string> {
+    // An index of its own, so a lock or a half-finished merge in the worktree's cannot stop it, and
+    // without that one's file times: git then reads every file, both times, so one it stores
+    // differently from how it checks it out is the same in both snapshots.
+    const scratch = mkdtempSync(join(tmpdir(), 'agentsys-index-'));
+    const options = { env: { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') }, maxBuffer: 64 * 1024 * 1024 };
+    try {
+      const tracked = await run('git', ['-C', dir, 'ls-files', '--stage', '-z'], { maxBuffer: options.maxBuffer, encoding: 'buffer' });
+      const read = run('git', ['-C', dir, 'update-index', '-z', '--index-info'], options);
+      read.child.stdin!.end(tracked.stdout);
+      await read;
+      await run('git', ['-C', dir, 'add', '--all'], options);
+      return (await run('git', ['-C', dir, 'write-tree'], options)).stdout.trim();
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  async writePatch(from: string, to: string, file: string): Promise<void> {
+    await this.git(['diff-tree', '-r', '-p', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', `--output=${file}`, from, to]);
   }
 }
