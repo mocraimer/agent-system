@@ -959,6 +959,11 @@ an older build wrote names no boot: if its id is in use after a reboot, check wi
 runs and delete that `.pid` file. A lock file that is empty or cut off is taken over too; one that cannot
 be read stops the loop, with its path in the error. A dry run takes no lock.
 
+While it runs, a loop also keeps `loop/<repo>/current.json`: when the pass started and the stage it
+last took up, or, between passes, when the next one starts. It is for a reader only, it is believed
+only while the process that wrote it holds the lock, and a failure to write it stops nothing. A
+`--once` pass removes it when it ends, an armed loop when it stops. A dry run writes none.
+
 ### Deploying a merged change
 
 After a change to this repository merges into `main`, put it in front of the armed loop with:
