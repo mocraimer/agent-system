@@ -228,6 +228,12 @@ export interface WindowVerdict {
   thresholdPercent: number;
   usedPercent: number;
   reservedPercent: number;
+  /**
+   * The part of `reservedPercent` held for runs whose end is not confirmed, and
+   * which runs. A window's reset does not return it; settling the runs does.
+   * Set only when something is outstanding.
+   */
+  outstanding?: { percent: number; runs: string[] };
   marginPercent: number;
   estimatePercent: number;
   /** Ceiling minus used, reserved and margin. Can be negative. */
@@ -349,6 +355,7 @@ export function admitWithReading(
     const undeclared = (['five-hour', 'weekly'] as const).filter(
       (k) => !policy.applicableWindows.includes(k) && windowOf(reading, k) !== undefined,
     );
+    const outstanding = held.filter((r) => r.state === 'outstanding');
     const verdicts: WindowVerdict[] = [];
     for (const kind of [...policy.applicableWindows, ...undeclared]) {
       const window = windowOf(reading, kind);
@@ -384,6 +391,7 @@ export function admitWithReading(
         thresholdPercent: ceiling.ceilingPercent,
         usedPercent: window.usedPercent,
         reservedPercent: reserved,
+        ...(outstanding.length > 0 ? { outstanding: { percent: reservedPercent(outstanding, kind), runs: outstanding.map((r) => r.runId) } } : {}),
         marginPercent: policy.safetyMarginPercent,
         estimatePercent,
         availablePercent: available,

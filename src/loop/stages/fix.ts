@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chooseOption, HUMAN_LABEL, modelTrailer, noOption, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
+  chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
+import { passedOver, stageCause } from '../causes.js';
+import type { BlockCause } from '../causes.js';
 import {
   appliedComments, findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, markerAt, newestReview, operatorComment, parseFixMarkers, parseReviewMarkers,
   renderAppliedMarker, renderFixMarker, reviewMatchesBody,
@@ -213,9 +215,11 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           // A run that did not finish leaves no comment: a half-posted reply would
           // read as a round that happened.
           if (result.outcome.kind !== 'completed') {
-            return { produced: false, summary: `fix run did not finish: ${whyNot(result)}`, ...(result.runtimeDispatched ? {} : { blocked: whyNot(result) }) };
+            return { produced: false, summary: `fix run did not finish: ${whyNot(result)}`, ...noResult('fix', tier, result, picked) };
           }
           const newHead = await ctx.store.branchHead(pr.headRefName);
+          const unproven = (key: string, next: string): { blocked: string; causes: BlockCause[] } =>
+            ({ blocked: next, causes: [...passedOver(picked.causes), stageCause(key, tier, next)] });
           const reply = readOutput(out, result);
           const localHead = await ctx.repo.revParse('HEAD', dir);
           const answered = newHead === head;
@@ -233,27 +237,27 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
               return {
                 produced: false,
                 summary: `Runtime completed with no pushed head${reply ? ', and its reply does not judge the findings' : ' and no reply'}; PR description edits cannot be attributed to this run. Attempted output retained at ${result.run?.outputPath ?? out} and remains unverified.`,
-                blocked: 'Inspect the retained output and pending checks before retrying.',
+                ...unproven(`the fix run pushed nothing and ${reply ? 'its reply does not judge the findings' : 'left no reply'}`, 'Inspect the retained output and pending checks before retrying.'),
               };
             }
             if (localHead.toLowerCase() !== head.toLowerCase()) {
               return {
                 produced: false,
                 summary: `Runtime completed without pushing, but its local HEAD is ${short(localHead)}, not ${short(head)}. Attempted output retained at ${result.run?.outputPath ?? out} and remains unverified.`,
-                blocked: 'Inspect the retained output and the unpushed commit before retrying.',
+                ...unproven('the fix run left a commit it did not push', 'Inspect the retained output and the unpushed commit before retrying.'),
               };
             }
           } else {
-            if (!reply) return { produced: false, summary: 'The fix left no finished reply; its artifact needs inspection.', blocked: 'Inspect the changed PR and retained run evidence.' };
+            if (!reply) return { produced: false, summary: 'The fix left no finished reply; its artifact needs inspection.', ...unproven('the fix run pushed and left no reply', 'Inspect the changed PR and retained run evidence.') };
             if (localHead.toLowerCase() !== newHead.toLowerCase()) {
               return { produced: false, summary: `The branch moved to ${short(newHead)}, but this worker's local HEAD is ${short(localHead)}. Output remains unverified.`,
-                blocked: 'Inspect the intervening push and retained attempt before attributing the changed head.' };
+                ...unproven('the branch moved to a commit that is not the fix run\'s', 'Inspect the intervening push and retained attempt before attributing the changed head.') };
             }
             const commits = await ctx.store.pullCommits(pr.number);
             const pushed = commits.at(-1);
             if (!pushed || pushed.oid.toLowerCase() !== newHead.toLowerCase() || !pushed.message.split('\n').includes(attemptTrailer)) {
               return { produced: false, summary: `The branch moved to ${short(newHead)}, but its last commit does not carry this fix attempt's trailer. Output remains unverified.`,
-                blocked: 'Inspect the branch and retained attempt before attributing the changed head.' };
+                ...unproven('the last commit pushed does not carry the fix run\'s trailer', 'Inspect the branch and retained attempt before attributing the changed head.') };
             }
           }
           const consumed = instruction ? `\n${renderAppliedMarker({ comment: instruction.id, head })}` : '';

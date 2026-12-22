@@ -1,4 +1,4 @@
-import { chooseOption, HUMAN_LABEL, noOption, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { numericLimit, resolveStopLine, rung, stageOptions } from '../policy.js';
 import { shapePrompt } from '../prompts.js';
@@ -58,7 +58,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
             prompt: shapePrompt({ repo: ctx.slug, issue, outputPath: out }),
           });
           const draft = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
-          if (!draft) return { produced: false, summary: `no proposal: ${whyNot(result)}`, ...(result.runtimeDispatched ? {} : { blocked: whyNot(result) }) };
+          if (!draft) return { produced: false, summary: `no proposal: ${whyNot(result)}`, ...noResult('shape', tier, result, picked) };
           const body = `${rules.SHAPE_MARKER}\n${rules.renderShapeFingerprint(fingerprint)}\n\n${draft}\n`;
           let commentId: number;
           if (proposal) {

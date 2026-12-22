@@ -8,6 +8,7 @@ import type { Comment, Issue, PullCommit, PullRequest, Store } from './github.js
 import type { StatusLabel } from './labels.js';
 import type { LoopPolicy, ResolvedStopLine, Rung } from './policy.js';
 import type { QueueRules } from './queues.js';
+import type { BlockCause } from './causes.js';
 
 /** The stages of a pass, in order, each named for the rung it moves work to. */
 export const STAGES = [
@@ -36,7 +37,7 @@ export type Decision =
    * later stage may still act on the same item.
    */
   | { kind: 'skip'; reason: string; owner?: StatusLabel }
-  | ({ kind: 'blocked'; reason: string } & HeldBy);
+  | ({ kind: 'blocked'; reason: string; causes?: BlockCause[] } & HeldBy);
 
 /**
  * The runtimes that could not start and that a blocked item waits on. Set where
@@ -65,6 +66,14 @@ export interface Fault {
   evidence: string;
   /** For a runtime fault, the readiness question the runtime failed: a later pass asks the same one. */
   probe?: RuntimeProbe;
+  /** For a stall, where its cause was seen this pass. */
+  seenOn?: Sighting[];
+}
+
+/** Where a stall's cause was seen: an item, and the runtime of the option it held back where it has one. */
+export interface Sighting {
+  item: string;
+  runtime?: RuntimeId;
 }
 
 export interface RuntimeProbe {
@@ -77,6 +86,8 @@ export interface ActResult extends HeldBy {
   summary: string;
   /** Set when the item could not be acted on after all, with why. */
   blocked?: string;
+  /** What blocked each option the item tried, keyed for the stall rule. */
+  causes?: BlockCause[];
   faults?: Fault[];
 }
 

@@ -34,6 +34,11 @@ backed-up `dist`); a stage's commands starting with a state directory of their o
 own `tickets/store-config.md`: main as both base and release branch, every stop-line 4, the merge,
 release and verify stages doing nothing, and nothing merged into `main` with every stop-line at 5 and a
 merge grant in place.
+A refusal with a known end is `waiting` and moves no stall streak: a missing grant, or a window whose
+reset will let the job in. Any other cause stalls, except a runtime that cannot start: its own issue
+covers it, and an item stalls on whatever else holds it. Each cause has one issue, however its numbers
+move. Its title names the stage and the cause, with no local path. Its body lists each item with the
+reason every option gave. An issue closes only after two passes that could have shown its cause and did not.
 
 ### dry-run-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js loop --repo "$VERIFY_TARGET_REPO" --once --dry-run`
