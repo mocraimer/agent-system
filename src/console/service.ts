@@ -51,15 +51,7 @@ export function coordinatorFacts(slug: string, records: Records = { runs: listRu
   };
 }
 
-/** The live policy: the store configuration on the fetched base branch, as the loop reads it. */
-export async function livePolicy(target: ConsoleTarget, requireFresh = false): Promise<LoopPolicy> {
-  // Reading the board offline can use the last fetched policy; an action cannot.
-  if (requireFresh) await target.repo.fetch([target.base]);
-  else await target.repo.fetch([target.base]).catch(() => undefined);
-  return fetchedPolicy(target);
-}
-
-/** The policy on the base branch as last fetched: no network. */
+/** The policy: the store configuration on the base branch as last fetched, as the loop reads it. No network. */
 async function fetchedPolicy(target: ConsoleTarget): Promise<LoopPolicy> {
   const ref = `origin/${target.base}`;
   const commit = await target.repo.revParse(ref);
@@ -127,9 +119,7 @@ export function boardOf(target: ConsoleTarget, inputs: BoardInputs, records: Rec
   return { board, policy, rules, baseSha, ...(read.snapshot ? { snapshot: read.snapshot } : {}) };
 }
 
-/** One refresh: policy and rules from the base branch, the store from GitHub (or its last good read), and the coordinator's records. */
-export async function readBoard(target: ConsoleTarget, extra: { issues: number[]; pulls: number[] } = { issues: [], pulls: [] }, requireFresh = false): Promise<BoardRead> {
-  const inputs = await loadInputs(target, extra);
-  if (requireFresh && inputs.fetchError !== undefined) throw inputs.fetchError;
-  return boardOf(target, inputs, await consoleRecords());
+/** One complete read, for printing: policy and rules from the base branch, the store from GitHub (or its last good read), and the coordinator's records. */
+export async function readBoard(target: ConsoleTarget): Promise<BoardRead> {
+  return boardOf(target, await loadInputs(target), await consoleRecords());
 }
