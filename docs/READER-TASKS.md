@@ -87,4 +87,4 @@ A task carries one of three statuses:
 - **Reader:** An operator whose loop is running, who has not used the console.
 - **Documents:** [docs/CONTROL-UI.md](CONTROL-UI.md)
 - **Ends up able to:** Start the console, find what waits for them and decide one item, tell whether a run is still going, pause a stage, and say what the page shows when something cannot be read.
-- **Status:** unverified
+- **Status:** verified (2026-12-22)

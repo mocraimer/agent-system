@@ -97,9 +97,10 @@ or `refresh=none` (read nothing).
 
 The page opens on the map. The header holds the four views (**Map**, **Time**,
 **Improve**, **More**), the count of what waits for you with the oldest wait, and a
-light/dark switch. The count opens the pile holding the oldest item. Old addresses
-(`#inbox`, `#board`, `#activity`, `#steer`, `#inspect`, `#advanced`) lead to the
-matching new place.
+light/dark switch. When a store was not just read, the count says of when it is
+instead. The count opens the pile holding the oldest item. Old addresses (`#inbox`,
+`#board`, `#activity`, `#steer`, `#inspect`, `#advanced`) lead to the matching new
+place.
 
 The page decides nothing about what a mark means: it draws what the server says
 (`src/console/live.ts`). It polls `GET /api/live` every 2 seconds while visible
@@ -121,16 +122,22 @@ click aimed at what stood there before does nothing.
 
 ![The map: one line per project across the stages, with flags, runs and usage windows](console-screens/map.png)
 
-One line per project across the nine stages, in pass order. Past the stop-line
-buffer the line is dashed: that part is yours.
+One line per project across the nine stages, in pass order. The circle where the
+line meets a stage is its station. Past the stop-line buffer the line is dashed:
+that part is yours.
 
 - A **flag** is what waits for you at a stage: the ask, how many, the oldest
-  wait. A longer wait stands higher. Press it to decide.
+  wait. A longer wait stands higher. Press it to decide. A pile that asks for more
+  than one thing says **Decide**.
 - A **capsule** is a run that is going on. A tint fills it as the usual time
   passes, and it turns solid once the run is over that time. Press it to open the
   run.
 - A dashed mark such as **6 end unknown** holds runs nobody knows the end of, or
-  two or more lost ones. Press it to list them with their age.
+  two or more lost ones. Press it to list them with their age. A run is *lost* when
+  its dispatcher went away while it was going, and its end is *unknown* when
+  nothing proves how it ended. **Recover unsettled work** under More tries to
+  settle both; what it cannot settle is yours to inspect, as
+  [After an interruption](OPERATING.md#after-an-interruption) says.
 - Hollow circles are queued items, a barrier is blocked, a red hatch is a stall,
   a pale thin line has no loop armed for it.
 - The line's head has the project's name (which opens the project), its last
@@ -144,24 +151,26 @@ buffer the line is dashed: that part is yours.
 - Why a store or a loop cannot be read, and why a line is stalled, is on the
   line's words: hover them or reach them with Tab.
 
-At the side is each subscription window with its limit, and below the lines the
-last three hours of runs. **What the marks mean** draws every mark. On a narrow
+At the side is each subscription window with its limit, once a reading of one is
+recorded, and below the lines the last three hours of runs; **+9** there counts runs
+for which there was no room. **What the marks mean** draws every mark. On a narrow
 screen each line runs top to bottom.
 
 ### Decide
 
 ![A decision beside the map: the pile, the question, the evidence and the buttons](console-screens/decide.png)
 
-A flag opens its pile beside the map: the items by age, then the question, where
-the item is on its line, the evidence, and the current proposal, assessment or
-review. The buttons stay in one place; on a short screen they follow the
-evidence, so it is passed before they are reached. J and K move through the pile,
-the arrows do so in its list and scroll elsewhere, and Esc closes; no single
-letter acts. The buttons arm 0.7 s after the evidence is drawn, and while an
-action runs its button says so. After an action the next item opens with the
-focus on its title, and a held Enter acts once. **Full record** opens everything
-recorded about the item. An item that stops waiting while it is open stays, says
-so, and offers no action.
+A flag opens its pile beside the map: the items by age, then the question, where the
+item is on its line, the evidence, and the current proposal, assessment or review.
+The buttons stay in one place; on a short screen they follow the evidence, so it is
+passed before they are reached. J and K move through the pile, the arrows do so in
+its list and scroll elsewhere, and Esc closes; no single letter acts. The buttons
+arm 0.7 s after the evidence is drawn, and while an action runs its button says so.
+After an action the next item opens with the focus on its title, and a held Enter
+acts once. What you decide can wait for you again at the next stage: an approved
+ticket asks there whether the loop may build it. **Full record** opens everything
+recorded about the item. An item that stops waiting while it is open stays, says so,
+and offers no action.
 
 An answer typed and not sent is kept, per item, for as long as the page is open:
 across Esc, other items and other views. Once it can no longer be sent it can
@@ -180,17 +189,17 @@ Each action calls one function of the console command layer
 (`src/console/commands.ts`), which checks the configured operator first and refuses
 an action the item does not offer:
 
-| Action | What it does |
+| Button | What it does |
 |---|---|
-| Apply shaped | Adds the `shaped` label to the ticket. |
-| Apply auto | Adds the `auto` label to the ticket. |
+| Approve | Adds the `shaped` label to the ticket. |
+| Let it build | Adds the `auto` label to the ticket. Off until the ticket has a current assessment. |
 | Close as not planned | Closes the ticket as not planned (offered beside the two above). |
-| Close as completed | Closes a claimed ticket whose pull request merged. |
-| Release claim | Unassigns the people assigned to the ticket, handing it back to the loop. |
-| Dismiss fault | Comments that you read it and closes the loop's fault issue. |
-| Send answer | Posts your answer on an escalated ticket and removes `escalated`. |
-| Merge now | Runs the loop's merge stage for that pull request, with the stage's own conditions: stop-line at `dev` or above, an independent review at the head that is clean or has findings explicitly accepted and pinned there by the operator, and `check-pr` ready. A fresh head requires fresh review and acceptance; the merge still needs its grant. |
-| Open on GitHub | A link, for work the console cannot do — a clean pull request below its stop-line is merged by a person. |
+| Close | Closes a claimed ticket whose pull request merged. |
+| Free claim | Unassigns the people assigned to the ticket, handing it back to the loop. |
+| Read fault | Comments that you read it and closes the loop's fault issue. |
+| Answer | Posts your answer on an escalated ticket and removes `escalated`. |
+| Merge | Runs the loop's merge stage for that pull request, with the stage's own conditions: stop-line at `dev` or above, an independent review at the head that is clean or has findings explicitly accepted and pinned there by the operator, and `check-pr` ready. A fresh head requires fresh review and acceptance; the merge still needs its grant. |
+| Look | A link to GitHub, for work the console cannot do — a clean pull request below its stop-line is merged by a person. |
 
 GitHub writes go through `gh` on this machine under the operator's login, never
 from the browser. An action the coordinator refuses shows the refusal text as the
@@ -203,12 +212,13 @@ same command as `agentsys feedback`.
 ![A run: elapsed time against past runs, its steps and settings](console-screens/run.png)
 
 A capsule, a run in the band or a bar in Time opens the run: elapsed time against
-past runs of the same stage and model, activity, the last steps, the settings
-that ran and its files. **Stop** (asked once more) or **Re-dispatch** it, or
-**Freeze as case**. A runtime that reports nothing until it ends is said to. A
-run that can no longer be read, because the console does not answer, the run
-records are damaged or its own read failed, is shown as last read, with no time
-counted and nothing offered.
+past runs of the same stage and model, activity, the last steps, the settings that
+ran and its files. **Stop** (asked once more) or **Re-dispatch** it, or **Freeze as
+case**. Each is there when it can be: Stop while the run is going, Re-dispatch after
+it, steps and files when the runtime gave any. A runtime that reports nothing until
+it ends is said to. A run that can no longer be read, because the console does not
+answer, the run records are damaged or its own read failed, is shown as last read,
+with no time counted and nothing offered.
 
 ### Project
 

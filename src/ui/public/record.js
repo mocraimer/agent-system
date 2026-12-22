@@ -168,5 +168,5 @@ export function draw() {
       section('trust', `What ${data.trust.workType} has earned`, trust(data)),
       h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'),
         h('p', { class: 'dim' }, 'Pins this item’s inputs with the outcome you expect into a new frozen suite version, to replay against another prompt or tier.'),
-        h('div', { 'data-keep': true }, freezeForm(project.id, item))))))];
+        h('div', { 'data-keep': true }, freezeForm(project, item))))))];
 }

@@ -22,7 +22,7 @@ const CASE_OUTCOMES = {
   'refusal-or-pending': ['refused-or-pending', 'proceeded'],
 };
 
-export function freezeForm(projectId, item, runId) {
+export function freezeForm(project, item, runId) {
   const kind = h('select', { name: 'kind' }, Object.keys(CASE_OUTCOMES).map((k) => h('option', { value: k }, k)));
   if (!String(item.ref).startsWith('PR ')) kind.value = 'refusal-or-pending';
   const expected = h('select', { name: 'expected' });
@@ -45,17 +45,17 @@ export function freezeForm(projectId, item, runId) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     try {
-      const { data: d } = await post(projectPath(projectId, 'console/cases'), {
+      const { data: d } = await post(projectPath(project.id, 'console/cases'), {
         ref: item.ref, kind: kind.value, expected: expected.value, words: words.value,
         ...(runId ? { runId } : {}),
         ...(kind.value === 'reviewer-detects-bad-candidate' ? { defectPattern: pattern.value } : {}),
       });
       result.replaceChildren(h('p', null, h('strong', null, `Frozen: ${d.caseId}`), ` in suite ${d.version} (${d.cases} case(s), oracle ${d.oracleDigest.slice(0, 12)})`),
         h('pre', { class: 'output' }, Object.entries(d.pins).map(([k, v]) => `${k}: ${v}`).join('\n')));
-      notices.done(`Frozen ${d.caseId} from ${item.ref}`);
+      notices.done(`Frozen ${d.caseId} from ${item.ref} on ${project.name}`);
     } catch (error) {
       result.replaceChildren(h('p', { class: 'refusal' }, error.message));
-      notices.failed(`Freezing ${item.ref} as a case`, error.message);
+      notices.failed(`Freezing ${item.ref} on ${project.name} as a case`, error.message);
     }
   });
   return form;

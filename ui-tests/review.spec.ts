@@ -6,8 +6,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURE_SLUG, issue, proposal } from '../dist/console/testkit.js';
-import { crowdedRuns, emptyStore, gapAndRuns, lastPass, populatedStore, quickRuns, runRecord, type ConsoleFixture } from './console-fixture.js';
-import { action, consoleOn, decide, go, reread, rewrite } from './console-page.js';
+import { crowdedRuns, emptyStore, gapAndRuns, lastPass, oldRuns, populatedStore, quickRuns, runRecord, type ConsoleFixture } from './console-fixture.js';
+import { action, consoleOn, decide, go, noSideways, reread, rewrite } from './console-page.js';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 test.setTimeout(90_000);
@@ -334,6 +334,23 @@ test('nothing is called quiet while the store cannot be read', async ({ page }) 
     await expect(page.locator('#map')).not.toContainText('all quiet');
     await expect(page.locator('#map .lane-word')).toHaveText(/^not known since \d\d:\d\d$/);
   }, { store: emptyStore(), quiet: true });
+});
+
+test('a count out of an older read says of when it is, on a phone too, and an old run has its date', async ({ page }) => {
+  await consoleOn(page, async (f) => {
+    await expect(page.locator('#waiting')).toContainText('oldest', { timeout: 30_000 });
+    await page.getByRole('button', { name: /6 end unknown/ }).first().click();
+    await page.locator('#pop').getByText('#240').click();
+    await expect(page.locator('#panel .settings-line')).toContainText(/started \d{1,2} [A-Z][a-z]{2} \d\d:\d\d/);
+    await page.keyboard.press('Escape');
+    rewrite(f, (file) => { file.failRead = 'INVENTED HTTP 502'; });
+    await reread(page);
+    await expect(page.locator('#waiting')).toHaveText(/as of \d\d:\d\d$/, { timeout: 30_000 });
+    await page.setViewportSize({ width: 390, height: 740 });
+    await expect(page.locator('#waiting')).toContainText(/as of/);
+    await expect(page.locator('#waiting .as-of')).toBeVisible();
+    await noSideways(page);
+  }, { seed: oldRuns });
 });
 
 test('More and a record say when a read fails, how old what they show is, and read again as things move', async ({ page }) => {
@@ -667,8 +684,13 @@ test('what GitHub shows in code, the page shows', async ({ page }) => {
       const { markdown } = await import('/markdown.js' as string) as { markdown: (text: string) => Node[] };
       const of = (source: string) => { const box = document.createElement('div'); box.append(...markdown(source)); return { text: box.textContent!, code: [...box.querySelectorAll('code')].map((c) => c.textContent).join('|') }; };
       return {
-        span: of('Keep `the old\n<!-- DELETE THE BRANCH -->` as before.'),
-        quoted: of('> Keep `the old\n> <!-- DELETE QUOTED -->` as before.'),
+        // As GitHub's own renderer has them: a line that begins with a comment ends the paragraph, and with it the span.
+        span: of('Keep `the old <!-- DELETE THE BRANCH -->\nand the new` as before.'),
+        quoted: of('> Keep `the old <!-- DELETE QUOTED -->\n> and the new` as before.'),
+        cut: of('Keep `the old\n<!-- marker-cut -->` as before.\n\n> Keep `the old\n> <!-- marker-quoted -->` as before.'),
+        heading: of('- an item\n\n## Steps\n\n    <!-- DELETE AFTER HEADING -->\n    echo done'),
+        rule: of('- an item\n\n---\n\n    <!-- DELETE AFTER RULE -->\n    echo done'),
+        item: of('- an item\n\n      <!-- DELETE IN ITEM -->\n      echo done'),
         indented: of('Run this:\n\n    <!-- DELETE INDENTED -->\n    echo done\n\nThen stop.'),
         first: of('\t<!-- DELETE FIRST -->'),
         marker: of('<!-- marker-one -->\nWords.\n    <!-- marker-two -->\n\n- an item\n\n    <!-- marker-three -->\n\na ` tick\n\n<!-- marker-four -->\n\nanother ` tick\n\n# a ` heading\n<!-- marker-five --> `'),
@@ -677,10 +699,40 @@ test('what GitHub shows in code, the page shows', async ({ page }) => {
     });
     expect.soft(read.span.code).toContain('DELETE THE BRANCH');
     expect.soft(read.quoted.code).toContain('DELETE QUOTED');
+    expect.soft(read.cut.text).not.toContain('marker');
+    expect.soft(read.heading.code).toBe('<!-- DELETE AFTER HEADING -->\necho done');
+    expect.soft(read.rule.code).toBe('<!-- DELETE AFTER RULE -->\necho done');
+    expect.soft(read.item.text).toContain('DELETE IN ITEM');
     expect.soft(read.indented.code).toBe('<!-- DELETE INDENTED -->\necho done');
     expect.soft(read.first.code).toBe('<!-- DELETE FIRST -->');
     expect.soft(read.marker.text).not.toContain('marker');
     expect.soft(read.list.code).toBe('');
+  });
+});
+
+test('a notice that comes and goes leaves the keyboard on the button it was on', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await consoleOn(page, async () => {
+    await decide(page, '#300');
+    const button = action(page, 'apply-shaped');
+    await expect(button).toBeEnabled();
+    await button.focus();
+    await page.evaluate(async () => (await import('/notices.js' as string) as { done: (words: string) => void }).done('Paused sweep on larkspur'));
+    await expect(button).toBeDisabled();
+    await expect(button).toBeEnabled();
+    await expect(button).toBeFocused();
+    await expect(page.locator('#notices .notice')).toHaveCount(0, { timeout: 10_000 });
+    await page.waitForTimeout(1500);
+    await expect(button).toBeFocused();
+  });
+});
+
+test('a session that has ended leaves only the way to connect again', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await decide(page, '#623');
+    await page.route('**/api/live*', (route) => route.fulfill({ status: 401, json: { ok: false, error: { code: 'unauthenticated', message: 'Session expired.' } } }));
+    await expect(page.locator('#connect')).toContainText('Connect to the local UI');
+    await expect(page.locator('#panel')).toBeHidden();
   });
 });
 

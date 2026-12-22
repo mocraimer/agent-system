@@ -125,7 +125,7 @@ body.covered .rail, body.covered .band, body.covered .key-button { display: none
   .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .views { gap: 0; }
   .views button { padding: 0 7px; height: 44px; border-radius: 22px; font-size: 15px; }
-  .waiting-oldest { display: none; }
+  .waiting-oldest:not(.as-of) { display: none; }
   .view { flex: 1 0 auto; overflow: visible; }
   .shelf { position: sticky; top: 52px; z-index: 28; }
   .waiting { gap: 6px; padding: 0 4px; height: 44px; font-size: 15px; }

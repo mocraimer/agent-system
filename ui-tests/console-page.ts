@@ -31,9 +31,9 @@ export const live = (page: Page): Promise<LivePicture> => page.evaluate(async ()
 /** The server reads the store now, as it does for another tab; the page under test hears of it at its next poll. */
 export const reread = (page: Page): Promise<unknown> => page.evaluate(async () => (await fetch('/api/projects/larkspur/console/view?refresh=wait')).json());
 
-export const noSideways = async (page: Page): Promise<void> => {
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
-};
+/** A page whose window has just changed draws itself again a frame later. */
+export const noSideways = (page: Page): Promise<void> =>
+  expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
 
 export const go = (page: Page, hash: string): Promise<void> => page.evaluate((to) => { window.location.hash = to; }, hash);
 

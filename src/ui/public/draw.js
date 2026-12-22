@@ -123,8 +123,13 @@ export function span(ms) {
 
 const two = (n) => String(n).padStart(2, '0');
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const clock = (t) => { const d = new Date(t); return `${two(d.getHours())}:${two(d.getMinutes())}`; };
-/** A time of day, with the day when it is not within the next twenty hours or the last few. */
-export const clockDay = (t, now) => (Math.abs(Date.parse(t) - now) > 20 * HOUR ? `${DAYS[new Date(t).getDay()]} ${clock(t)}` : clock(t));
+/** A time of day, with the weekday when it is more than twenty hours off, and the date when more than six days. */
+export const clockDay = (t, now) => {
+  const off = Math.abs(Date.parse(t) - now);
+  const day = new Date(t);
+  return `${off > 144 * HOUR ? `${day.getDate()} ${MONTHS[day.getMonth()]} ` : off > 20 * HOUR ? `${DAYS[day.getDay()]} ` : ''}${clock(t)}`;
+};
 export const since = (iso, now) => (iso ? age(now - Date.parse(iso)) : undefined);
 export const initial = (name) => ([...String(name)][0] || '?').toUpperCase();

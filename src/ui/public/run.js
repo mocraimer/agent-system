@@ -2,7 +2,7 @@
 /* global document */
 import { api, post, projectPath } from './api.js';
 import { armed, fresh } from './arm.js';
-import { age, clock, h, initial, s, span } from './draw.js';
+import { age, clock, clockDay, h, initial, s, span } from './draw.js';
 import { evidenceUrl, fileList, toggleFile } from './files.js';
 import { freezeForm } from './forms.js';
 import { lineClass } from './map.js';
@@ -98,7 +98,7 @@ export function afterDraw(root) {
 /** One line when what was asked is what ran; a difference is marked. */
 function settings(run, running, now, old) {
   const { requested, ran } = run.settings;
-  const started = `started ${clock(run.startedAt)}${old ? '' : ` (${age(now - Date.parse(run.startedAt))} ago)`}`;
+  const started = `started ${clockDay(run.startedAt, now)}${old ? '' : ` (${age(now - Date.parse(run.startedAt))} ago)`}`;
   const differ = requested && ran && requested !== ran;
   const words = differ ? null : ran ? `${ran}${requested ? ', as asked' : ''}` : requested ? `${requested} asked${running ? ', what ran is reported when it ends' : ', what ran was not recorded'}` : 'not recorded';
   return h('section', { class: 'settings-line', 'data-key': 'settings', 'aria-label': 'Settings' },
@@ -182,7 +182,7 @@ export function draw() {
     h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, run.title || (run.ref ? `${run.stage || 'run'} on ${run.ref}` : run.id)),
     h('p', { class: 'model', 'data-key': 'model' }, glyph(run.provider, 14), [PROVIDERS[run.provider], run.model, run.effort].filter(Boolean).join(' · ')),
     h('div', { class: 'elapsed', 'data-key': 'elapsed' },
-      h('strong', null, old ? clock(run.startedAt) : away ? `${age(ctx.now() - Date.parse(run.startedAt))} ago` : span(elapsed)),
+      h('strong', null, old ? clockDay(run.startedAt, ctx.now()) : away ? `${age(ctx.now() - Date.parse(run.startedAt))} ago` : span(elapsed)),
       h('span', { class: `run-state ${old ? 'old' : running ? run.state : run.end}` }, running && !old && run.state === 'working' ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, state),
       over ? h('span', { class: 'run-over' }, over) : away || run.usual ? null : h('span', { class: 'dim' }, 'no usual time yet')),
     away ? null : h('div', { 'data-key': 'timeline' }, timeline(run, elapsed)),
@@ -197,7 +197,7 @@ export function draw() {
     run.files?.length ? h('section', { 'data-key': 'files' }, h('h2', null, 'Files'),
       fileList(run.files.map((name) => ({ name, url: evidenceUrl(run.id, name) })), open.texts)) : null,
     run.ref ? h('div', { class: 'more-about', 'data-key': 'about' },
-      h('details', null, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project.id, { ref: run.ref }, run.id)))) : null);
+      h('details', null, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project, { ref: run.ref }, run.id)))) : null);
 
   // What can be done is offered only on a run that has just been read; the row arms afresh whenever its buttons change.
   const offered = !old && !ctx.offline();

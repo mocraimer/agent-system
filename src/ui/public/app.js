@@ -115,6 +115,8 @@ function header() {
   const total = `${count}${missing.length ? '+' : ''}`;
   const oldest = oldestWaiting(projects);
   const waited = oldest ? age(now() - Date.parse(oldest.at)) : undefined;
+  // A count out of an older read says of when it is.
+  const countedAt = projects.filter((p) => p.waiting && p.store.state !== 'fresh').map((p) => p.store.readAt).filter(Boolean).sort()[0];
   // That nothing waits is said only of stores that have just been read.
   const behind = projects.filter((p) => p.store.state !== 'fresh');
   const readAt = behind.map((p) => p.store.readAt).filter(Boolean).sort()[0];
@@ -130,7 +132,8 @@ function header() {
     : unknown ? h('span', { 'data-key': 'unknown' }, 'What waits is not known')
       : count === 0 && !missing.length ? h('span', { 'data-key': 'nothing' }, nothing)
         : [h('b', { 'data-key': 'count' }, total), h('span', { 'data-key': 'words', class: 'waiting-words' }, total === '1' ? 'waits for you' : 'wait for you'),
-          waited ? h('span', { 'data-key': 'oldest', class: 'waiting-oldest' }, `oldest ${waited}`) : null]);
+          countedAt ? h('span', { 'data-key': 'as-of', class: 'waiting-oldest as-of' }, `as of ${clockDay(countedAt, now())}`)
+            : waited ? h('span', { 'data-key': 'oldest', class: 'waiting-oldest' }, `oldest ${waited}`) : null]);
   document.title = count ? `(${total}) Agent system control` : 'Agent system control';
 }
 
@@ -242,7 +245,7 @@ let historyRevision;
 /** After a start the first reads end at any moment: ask often until they have, but not for ever. */
 const OPENING = { everyMs: 250, times: 40 };
 let opening = OPENING.times;
-const beingRead = () => picture && (picture.windowsReading || picture.projects.some((p) => p.records === 'reading' || p.store.state === 'none'));
+const beingRead = () => picture && (picture.windowsReading || picture.projects.some((p) => p.records === 'reading' || p.store.state === 'none' || (p.store.state === 'saved' && p.store.refreshing)));
 
 async function readHistory() {
   const stale = Date.now() - historyRead;
@@ -290,6 +293,8 @@ function disconnected(error) {
   const box = $('#connect');
   box.hidden = false;
   $('#main').hidden = true;
+  panelEl.hidden = true;
+  popEl.hidden = true;
   $('#waiting').hidden = true;
   $('#below').hidden = true;
   box.replaceChildren(h('h2', null, 'Connect to the local UI'), h('p', null, error.message),
@@ -303,6 +308,7 @@ async function begin() {
     return disconnected(error);
   }
   connected = true;
+  opening = OPENING.times;
   $('#connect').hidden = true;
   $('#main').hidden = false;
   // A new session re-reads what is already on screen.

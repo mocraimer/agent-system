@@ -160,7 +160,7 @@ function propose(kind, key, anchor) {
     try {
       const { data } = await post(projectPath(at.id, 'console/policy'), body());
       result.replaceChildren(h('p', { class: 'said' }, `${data.opened ? 'Opened' : 'Updated'} `, out(pullUrl(project, data.pr), `PR #${data.pr}`), ` on ${data.branch}: ${data.live} → ${data.proposed}`));
-      notices.done(`${data.opened ? 'Opened' : 'Updated'} PR #${data.pr}: ${title}`);
+      notices.done(`${data.opened ? 'Opened' : 'Updated'} PR #${data.pr}: ${title} on ${project.name}`);
       await read();
     } catch (error) {
       result.replaceChildren(h('p', { class: 'refusal', role: 'alert' }, error.message));

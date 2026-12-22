@@ -134,8 +134,9 @@ test('a start is asked about often until the first reads have ended, and then at
     await page.route('**/api/live*', async (route) => {
       asked.push(Date.now());
       const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
-      // The first three answers come before the saved board is there.
-      if (asked.length <= 3) for (const project of picture.projects) { project.store.state = 'none'; project.records = 'reading'; delete project.waiting; }
+      // The first two answers come before the saved board is there, the third while the store is read for the first time.
+      if (asked.length <= 2) for (const project of picture.projects) { project.store.state = 'none'; project.records = 'reading'; delete project.waiting; }
+      else for (const project of picture.projects) Object.assign(project.store, asked.length === 3 ? { state: 'saved', refreshing: true } : { state: 'fresh', refreshing: false });
       await route.fulfill({ json: { ...picture, revision: `answer ${asked.length}` } });
     });
     await page.reload();

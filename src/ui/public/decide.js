@@ -442,7 +442,7 @@ export function draw() {
     open.error ? h('div', { class: 'refusal', role: 'alert', 'data-key': 'error' }, h('p', null, `Evidence unavailable: ${open.error}. No action was taken.`), h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again')) : null,
     data ? documents(data, item) : h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading the evidence' }, h('i'), h('i'), h('i')),
     data ? h('div', { class: 'more-about', 'data-key': `about-${open.ref}` },
-      h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project.id, data.item))),
+      h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project, data.item))),
       h('button', { class: 'link', type: 'button', 'data-key': 'record', 'data-do': 'record' }, 'Full record')) : null);
   return [top,
     h('div', { class: `panel-body${refs.length > 1 ? ' with-pile' : ''}`, 'data-key': 'body' },
