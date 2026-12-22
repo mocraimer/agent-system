@@ -513,7 +513,11 @@ function improveProject(p: ImproveInput): ImprovePicture['projects'][number] {
       variants: [...of.values()].map((v) => {
         const marks = [...v.marks].sort((a, b) => a.at.localeCompare(b.at));
         const times = marks.flatMap((m) => (m.ms === undefined ? [] : [m.ms]));
-        return { ...v, ...(times.length > 0 ? { medianMs: Math.round(median(times)) } : {}), marks: marks.slice(-60) };
+        const shown = marks.slice(-60);
+        return {
+          ...v, ...(times.length > 0 ? { medianMs: Math.round(median(times)) } : {}),
+          ...(marks.length > shown.length ? { total: marks.length } : {}), marks: shown,
+        };
       }),
     }];
   });

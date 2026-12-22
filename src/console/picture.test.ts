@@ -337,6 +337,17 @@ describe('the deeper views', () => {
     assert.deepEqual(p.proposals, [{ ref: 'PR #5', title: 'improve review', url: 'https://github.com/example-org/larkspur/pull/5', stage: 'review' }]);
     assert.deepEqual(p.trust.map((t) => [t.workType, t.stopAfter, t.stages.map((s) => s.stage)]), [['bug', 'review', ['review']]]);
   });
+  it('says how many runs a setting has when it shows only the latest of them', () => {
+    const of = (n: number): [number | undefined, number] => {
+      const runs = Array.from({ length: n }, (_, i) => ({ ...ended('review', 10), id: `run_${i}` }));
+      const variant = improvePicture([{
+        id: 'larkspur', repo: 'example-org/larkspur', cards: [card('card_a', { stage: 'review', item: 'PR #1', workType: 'bug' }, { runIds: runs.map((r) => r.id) })],
+        runs: new Map(runs.map((r) => [r.id, r])), lost: new Set(), policy: POLICY, verdicts: [], pulls: [],
+      }]).projects[0]!.stages[0]!.variants[0]!;
+      return [variant.total, variant.marks.length];
+    };
+    assert.deepEqual([of(60), of(61)], [[undefined, 60], [61, 60]]);
+  });
   it('counts a review model as in use from the review ladder and its effort by size', () => {
     const policy = parseStoreConfig(fixtureStoreConfig({ effortBandRows: ['| pi-local | model-other-1 | low | 10 | any | 0 | 1 |'] }));
     const inUse = (model: string, effort: string): boolean => {

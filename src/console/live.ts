@@ -251,6 +251,8 @@ export interface VariantPicture {
   /** The store configuration names it for this stage now. */
   inUse: boolean;
   medianMs?: number;
+  /** How many runs there are, when that is more than the marks shown. */
+  total?: number;
   /** Oldest first, at most 60. `derived` and `explicit` verdicts are never added together. */
   marks: Array<{ run: string; at: string; ref?: string; verdict?: 'accepted' | 'rework-needed' | 'rejected'; source?: 'derived' | 'explicit'; end: PastRun['end']; ms?: number }>;
 }
