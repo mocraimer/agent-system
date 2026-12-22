@@ -79,7 +79,8 @@ describe('the shape stage, when the store lets it grant', () => {
       await t.pass();
       const applied = t.store.writes.filter((w) => w.kind === 'add-label' && w.target === 9).length;
       assert.equal(applied, 2, 'the loop applied both labels');
-      t.store.histories.set(9, { openedBy: 'maintainer', openedByCollaborator: true, events: [{ type: 'labeled', label: AUTO_LABEL, actor: 'operator', at: at(12) }], edits, renames: [] });
+      t.store.histories.set(9, { openedBy: 'maintainer', openedByCollaborator: true, events: [SHAPED_LABEL, AUTO_LABEL].map((label) => ({ type: 'labeled' as const, label, actor: 'operator', at: at(12) })), edits, renames: [] });
+      Object.assign(t.proposal(), { createdAt: at(11), editedAt: at(12) });
       const before = t.commands.dispatched.length;
       t.d.repo = new FakeRepo(fixtureStoreConfig({ defaultRung: 4, stageRows: [...SHAPE_ONLY, ...REVIEW_ROWS, '| sweep | claude-local | model-sweep | low | 1 | 1 |'], limitRows: ['| shape grants | auto |'] }) + GRANT_SECTION);
       const report = await runPass(t.d, { dryRun: false, stages: ['sweep'] });
@@ -178,7 +179,7 @@ describe('the shape stage, when the store lets it grant', () => {
   it('leaves alone a ticket it shaped whose shaped label a person removed', async () => {
     const t = setup('auto', () => CLEAN_NOT_SIMPLE);
     await t.pass();
-    t.store.issues.find((i) => i.number === 9)!.labels = [];
+    await t.store.removeOperatorLabel(9, SHAPED_LABEL);
     assert.match(String(await t.reason()), /since removed by a person, left alone/);
     assert.equal(t.commands.dispatched.length, 2);
   });
@@ -282,11 +283,112 @@ describe('the shape stage, when the store lets it grant', () => {
     }
   });
 
-  it('skips a ticket carrying auto without shaping it', async () => {
-    const t = setup('auto', () => CLEAN_SIMPLE);
+  for (const grants of ['none', 'shaped', 'auto'] as const) it(`skips a ticket carrying auto without shaping it, where shape grants is ${grants}`, async () => {
+    const t = setup(grants, () => CLEAN_SIMPLE);
     t.store.issues.find((i) => i.number === 9)!.labels = [AUTO_LABEL];
-    assert.equal(await t.reason(), 'carries auto — granted already');
+    assert.equal(await t.reason(), 'carries `auto`: left to the sweep, which checks what that covers');
     assert.equal(t.commands.dispatched.length, 0);
+  });
+
+  /** Run one stage's pass while `during` changes the ticket from inside a run: the draft's, or its review's. */
+  function meanwhile(grants: 'none' | 'auto', at: 'draft' | 'review', during: (t: ReturnType<typeof setup>, ticket: { labels: string[]; state: string }) => void, review = CLEAN_SIMPLE) {
+    const t: ReturnType<typeof setup> = setup(grants, () => { if (at === 'review') during(t, t.store.issues.find((i) => i.number === 9)!); return review; });
+    if (at === 'draft') {
+      const run = t.commands.onDispatch;
+      t.commands.onDispatch = (input) => { if (!isReview(input)) during(t, t.store.issues.find((i) => i.number === 9)!); return run(input); };
+    }
+    return t;
+  }
+
+  it('posts nothing on a ticket a person decided while it drafted, starts no review, and leaves it alone after', async () => {
+    const decided: Array<[string, (ticket: { labels: string[]; state: string }) => void, RegExp]> = [
+      ['shaped and auto', (i) => { i.labels = [SHAPED_LABEL, AUTO_LABEL]; }, /`shaped`/],
+      ['shaped', (i) => { i.labels = [SHAPED_LABEL]; }, /`shaped`/],
+      ['auto', (i) => { i.labels = [AUTO_LABEL]; }, /`auto`/],
+      ['HUMAN', (i) => { i.labels = ['HUMAN']; }, /`HUMAN`/],
+      ['closed', (i) => { i.state = 'CLOSED'; }, /closed/],
+    ];
+    for (const grants of ['none', 'auto'] as const) for (const [name, decide, says] of decided) {
+      const t = meanwhile(grants, 'draft', (_, ticket) => decide(ticket), BLOCKED);
+      const report = await t.pass();
+      const item = report.stages[0]!.items.find((i) => i.ref === '#9')!;
+      assert.deepEqual(t.store.writes.filter((w) => w.target === 9), [], `${grants}, ${name}`);
+      assert.equal(t.commands.dispatched.length, 1, `${grants}, ${name}: no review`);
+      assert.match(item.result!, says, name);
+      assert.match(item.result!, /nothing is posted/, name);
+      assert.equal(item.blocked, undefined);
+      assert.equal(report.classification, 'waiting', name);
+      assert.deepEqual(report.stages[0]!.counts, { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: report.stages[0]!.items.length }, name);
+      for (let n = 0; n < 4; n++) await t.pass();
+      assert.equal(t.commands.dispatched.length, 1, `${grants}, ${name}: not started again`);
+      assert.deepEqual(t.store.writes.filter((w) => w.kind === 'issue'), [], `${grants}, ${name}: no stall`);
+    }
+  });
+
+  it('writes nothing on a ticket a person decided while its proposal was reviewed, whatever the verdict', async () => {
+    for (const review of [CLEAN_SIMPLE, BLOCKED, 'no verdict']) {
+      let posted = 0;
+      const t = meanwhile('auto', 'review', (x, ticket) => { posted = x.store.writes.filter((w) => w.target !== 1).length; ticket.labels = [SHAPED_LABEL]; }, review);
+      const report = await t.pass();
+      assert.equal(t.store.writes.filter((w) => w.target !== 1).length, posted, review);
+      assert.deepEqual(t.labels(), [SHAPED_LABEL], review);
+      assert.match(report.stages[0]!.items.find((i) => i.ref === '#9')!.result!, /`shaped`.*nothing is posted/);
+      assert.equal(report.classification, 'waiting', review);
+    }
+  });
+
+  it('drafts again when the ticket could not be read back, and posts nothing then', async () => {
+    const t = setup('none', () => undefined);
+    const issue = t.store.issue.bind(t.store);
+    t.store.issue = () => Promise.resolve(undefined);
+    const report = await t.pass();
+    assert.deepEqual(t.store.writes.filter((w) => w.target === 9), []);
+    assert.match(report.stages[0]!.items.find((i) => i.ref === '#9')!.result!, /could not be read again/);
+    t.store.issue = issue;
+    await t.pass();
+    assert.match(t.proposal().body, /Do the thing/);
+  });
+
+  it('writes the proposal for the last time before it applies a label, so the label accepts what is there', async () => {
+    const t = setup('auto', () => CLEAN_SIMPLE);
+    await t.pass();
+    const kinds = t.store.writes.filter((w) => w.target === 9 || w.target === t.proposal().id).map((w) => (w.kind === 'add-label' ? w.body : w.kind));
+    assert.deepEqual(kinds, ['comment', 'update-comment', SHAPED_LABEL, AUTO_LABEL]);
+  });
+
+  it('reviews again when the pass stopped between that write and the labels, and leaves alone one a person took the label off', async () => {
+    const t = setup('auto', () => CLEAN_SIMPLE);
+    const add = t.store.addLabel.bind(t.store);
+    t.store.addLabel = () => Promise.reject(new Error('killed'));
+    await t.pass();
+    assert.deepEqual(t.labels(), []);
+    assert.equal(t.state()?.state, 'shaped');
+    t.store.addLabel = add;
+    await t.pass();
+    assert.deepEqual(t.labels(), [SHAPED_LABEL, AUTO_LABEL]);
+    const reviews = t.commands.dispatched.filter(isReview).map((x) => x.taskId);
+    assert.equal(new Set(reviews).size, 2, 'under a task id of its own');
+    assert.equal(t.commands.dispatched.filter((x) => !isReview(x)).length, 1, 'the draft is kept');
+    for (const label of [SHAPED_LABEL, AUTO_LABEL]) await t.store.removeOperatorLabel(9, label);
+    assert.match(String(await t.reason()), /since removed by a person, left alone/);
+    t.store.historyReadError = 'HTTP 502';
+    assert.match(String(await t.reason()), /could not read whether/);
+    assert.equal(t.commands.dispatched.length, 3);
+  });
+
+  it('never gives the sweep a draft that failed its review or that nobody read, when a person granted the body meanwhile', async () => {
+    for (const grants of ['none', 'auto'] as const) for (const at of ['draft', 'review'] as const) {
+      if (grants === 'none' && at === 'review') continue;
+      const t = meanwhile(grants, at, (x) => { void x.store.addLabels(9, [SHAPED_LABEL, AUTO_LABEL]); }, BLOCKED);
+      await t.pass();
+      t.d.repo = new FakeRepo(fixtureStoreConfig({ defaultRung: 4, stageRows: [...SHAPE_ONLY, ...REVIEW_ROWS, '| sweep | claude-local | model-sweep | low | 1 | 1 |'], limitRows: [`| shape grants | ${grants} |`] }) + GRANT_SECTION);
+      t.store.issues.find((i) => i.number === 9)!.labels.push('effort:home');
+      await runPass(t.d, { dryRun: false, stages: ['sweep'] });
+      const swept = t.commands.dispatched.at(-1)!;
+      assert.equal(swept.workClass, 'loop-sweep', `${grants}, ${at}`);
+      assert.match(swept.prompt, /Please do the thing/);
+      assert.doesNotMatch(swept.prompt, /Accepted shape|Do the thing\.\n/, `${grants}, ${at}`);
+    }
   });
 
   it('dispatches no review and applies no label when the row is missing or none', async () => {

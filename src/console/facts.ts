@@ -4,7 +4,7 @@ import type { Scorecard } from '../eval/scorecard.js';
 import { grantStanding } from '../loop/grant.js';
 import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopTexts, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER, shapeFingerprint, ticketOf } from '../loop/markers.js';
 import type { LoopWords } from '../loop/markers.js';
-import { ACCEPT_FINDINGS_LABEL, AUTO_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
+import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { resolveStopLine, shapeGrants } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
@@ -114,6 +114,7 @@ export interface BoardInput {
 }
 
 const DEV_RUNG = 'dev';
+const FIX_RUNG = 'clean';
 const TRACKING_LABEL = 'effort';
 
 /** Which stage's task ids belong to an item, so a run in flight can be matched to it. */
@@ -271,6 +272,14 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
     }
     if (fixCap !== undefined && roundCount >= fixCap) {
       return { column: 'Needs you', waitsFor: 'a person: the fix round cap is reached', action: 'open', because: `${marker}; ${roundCount}/${fixCap} fix rounds` };
+    }
+    // The fix works from the ticket's granted text, so it waits while that grant does not stand. An
+    // instruction is carried out without that text.
+    const fixRung = input.policy.rungs.find((r) => r.name === FIX_RUNG)?.number;
+    const standing = issue?.labels.includes(AUTO_LABEL) && !(pr.labels ?? []).includes(APPLY_COMMENT_LABEL)
+      && fixRung !== undefined && resolveStopLine(input.policy, issue.labels).rung >= fixRung ? grantStanding(issue, input.read.snapshot?.account) : undefined;
+    if (standing && !standing.ok) {
+      return { column: 'Needs you', waitsFor: `a new grant: \`auto\` does not cover ticket #${ticket} as it is now`, action: 'open', because: `${marker}; ticket #${ticket}: ${standing.reason}` };
     }
     return { column: 'In review', because: `${marker}; fix round ${roundCount + 1} next` };
   }

@@ -31,7 +31,8 @@ another account decides nothing, nor does a marker the loop only quotes or one i
 account edited; that a fork's pull request is an outside one whatever its branch is called; that a ticket
 whose title or body someone else changed after `auto` was applied is neither started, resumed nor used as
 a fix's scope, stalls no stage, and stays in every pass report; that an `auto` the shape stage applied counts,
-and one an outsider's new ticket carried does not; that a pass
+and one an outsider's new ticket carried does not; that the sweep's run gets the shape proposal only as it stood
+when `shaped` was applied, and that a ticket decided while a shape run works on it gets no draft, no review and no label; that a pass
 which cannot learn its own account runs no stage, writes nothing and messages the operator once; arming for each repository through the built CLI with `systemctl` stubbed (a second
 repository leaves the first running, a loop an older build armed keeps running until its repository is
 armed again, a refused step says what is in place); `scripts/deploy.sh --restart` on a scratch checkout

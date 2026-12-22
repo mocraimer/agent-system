@@ -10,7 +10,7 @@ import { grantStanding, textHistory } from './grant.js';
 import type { TextHistory } from './grant.js';
 import type { Comment } from './github.js';
 import { APPLY_COMMENT_LABEL } from './labels.js';
-import { loopAccountNamed } from './markers.js';
+import { loopAccountNamed, renderShapeState } from './markers.js';
 import { runPass } from './pass.js';
 import { parseStoreConfig } from './policy.js';
 import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, SHA, signedReviewMarker } from './testkit.js';
@@ -221,25 +221,60 @@ describe('the sweep and a ticket changed after its grant', () => {
     assert.match(d.commands.dispatched[0]!.prompt.replace(/\s+/g, ' '), /title and body in the WORK CONTEXT are what was granted.*work the text below.*take no scope.*from a comment/);
   });
 
-  it('hands the run the proposal `shaped` accepted, and none it cannot vouch for', async () => {
-    const shape = (body: string) => `${RULES.SHAPE_MARKER}\n${RULES.renderShapeFingerprint(RULES.issueBodyHash(body))}\n\nTOUCH ONE FILE\n\n---\n\n## Shape review — r·high, independent\n\nlooks right`;
-    const prompt = async (from: string, over: Partial<Comment> = {}, labels = ['auto', 'shaped', 'effort:home']): Promise<string> => {
-      const d = world(undefined);
-      d.store.issues.find((i) => i.number === 20)!.labels = labels;
-      Object.assign(d.store.addComment(20, shape(from), 'operator'), over);
-      await pass(d, 'sweep');
-      return d.commands.dispatched[0]!.prompt;
-    };
-    const given = await prompt('the text');
+  /** What the sweep's run is given for a ticket granted at 14:00 whose proposal was last written at 11:00. */
+  async function handed(over: {
+    from?: string; comment?: Partial<Comment>; labels?: string[]; shaped?: TextHistory['events']; state?: 'pending' | 'needs-human' | 'shaped'; grants?: 'none' | 'shaped'; byHand?: boolean; claimed?: boolean;
+  } = {}): Promise<string> {
+    const d = world(history({ events: [...(over.shaped ?? [shapedBy('maintainer', 12)]), auto('maintainer', 14)] }), { claimed: over.claimed ?? false });
+    d.store.issues.find((i) => i.number === 20)!.labels = over.labels ?? ['auto', 'shaped', 'effort:home'];
+    const head = [RULES.SHAPE_MARKER, RULES.renderShapeFingerprint(RULES.issueBodyHash(over.from ?? 'the text')), ...(over.state ? [renderShapeState({ state: over.state, shaper: 'claude', attempts: 0, labels: [] })] : [])];
+    const c = d.store.addComment(20, `${head.join('\n')}\n\nTOUCH ONE FILE\n\n---\n\n## Shape review — r·high, independent\n\nlooks right`, 'operator');
+    Object.assign(c, { createdAt: at(11), ...over.comment });
+    if (!over.byHand) d.commands.loops.push({ taskId: 'loop-shape-20', record: { stage: 'shape', item: '#20', wrote: `comment ${c.id}` } });
+    d.repo = new FakeRepo(fixtureStoreConfig({ defaultRung: 4, stageRows: ['| sweep | claude-local | model-sweep | low | 1 | 1 |', '| shape-review | pi-local | gpt-review | high | 0 | 1 |'], limitRows: [`| shape grants | ${over.grants ?? 'none'} |`] }));
+    await pass(d, 'sweep');
+    assert.equal(d.commands.dispatched.length, 1, 'the granted body is worked either way');
+    return d.commands.dispatched[0]!.prompt;
+  }
+  const shapedBy = (actor: string, hour: number) => ({ ...auto(actor, hour), label: 'shaped' });
+  const unshaped = (hour: number) => ({ ...removed('maintainer', hour), label: 'shaped' });
+
+  it('hands the run the proposal `shaped` accepted, starting or resuming', async () => {
+    const given = await handed();
     assert.match(given, /--- Accepted shape ---\nTOUCH ONE FILE\n/);
     assert.match(given, /The accepted shape is in the WORK CONTEXT too/);
     assert.doesNotMatch(given, /looks right/, 'the review under it is not part of it');
-    for (const [name, text] of [
-      ['made from another body', await prompt('the text before the person rewrote it')],
-      ['by another account', await prompt('the text', { author: 'outsider' })],
-      ['last edited by another account', await prompt('the text', { editedBy: 'teammate' })],
-      ['nobody accepted it', await prompt('the text', {}, ['auto', 'effort:home'])],
-    ] as const) assert.doesNotMatch(text, /TOUCH ONE FILE|accepted shape/i, name);
+    const cases: Array<[string, Parameters<typeof handed>[0]]> = [
+      ['resuming', { claimed: true }],
+      ['the loop\'s last edit came before the label', { comment: { editedBy: 'operator', editedAt: at(11) } }],
+      ['the loop applied the label in the second of its last write', { grants: 'shaped', state: 'shaped', shaped: [shapedBy('Operator', 12)], comment: { editedBy: 'operator', editedAt: at(12) } }],
+      ['edited after the first label, which was then taken off and put on again', { shaped: [shapedBy('maintainer', 10), unshaped(12), shapedBy('maintainer', 13)] }],
+      ['a person took it as it stood, before its review', { grants: 'shaped', state: 'pending' }],
+      ['typed by hand, where a person labels', { byHand: true }],
+    ];
+    for (const [name, over] of cases) assert.match(await handed(over), /TOUCH ONE FILE/, name);
+  });
+
+  it('works from the granted text alone when it cannot tell that `shaped` accepted the proposal', async () => {
+    const cases: Array<[string, Parameters<typeof handed>[0]]> = [
+      ['made from another body', { from: 'the text before the person rewrote it' }],
+      ['by another account', { comment: { author: 'outsider' } }],
+      ['last edited by another account', { comment: { editedBy: 'teammate', editedAt: at(11) } }],
+      ['nobody accepted it', { labels: ['auto', 'effort:home'] }],
+      ['posted after the label', { comment: { createdAt: at(13) } }],
+      ['posted after the label, resuming', { comment: { createdAt: at(13) }, claimed: true }],
+      ['edited by the loop after the label', { comment: { editedBy: 'operator', editedAt: at(13) } }],
+      ['posted in the second a person applied the label', { comment: { createdAt: at(12) } }],
+      ['the same, by a person on the loop\'s account', { shaped: [shapedBy('operator', 12)], comment: { createdAt: at(12) } }],
+      ['GitHub shows no `shaped` label', { shaped: [] }],
+      ['GitHub shows only when it came off', { shaped: [unshaped(13)] }],
+      ['its time could not be read', { comment: { createdAt: '' } }],
+      ['when it was edited could not be read', { comment: { editedBy: 'operator' } }],
+      ['its review asked a person, and the loop\'s account labelled it', { grants: 'shaped', state: 'needs-human', shaped: [shapedBy('operator', 12)] }],
+      ['its review is not done, and the loop\'s account labelled it', { grants: 'shaped', state: 'pending', shaped: [shapedBy('operator', 12)] }],
+      ['typed by hand, where the loop acts on proposals by itself', { grants: 'shaped', state: 'shaped', byHand: true }],
+    ];
+    for (const [name, over] of cases) assert.doesNotMatch(await handed(over), /TOUCH ONE FILE|accepted shape/i, name);
   });
 
   it('never stalls the stage while it waits for a new grant, and stays in every pass report', async () => {

@@ -232,8 +232,13 @@ export class FakeStore implements Store {
   historyReadError?: string;
   /** How many times the granted tickets were read, together and one by one. */
   textReads = { all: 0, one: 0 };
+  /** The labels put on or taken off through the store, as GitHub's event history keeps them; a test's own `histories` entry stands in for it. */
+  labelEvents = new Map<number, TextHistory['events'][number][]>();
+  private labelled(n: number, type: 'labeled' | 'unlabeled', labels: string[]): void {
+    this.labelEvents.set(n, [...(this.labelEvents.get(n) ?? []), ...labels.map((label) => ({ type, label, actor: this.account, at: new Date().toISOString() }))]);
+  }
   private textOf(i: Issue): TicketText {
-    const history = this.histories.get(i.number) ?? { openedBy: i.author ?? this.account, openedByCollaborator: !this.outsiders.has(i.number), events: [{ type: 'labeled' as const, label: AUTO_LABEL, actor: this.account, at: GRANTED_AT }], edits: [], renames: [] };
+    const history = this.histories.get(i.number) ?? { openedBy: i.author ?? this.account, openedByCollaborator: !this.outsiders.has(i.number), events: [{ type: 'labeled' as const, label: AUTO_LABEL, actor: this.account, at: GRANTED_AT }, ...(this.labelEvents.get(i.number) ?? [])], edits: [], renames: [] };
     return { ...history, number: i.number, title: i.title, body: i.body, labels: [...i.labels] };
   }
   grantedTickets(): Promise<TicketText[]> {
@@ -287,7 +292,7 @@ export class FakeStore implements Store {
   }
   updateComment(id: number, body: string): Promise<void> {
     this.writes.push({ kind: 'update-comment', target: id, body });
-    for (const list of this.commentsBy.values()) for (const c of list) if (c.id === id) c.body = body;
+    for (const list of this.commentsBy.values()) for (const c of list) if (c.id === id) Object.assign(c, { body, editedAt: new Date().toISOString() });
     return Promise.resolve();
   }
   deleteComment(id: number): Promise<void> {
@@ -325,12 +330,12 @@ export class FakeStore implements Store {
     const n = on.number;
     this.writes.push({ kind: 'add-label', target: n, body: label });
     const item = this.pulls.find((p) => p.number === n) ?? this.issues.find((i) => i.number === n);
-    if (item && !item.labels.includes(label)) item.labels = [...item.labels, label];
+    if (item && !item.labels.includes(label)) { item.labels = [...item.labels, label]; this.labelled(n, 'labeled', [label]); }
   }
   async addLabels(n: number, labels: string[]): Promise<void> {
     this.writes.push({ kind: 'add-labels', target: n, body: labels.join(',') });
     const item = this.pulls.find((p) => p.number === n) ?? this.issues.find((i) => i.number === n);
-    if (item) item.labels = [...new Set([...item.labels, ...labels])];
+    if (item) { item.labels = [...new Set([...item.labels, ...labels])]; this.labelled(n, 'labeled', labels); }
   }
   async removeLabel(on: LabelSubject, label: string): Promise<void> {
     assertRemovable(label, on.kind);
@@ -340,7 +345,7 @@ export class FakeStore implements Store {
   removeOperatorLabel(n: number, label: string): Promise<void> {
     this.writes.push({ kind: 'remove-label', target: n, body: label });
     const item = this.pulls.find((p) => p.number === n) ?? this.issues.find((i) => i.number === n);
-    if (item) item.labels = item.labels.filter((l) => l !== label);
+    if (item) { item.labels = item.labels.filter((l) => l !== label); this.labelled(n, 'unlabeled', [label]); }
     return Promise.resolve();
   }
   closeIssue(n: number, reason: 'completed' | 'not planned' = 'completed'): Promise<void> {

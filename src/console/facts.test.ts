@@ -221,6 +221,26 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.match(placed(b, 'PR #103').because, /findings=2 independent=yes sha=[0-9a-f]{8}; fix round 1 next/);
   });
 
+  it('a fix that waits for a new grant needs a person, on the pull request only, and one that waits for nothing does not', () => {
+    const head = SHA('h');
+    const on = (over: { ticket?: string[]; pr?: string[]; edits?: Array<{ editor: string; at: string }>; findings?: number } = {}) => board(snapshot({
+      issues: [issue(3, { labels: over.ticket ?? ['auto', 'effort:x'], comments: [claim()], renames: [], openedBy: 'outsider', openedByCollaborator: false,
+        events: [{ type: 'labeled', label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: over.edits ?? [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] })],
+      pulls: [pull(103, { headRefName: 'ticket/3', headRefOid: head, comments: [review(head, over.findings ?? 2)], labels: over.pr ?? [] })],
+    }), { policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4, typeRows: ['| `type:bug` | 3 |'] })) });
+    const held = placed(on(), 'PR #103');
+    assert.equal(held.column, 'Needs you');
+    assert.match(held.waitsFor ?? '', /^a new grant: `auto` does not cover ticket #3 as it is now/);
+    assert.match(held.because, /findings=2.*ticket #3: the body was changed by outsider at 2026-09-10T13:00:00Z.*remove `auto` and apply it again/);
+    assert.equal(placed(on(), '#3').column, 'not in play', 'listed once');
+    for (const [name, b] of [
+      ['nothing changed', on({ edits: [] })],
+      ['the ticket was never granted', on({ ticket: ['effort:x'] })],
+      ['an instruction is carried out without the ticket\'s text', on({ pr: ['apply-comment'] })],
+      ['no fix runs for this type', on({ ticket: ['auto', 'type:bug'] })],
+    ] as const) assert.equal(placed(b, 'PR #103').column, 'In review', name);
+  });
+
   it('findings past the round cap, or a fix that pushed nothing, need a person', () => {
     const head = SHA('h');
     const rounds = [1, 2].map((r) => comment(signedFixMarker({ round: r, from: SHA(`r${r}`), to: SHA(`r${r + 1}`) })));

@@ -39,6 +39,8 @@ export interface Comment {
   createdAt: string;
   /** Who last edited it: absent when nobody has, empty where GitHub does not name them. The author stays the first one. */
   editedBy?: string;
+  /** When it was last edited; absent when nobody has. */
+  editedAt?: string;
   /**
    * Whether the author is the repository's owner, a member of its organisation, or a collaborator
    * (GitHub's `author_association`). Absent where the store cannot tell, which counts as not trusted.
@@ -363,6 +365,7 @@ export class GhStore implements Store {
       const r = c as Record<string, unknown>;
       return {
         id: Number(r['databaseId']), body: String(r['body'] ?? ''), createdAt: String(r['createdAt'] ?? ''), author: '', ...writers(r),
+        ...(typeof r['lastEditedAt'] === 'string' ? { editedAt: r['lastEditedAt'] } : {}),
         trusted: isCollaborator(String(r['authorAssociation'] ?? '')),
       };
     });

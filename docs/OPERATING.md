@@ -1250,13 +1250,16 @@ rules. See
 [the decision](adr/20261221-only-the-loops-account-speaks-for-the-loop.md).
 
 **What `auto` covers.** The ticket's title and body as they stood when it was applied, by you or by the
-loop's own shape stage. An issue's author can edit both at any time, so before the sweep starts or resumes
-a ticket it asks GitHub who changed them since. Edits by the account that applied the label, and the
-loop's, are fine. After anyone else's, or one GitHub names nobody for, it dispatches nothing. The pass
-report, the loop's status comment and the console's *Needs you* column then say what changed, who changed
-it and when. Read the ticket, then remove `auto` and apply it again to grant it as it is now. A teammate's
-edit after your grant needs a new one too, even when you edited after them. A fix on the ticket's pull
-request waits the same way, since it is given that text, and not the shape proposal, as its scope.
+loop's own shape stage. On a ticket that carries `shaped` it covers the accepted proposal as well, since the
+sweep's run is given all three: read the proposal before you apply `auto`.
+
+An issue's author can edit the title and body at any time, so before the sweep starts or resumes a ticket it
+asks GitHub who changed them since. Edits by the account that applied the label, and the loop's, are fine.
+After anyone else's, or one GitHub names nobody for, it dispatches nothing. The pass report, the loop's status
+comment and the console's *Needs you* column then say what changed, who changed it and when. Read the ticket,
+then remove `auto` and apply it again to grant it as it is now. A teammate's edit after your grant needs a new
+one too, even when you edited after them. A fix on the ticket's pull request waits the same way, since it is
+given that text, and not the shape proposal, as its scope.
 
 `auto` grants nothing when the ticket's own author put it on and is not the repository's owner, a member or
 a collaborator: an issue template that names a label adds it for whoever opens the ticket.
@@ -1266,8 +1269,19 @@ ticket, it starts no sweep, and no fix for the review findings on any `ticket/<n
 not, and one `sweep error` fault issue names the error until a pass can read it. In both cases an
 `apply-comment` instruction is still carried out, without the ticket's text.
 
-The sweep's run is also given the shape proposal, when the ticket carries `shaped`, the loop's account
-wrote and last edited the proposal, and it was made from the body that was granted. See [the
+`shaped` accepts the proposal as it stood when the label was last applied. The sweep's run is given it only
+if all of these hold; otherwise it works from the title and body alone:
+
+- The loop's account wrote and last edited the proposal, before the label was applied. One posted or edited
+  after it, or whose times GitHub does not give, is not accepted. To accept it, remove `shaped` and apply it again.
+- It was made from the body that was granted.
+- Where `shape grants` is `shaped` or `auto`, the loop itself posted it, not you by hand.
+- If the loop's account applied `shaped`, the proposal's review was clean. You share that account, so your own
+  `shaped` on a proposal whose review is not done, or asked you something, does not accept that proposal.
+
+If you label a ticket `shaped`, `auto` or `HUMAN`, or close it, while a shape run or its review works on it,
+the loop posts nothing more there and leaves the ticket alone. The pass log says so. The shape stage never
+starts on a ticket that carries `auto`. See [the
 decision](adr/20261222-a-grant-covers-the-text-the-person-read.md).
 
 | Stage | Moves work to | What it does |
@@ -1600,7 +1614,7 @@ coordinator's records say now; nothing about the placement is stored.
 
 | Column | What puts an item there |
 |---|---|
-| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); a ticket whose title or body someone else changed after `auto` was applied; an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description; an item with a run whose dispatcher is gone. |
+| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); a ticket whose title or body someone else changed after `auto` was applied, or its pull request when that has findings to fix; an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description; an item with a run whose dispatcher is gone. |
 | **Working** | A loop run in flight for the item whose dispatcher is alive, or a loop claim with no pull request yet. |
 | **In review** | Without `loop:needs-human`: a pull request with no review at its head, or a review waiting for an independent tier. Also findings with fix rounds left, or checks still pending. |
 | **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |

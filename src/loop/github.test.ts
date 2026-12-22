@@ -363,7 +363,7 @@ describe('who wrote what the loop reads', () => {
 
   it('reads who last edited each comment in the one paged query, and tells an app from an account of the same name', async () => {
     answer(WRITERS.map(([over]) => JSON.stringify(node(over))).join('\n'));
-    assert.deepEqual(await new GhStore('owner/repo').comments(7), WRITERS.map(([, read]) => ({ id: 9, body: 'b', createdAt: 'T', trusted: false, ...read })));
+    assert.deepEqual(await new GhStore('owner/repo').comments(7), WRITERS.map(([over, read]) => ({ id: 9, body: 'b', createdAt: 'T', trusted: false, ...read, ...(node(over)['lastEditedAt'] ? { editedAt: node(over)['lastEditedAt'] } : {}) })));
     const args = (JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')) as string[]).join(' ');
     assert.match(args, /^api graphql --paginate /);
     assert.match(args, /comments\(first:100,after:\$endCursor\)/);

@@ -75,7 +75,7 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     const openPull = pulls.find((p) => (p.state ?? '').toUpperCase() === 'OPEN');
     const mergedPull = pulls.find((p) => (p.state ?? '').toUpperCase() === 'MERGED');
 
-    const accepted = text && acceptedShape(text, comments, rules);
+    const accepted = text && await acceptedShape(ctx, text, comments);
     const shape = accepted ? { shape: accepted } : {};
 
     if (claim) {

@@ -95,6 +95,8 @@ export interface ActResult extends HeldBy {
   /** What blocked each option the item tried, keyed for the stall rule. */
   causes?: BlockCause[];
   faults?: Fault[];
+  /** A person decided the item while a run worked on it: nothing is left to do, so the pass reads it as skipped. */
+  decided?: true;
 }
 
 /**

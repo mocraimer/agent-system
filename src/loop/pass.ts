@@ -360,6 +360,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
         }
         try {
           item.result = await item.act();
+          if (item.result.decided) item.decision = { kind: 'skip', reason: item.decision.detail };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           item.result = {
