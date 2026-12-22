@@ -314,9 +314,13 @@ describe('text checked to be the loop\'s', () => {
   });
 
   it('is read in linear time, however many backticks and fences it holds', () => {
-    const hostile = [...Array(3000).keys()].map((i) => '`'.repeat((i % 50) + 1)).join(' x ');
-    const started = performance.now();
-    writtenByLoop({ body: `${hostile}\n${'```\n'.repeat(20_000)}`, author: 'operator' }, LOOP_ACCOUNT);
-    assert.ok(performance.now() - started < 2000);
+    const spans = (n: number) => [...Array(n).keys()].map((i) => '`'.repeat((i % 50) + 1)).join(' x ');
+    const fences = (n: number) => '```\n'.repeat(n);
+    // Far past what GitHub lets a comment hold: a quadratic read takes minutes here, a linear one well under a second.
+    for (const body of [spans(30_000), fences(200_000)]) {
+      const started = performance.now();
+      writtenByLoop({ body, author: 'operator' }, LOOP_ACCOUNT);
+      assert.ok(performance.now() - started < 10_000);
+    }
   });
 });

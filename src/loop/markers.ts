@@ -149,9 +149,10 @@ function placed(body: string): { opening: string; closing: string; signed: boole
 /** What a body says in its own words: its quoted lines, closed code blocks and code spans left out. */
 function ownWords(body: string): string {
   const lines = linesOf(body);
-  const blocks = codeBlocks(lines);
+  const code = new Set<number>();
+  for (const [from, to] of codeBlocks(lines)) for (let i = from; i <= to; i++) code.add(i);
   return lines
-    .filter((line, i) => !/^\s*>/.test(line) && !blocks.some(([from, to]) => i >= from && i <= to))
+    .filter((line, i) => !/^\s*>/.test(line) && !code.has(i))
     .join('\n')
     .split(/\n[ \t]*\n/)
     .map(withoutCodeSpans)
