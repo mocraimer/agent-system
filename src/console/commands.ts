@@ -3,7 +3,7 @@ import type { Actor } from '../core/authority.js';
 import { assertOperator } from '../core/authority.js';
 import { reviewSummary } from '../loop/review-comment.js';
 import type { CoordinatorCommands, DispatchCommandResult, RunStopResult } from '../commands.js';
-import { attemptEvidencePins, listRuns } from '../core/run.js';
+import { attemptEvidencePins, getRun, listRuns } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { isolatedWorktreeDir } from '../loop/context.js';
 import { listScorecards } from '../eval/scorecard.js';
@@ -63,6 +63,8 @@ export interface ConsoleDeps {
   coordinator: CoordinatorCommands;
   /** Run the loop's merge-dev stage for one pull request, with the stage's own conditions. */
   mergeStage(ref: string): Promise<ActResult>;
+  /** The runs and scorecards, where one process reads them for several stores. */
+  records?(): Promise<Records>;
 }
 
 export interface PolicyRow {
@@ -144,7 +146,19 @@ export interface ReadOptions {
   refresh?: Refresh;
 }
 
+/** What the live picture needs of one store besides the records its process reads itself. */
+export interface ProjectFacts {
+  freshness: Freshness;
+  /** Absent until something was read or saved. */
+  board?: Board;
+  policy?: LoopPolicy;
+  /** The open pull requests from the improve stage's own branches. */
+  proposals: Array<{ number: number; title: string; headRefName: string; createdAt?: string }>;
+}
+
 export interface ConsoleCommands {
+  /** What the live picture is built from. Never waits for a read unless asked to. */
+  facts(options?: ReadOptions): Promise<ProjectFacts>;
   /** Read the records and the store ahead of the first request. */
   start(): void;
   /** How fresh an answer would be: nothing is read, so a page can poll it. */
@@ -266,6 +280,7 @@ type Inputs = BoardInputs & { proposals: Proposal[] };
 
 export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
   const { target } = deps;
+  const readAll = deps.records ?? consoleRecords;
   const live = liveReads(deps);
   /** Items asked about, so a later read still carries the closed ones among them. */
   const asked = { issues: new Set<number>(), pulls: new Set<number>() };
@@ -275,7 +290,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return inputs && { ...inputs, proposals: await proposalsOf(target, inputs.read, false) };
     },
     async load() {
-      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] });
+      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] }, readAll);
       return { ...inputs, proposals: await proposalsOf(target, inputs.read, !inputs.read.stale) };
     },
   });
@@ -285,7 +300,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
   let recordsFailed = false;
   let firstRecords: Promise<void> | undefined;
   const readRecords = (): Promise<void> => {
-    firstRecords ??= consoleRecords().then(
+    firstRecords ??= readAll().then(
       () => { recordsRead = true; reader.moved(); },
       (err: unknown) => { firstRecords = undefined; recordsFailed = true; reader.moved(); throw err; },
     );
@@ -306,7 +321,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     if (needRecords || refresh === 'wait' || recordsFailed) await reading;
     else void reading.catch(() => undefined);
     const known = recordsRead;
-    const records = known ? await consoleRecords() : { runs: [], scorecards: [] };
+    const records = known ? await readAll() : { runs: [], scorecards: [] };
     const read = boardOf(target, inputs, records, fresh.saved);
     const state = { ...fresh, ...(known ? {} : { readingRecords: true }) };
     return { ...read, board: { ...read.board, freshness: state }, proposals: inputs.proposals, records, freshness: state };
@@ -316,7 +331,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     const inputs = await reader.refresh();
     if (inputs.fetchError !== undefined) throw inputs.fetchError;
     await readRecords();
-    const records = await consoleRecords();
+    const records = await readAll();
     return { ...boardOf(target, inputs, records), records };
   };
 
@@ -328,6 +343,12 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     const item = r.board.items.find((i) => i.ref === ref);
     if (!item) throw new ConsoleRefusal(`${ref} is not an open item of ${deps.target.slug}.`);
     return { item, read: r };
+  };
+
+  /** Runs are files every repository shares, so this console refuses one another repository owns. */
+  const ownRun = (runId: string): void => {
+    const owner = getRun(runId)?.repo;
+    if (owner !== undefined && owner !== target.slug) throw new ConsoleRefusal(`${runId} is not a run of ${target.slug}; no action was taken.`);
   };
 
   /** The item among these facts, open on the board or closed in the snapshot. */
@@ -371,6 +392,26 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     },
 
     freshness: () => freshness(),
+
+    async facts(options = {}) {
+      if (options.refresh === 'wait') await reader.refresh().catch(() => undefined);
+      else if (options.refresh === 'behind') reader.behind();
+      const held = await reader.peek();
+      if (!held) return { freshness: freshness(), proposals: [] };
+      // The board goes without the records until their first read ends, which moves the revision.
+      const reading = readRecords();
+      if (recordsFailed) await reading;
+      else void reading.catch(() => undefined);
+      const known = recordsRead;
+      const { board, policy } = boardOf(target, held.inputs, known ? await readAll() : { runs: [], scorecards: [] }, held.freshness.saved);
+      return {
+        freshness: { ...held.freshness, ...(known ? {} : { readingRecords: true }) },
+        board,
+        policy,
+        proposals: (held.inputs.read.snapshot?.pulls ?? []).filter((p) => p.headRefName.startsWith('improve/'))
+          .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName, ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
+      };
+    },
 
     async view(options = {}) {
       const r = await answer(options.refresh ?? 'behind', false);
@@ -505,8 +546,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return setPaused(deps.target.slug, stage, paused, actor.id);
     },
 
-    stopRun: (actor, runId) => deps.coordinator.runStop(actor, runId),
-    redispatchRun: (actor, runId) => deps.coordinator.runRedispatch(actor, runId),
+    stopRun: async (actor, runId) => { ownRun(runId); return deps.coordinator.runStop(actor, runId); },
+    redispatchRun: async (actor, runId) => { ownRun(runId); return deps.coordinator.runRedispatch(actor, runId); },
 
     async freezeCase(actor, input) {
       assertOperator(actor);

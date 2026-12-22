@@ -271,6 +271,7 @@ describe('console routes act only through the console command layer', () => {
   const freshness = { revision: 3, refreshing: true, saved: true, readAt: '2026-09-18T12:00:00Z', ageSeconds: 60 };
   const fakeConsole = (): ConsoleCommands => ({
     start: () => { consoleCalls.push(['start', '', undefined]); },
+    facts: async () => ({ freshness, proposals: [] }),
     freshness: () => freshness,
     view: async (options) => { consoleReads.push(['view', options?.refresh]); return { board, policy: { source: 's', stopLines: [], tiers: [], limits: [], ladder: [] } } as never; },
     inspect: async (ref: string, options) => { consoleReads.push([ref, options?.refresh]); return { item: { ref } } as never; },

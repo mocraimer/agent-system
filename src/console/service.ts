@@ -85,14 +85,16 @@ export async function savedInputs(target: ConsoleTarget): Promise<BoardInputs | 
 }
 
 /** A new read: the base branch fetched, and the store from GitHub beside it. */
-export async function loadInputs(target: ConsoleTarget, extra: { issues: number[]; pulls: number[] } = { issues: [], pulls: [] }): Promise<BoardInputs> {
+export async function loadInputs(
+  target: ConsoleTarget, extra: { issues: number[]; pulls: number[] } = { issues: [], pulls: [] }, records: () => Promise<Records> = consoleRecords,
+): Promise<BoardInputs> {
   let fetchError: unknown;
   const policy = async () => {
     await target.repo.fetch([target.base]).catch((err: unknown) => { fetchError = err; });
     return policyInputs(target);
   };
   const store = async () => {
-    const referenced = referencedNumbers((await consoleRecords()).scorecards.filter((c) => c.repo === target.slug));
+    const referenced = referencedNumbers((await records()).scorecards.filter((c) => c.repo === target.slug));
     return target.snapshots.refresh({ issues: [...referenced.issues, ...extra.issues], pulls: [...referenced.pulls, ...extra.pulls] });
   };
   // Both are let finish: a store read left running would write its snapshot under the next one.

@@ -127,7 +127,7 @@ export const FIXTURE_SLUG = 'example-org/larkspur';
  * target store's, but every fetch is rewritten to the local path and every push
  * goes to it by `pushurl`: nothing a test does can reach GitHub.
  */
-export function fixtureTargetRepo(dir: string, storeConfig: string): { path: string; origin: string } {
+export function fixtureTargetRepo(dir: string, storeConfig: string, slug = FIXTURE_SLUG): { path: string; origin: string } {
   const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' });
   const origin = join(dir, 'origin.git');
   const path = join(dir, 'target');
@@ -137,7 +137,7 @@ export function fixtureTargetRepo(dir: string, storeConfig: string): { path: str
   git(path, 'config', 'user.name', 'Fixture Operator');
   git(path, 'config', 'user.email', 'operator@example.test');
   git(path, 'config', 'commit.gpgsign', 'false');
-  const url = `https://github.com/${FIXTURE_SLUG}.git`;
+  const url = `https://github.com/${slug}.git`;
   git(path, 'remote', 'add', 'origin', url);
   git(path, 'config', `url.${origin}.insteadOf`, url);
   git(path, 'config', 'remote.origin.pushurl', origin);
