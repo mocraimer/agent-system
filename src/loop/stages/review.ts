@@ -182,6 +182,10 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
   const outside = outsideReviewRules(ctx.policy);
   const recovering = new Set<string>();
   const tiersOf = new Map<string, ReviewTier[]>();
+  const toSize = pulls.filter((p) => !p.isDraft);
+  let fetched: Promise<void> | undefined;
+  /** One fetch for every pull request, made when the first needs its size; where that fails, each is fetched alone, so one bad ref costs only its own size. */
+  const fetchFor = (pr: PullRequest): Promise<void> => (fetched ??= ctx.repo.fetch(toSize.map(headRef))).catch(() => ctx.repo.fetch([headRef(pr)]));
   await eachPull(plan, pulls, async (pr) => {
     const ref = `PR #${pr.number}`;
     const stopLine = await stopLineOfPull(ctx, pr);
@@ -224,7 +228,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
     if (reviewed?.independent) { skip(`reviewed at head (findings=${reviewed.findings})`); return; }
 
     const { family, basis } = await authorFamily(ctx, pr);
-    const { tiers, sizing } = await tiersFor(ctx, pr, family);
+    const { tiers, sizing } = await tiersFor(ctx, pr, family, fetchFor);
     tiersOf.set(ref, tiers);
     const taskBase = `loop-review-pr${pr.number}-${short(head)}`;
 
@@ -336,15 +340,18 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
   return plan;
 }
 
+/** What to fetch for a pull request's head; it works for a fork's too. */
+const headRef = (pr: PullRequest): string => `+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`;
+
 /**
  * The tiers that may review this pull request, independent ones first, each at the effort its size
  * calls for. When the size cannot be read, the ladder's own rows stand.
  */
-async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family): Promise<{ tiers: ReviewTier[]; sizing: string }> {
+async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family, fetchFor: (pr: PullRequest) => Promise<void>): Promise<{ tiers: ReviewTier[]; sizing: string }> {
   const tiers = independentFirst(reviewTiersFor(ctx.policy, family), family);
   if (!sizeMatters(ctx.policy, tiers)) return { tiers, sizing: '' };
   try {
-    await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`]);
+    await fetchFor(pr);
     const size = await ctx.repo.changeSize(`origin/${ctx.base}`, pr.headRefOid, sizeLeavesOut(ctx.policy));
     return { tiers: atSize(ctx.policy, tiers, size), sizing: `; changes ${size.lines === Infinity ? 'a binary file and so an unknown number of' : size.lines} lines in ${size.files} files` };
   } catch (err) {
@@ -576,7 +583,7 @@ async function reviewOne(
   const first = await firstReachable(ctx, mayRun, taskBase);
   if (first.tier) holdSlot(ctx, 'review', first.tier, `${taskBase}-t${first.tier.order}`, [...REVIEW_ACTIONS], first.grant);
   const dir = worktreeDir(ctx, `review-${pr.number}`);
-  await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`, ctx.base]);
+  await ctx.repo.fetch([headRef(pr), ctx.base]);
   await ctx.repo.addWorktree(dir, head);
   const faults: Fault[] = [];
   try {

@@ -147,7 +147,13 @@ export class FakeRepo implements Repo {
   constructor(public storeConfig = fixtureStoreConfig(), public heads: Record<string, string> = {}) {}
   slugName = 'example-org/larkspur';
   slug(): Promise<string> { return Promise.resolve(this.slugName); }
-  fetch(): Promise<void> { return Promise.resolve(); }
+  /** What was fetched, one entry a call; a ref in `unfetchable` fails its call, as git does. */
+  fetched: string[][] = [];
+  unfetchable = new Set<string>();
+  fetch(refs: string[]): Promise<void> {
+    this.fetched.push(refs);
+    return refs.some((r) => this.unfetchable.has(r)) ? Promise.reject(new Error('fatal: could not find remote ref')) : Promise.resolve();
+  }
   /** Further files at every ref, by path; the store configuration is always present. */
   files = new Map<string, string>();
   show(_ref: string, file: string): Promise<string> {
@@ -160,12 +166,14 @@ export class FakeRepo implements Repo {
   }
   revParse(ref: string, dir?: string): Promise<string> { return Promise.resolve(this.heads[dir ? `${dir}:${ref}` : ref] ?? SHA(ref)); }
   log(): Promise<Array<{ sha: string; message: string }>> { return Promise.resolve([]); }
-  /** What `changeSize` answers; without one it fails, as an unreadable diff does. */
+  /** What `changeSize` answers, for one head or for all; without an answer it fails, as an unreadable diff does. */
   size?: { lines: number; files: number };
+  sizes = new Map<string, { lines: number; files: number }>();
   sized: Array<{ base: string; head: string; leaveOut: readonly string[] }> = [];
   changeSize(base: string, head: string, leaveOut: readonly string[]): Promise<{ lines: number; files: number }> {
     this.sized.push({ base, head, leaveOut });
-    return this.size ? Promise.resolve(this.size) : Promise.reject(new Error('fatal: bad revision'));
+    const size = this.sizes.get(head) ?? this.size;
+    return size ? Promise.resolve(size) : Promise.reject(new Error('fatal: bad revision'));
   }
   addWorktree(dir: string): Promise<void> { this.worktrees.add(dir); this.added.push(dir); return Promise.resolve(); }
   removeWorktree(dir: string): Promise<void> { this.worktrees.delete(dir); return Promise.resolve(); }

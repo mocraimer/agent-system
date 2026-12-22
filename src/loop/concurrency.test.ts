@@ -991,6 +991,51 @@ describe('work that a person withdrew while it waited for its turn', () => {
   });
 });
 
+describe('reviews sized before they queue', () => {
+  const BANDS = ['| pi-local | model-other-1 | low | 100 | 5 | 20 | 3 |', '| pi-local | model-other-1 | medium | 1000 | 20 | 30 | 5 |'];
+  const sizes: Array<[number, number]> = [[1, 40], [2, 400], [3, 4000]];
+  const ref = (n: number): string => `+refs/pull/${n}/head:refs/remotes/origin/pr/${n}`;
+  const sized = (): Rig & { repo: FakeRepo } => {
+    grant('review', 1);
+    const r = rig([]);
+    const repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:chore` | 5 |'], limitRows: ['| concurrent runs | 5 |'], effortBandRows: BANDS }));
+    for (const [n, lines] of sizes) repo.sizes.set(SHA(`head-${n}`), { lines, files: 2 });
+    reviewable(r.store, 1, 2, 3);
+    r.deps.repo = repo;
+    return { ...r, repo };
+  };
+
+  it('each run at the effort and bounds its own size gave it, however long it waited, and its comment says so', async () => {
+    const r = sized();
+    const reserved: number[] = [];
+    const dispatch = r.pi.dispatch.bind(r.pi);
+    r.pi.dispatch = (input) => { reserved.push(listReservations().find((x) => x.taskId === input.taskId)!.estimate.weeklyPercent); return dispatch(input); };
+    const pass = runPass(r.deps, only('review'));
+    assert.deepEqual(await r.gate.settled(), [task(1)], 'the other two wait for the grant');
+    r.gate.open();
+    await pass;
+    const runs = [1, 2, 3].map((n) => listRuns().find((run) => run.taskId === task(n))!);
+    assert.deepEqual(runs.map((run) => run.settings.requested.effort), ['low', 'medium', 'high']);
+    assert.deepEqual(reserved, [3, 5, 1]);
+    for (const [n, effort] of [[1, 'low'], [2, 'medium'], [3, 'high']] as const) {
+      assert.ok(r.store.commentsBy.get(n)!.some((x) => x.body.includes(`model-other-1·${effort}`)), `PR #${n}`);
+    }
+    assert.equal(r.repo.sized.length, 3, 'a review that waited is not sized again');
+  });
+
+  it('by one fetch for all of them, before any run starts, and one by one where a ref cannot be fetched', async () => {
+    const r = sized();
+    r.gate.open();
+    await runPass(r.deps, { dryRun: true, stages: ['review'] });
+    assert.deepEqual(r.repo.fetched.filter((refs) => refs.some((x) => x.includes('/pull/'))), [[1, 2, 3].map(ref)]);
+
+    const lost = sized();
+    lost.repo.unfetchable.add(ref(2));
+    const report = await runPass(lost.deps, { dryRun: true, stages: ['review'] });
+    assert.deepEqual([1, 2, 3].map((n) => /changes \d+ lines|size unreadable/.exec(result(report, 'review', `PR #${n}`).reason)![0]), ['changes 40 lines', 'size unreadable', 'changes 4000 lines']);
+  });
+});
+
 describe('a finished review whose result was lost', () => {
   for (const [slots, atOnce] of [[3, 5], [2, 1]] as const) {
     it(`is recorded once and runs nothing, beside other reviews, with ${slots} runs at once and ${atOnce} on the grant`, async () => {
