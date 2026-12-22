@@ -2,7 +2,7 @@
 /* global window, document */
 import { h, patch } from './draw.js';
 
-/** A success goes by itself; a failure stays until it is dismissed. */
+/** Only the last success is shown, and it goes by itself; a failure stays until it is dismissed. */
 const STAYS_MS = 6000;
 let shown = [];
 let serial = 0;
@@ -20,7 +20,8 @@ export function dismiss(id) {
 
 function add(words, bad) {
   const id = ++serial;
-  shown = [...shown, { id, words, bad }];
+  // Newest first: where the room is short, it is the one in sight.
+  shown = [{ id, words, bad }, ...(bad ? shown : shown.filter((notice) => notice.bad))];
   draw();
   if (!bad) window.setTimeout(() => dismiss(id), STAYS_MS);
 }

@@ -1,5 +1,5 @@
 /* The Decide and Run panels. */
-.side-panel { position: fixed; z-index: 30; top: 52px; right: 0; bottom: 0; display: flex; flex-direction: column; width: var(--panel-width); border-left: 1px solid var(--faint); background: var(--raise); box-shadow: var(--shadow); animation: slide-in .18s ease-out; }
+.side-panel { position: fixed; z-index: 30; top: calc(52px + var(--shelf, 0px)); right: 0; bottom: 0; display: flex; flex-direction: column; width: var(--panel-width); border-left: 1px solid var(--faint); background: var(--raise); box-shadow: var(--shadow); animation: slide-in .18s ease-out; }
 @keyframes slide-in { from { transform: translateX(32px); opacity: 0; } }
 .panel-top { display: flex; flex: none; align-items: center; gap: 10px; height: 48px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--rule); font: 600 17px var(--cond); }
 .panel-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -173,7 +173,9 @@ details summary { cursor: pointer; font-weight: 600; color: var(--mute); }
   .side-panel { width: min(640px, 100vw); }
 }
 @media (max-width: 700px) {
-  .side-panel { top: 0; width: 100vw; border: 0; }
+  .side-panel { top: var(--shelf, 0px); width: 100vw; border: 0; }
+  /* The panel takes the whole screen, so the shelf is held above it. */
+  body.panel-open .shelf { position: fixed; z-index: 35; top: 0; right: 0; left: 0; }
   .panel-body.with-pile { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .pile { border-right: 0; border-bottom: 1px solid var(--rule); overflow-x: auto; }
   .pile ul { display: flex; }

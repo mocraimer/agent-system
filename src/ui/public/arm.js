@@ -13,6 +13,12 @@ let serial = 0;
 export const fresh = () => ++serial;
 export const armed = (key) => shown.get(key)?.ready === true;
 
+/** The buttons on screen have moved: each starts its wait again at the next drawing. */
+export function rearm() {
+  for (const entry of shown.values()) window.clearTimeout(entry.timer);
+  shown.clear();
+}
+
 /** After each drawing: start the clock of the buttons that have appeared, forget those that have gone. */
 export function settle(render) {
   const on = new Set([...document.querySelectorAll('[data-arm]')].filter((node) => node.getClientRects().length).map((node) => node.dataset.arm));

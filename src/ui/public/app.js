@@ -1,7 +1,7 @@
 /* global window, document, localStorage */
 /* Start, session, polling, the views and the panels; focus and scroll survive every update. */
 import { api, connect } from './api.js';
-import { settle } from './arm.js';
+import { rearm, settle } from './arm.js';
 import { age, clock, clockDay, h, patch } from './draw.js';
 import { BAND_HOURS, drawBand } from './band.js';
 import * as decide from './decide.js';
@@ -137,12 +137,13 @@ function header() {
 function banner() {
   const el = $('#offline');
   el.hidden = !offline();
-  document.body.classList.toggle('is-offline', !el.hidden);
+  if (!el.hidden) el.textContent = `Console not answering${picture ? `. What is shown was read at ${clock(picture.at)} and may have changed` : ''}. Trying again.`;
+}
+
+/** A panel starts below the shelf, whatever height its words take. */
+function shelve() {
   document.body.classList.toggle('panel-open', Boolean(panel()));
-  if (el.hidden) return;
-  el.textContent = `Console not answering${picture ? `. What is shown was read at ${clock(picture.at)} and may have changed` : ''}. Trying again.`;
-  // A panel starts below the banner, whatever height its words take.
-  document.body.style.setProperty('--offline-end', `${el.getBoundingClientRect().bottom}px`);
+  document.body.style.setProperty('--shelf', `${$('#shelf').offsetHeight}px`);
 }
 
 /**
@@ -200,6 +201,7 @@ function render() {
   drawing = true;
   header();
   banner();
+  shelve();
   const open = panel();
   panelEl.hidden = !open;
   const covered = coveredProject();
@@ -347,7 +349,8 @@ function go(path) {
   window.scrollTo(0, 0);
 }
 
-const focusKey = (key, root = document) => key && root.querySelector(`[data-key="${window.CSS.escape(key)}"]`)?.focus();
+/** The one in sight: a hidden view can hold another with the same key, as the band does a run of Time. */
+const focusKey = (key, root = document) => key && [...root.querySelectorAll(`[data-key="${window.CSS.escape(key)}"]`)].find((el) => el.getClientRects().length)?.focus();
 
 function closeKey() {
   if (!keyOpen) return;
@@ -514,6 +517,9 @@ const sizes = new window.ResizeObserver(redraw);
 for (const name of ['#map', '#project-view', '#time-view', '#improve-view', '#more-view']) sizes.observe($(name));
 document.addEventListener('scroll', hintBelow, true);
 window.addEventListener('resize', () => { station.close(); pause.close(); redraw(); });
+// A notice comes and goes without a drawing of its own, and takes room from the page.
+// What moves a button under the pointer disarms it, as if it had just appeared.
+new window.ResizeObserver(() => { if (panel()) rearm(); redraw(); }).observe($('#shelf'));
 // Ages and elapsed times move on their own.
 window.setInterval(() => { if (!document.hidden) render(); }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && connected) void poll(); });

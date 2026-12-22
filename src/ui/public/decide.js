@@ -121,7 +121,9 @@ async function act(action) {
   const { ref, data, project } = at;
   if (at.busy || !data) return;
   const key = itemKey(project, ref);
-  const what = `${actionWords(data.item.ask, action).label} ${ref}`;
+  // Two projects can have the same number.
+  const on = ` on ${ctx.picture()?.projects.find((p) => p.id === project)?.name || project}`;
+  const what = `${actionWords(data.item.ask, action).label} ${ref}${on}`;
   const answers = data.item.action === 'answer-escalation' && action === 'answer-escalation';
   const text = drafts.get(key) || '';
   at.busy = { ref, action };
@@ -138,7 +140,7 @@ async function act(action) {
     at.busy = undefined;
     if (answers && drafts.get(key) === text) drafts.delete(key);
     at.done.add(ref);
-    notices.done(doneWords(action, ref));
+    notices.done(`${doneWords(action, ref)}${on}`);
     void ctx.poll();
     if (open !== at) return;
     // Someone who has already moved on keeps what they are reading.
