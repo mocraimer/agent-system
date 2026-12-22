@@ -499,6 +499,25 @@ describe('a pass that could not show a cause says nothing about it', () => {
     for (const h of [75, 100]) await runPass(at(h), FULL);
     assert.equal(openTitles(store, 'improve').length, 0);
   });
+
+  it('the improve stage does nothing while the operator has it paused, stalls nothing, and runs once resumed', async () => {
+    const { store, commands, at } = improveSetup();
+    const ran = () => commands.dispatched.filter((d) => d.workClass === 'loop-improve').length;
+    setPaused('example-org/larkspur', 'improve', true, 'octocat');
+    for (const h of [0, 25, 50, 75]) {
+      const report = await runPass(at(h), FULL);
+      const improve = report.stages.find((s) => s.stage === 'improve')!;
+      assert.equal(improve.notRun, true);
+      assert.match(improve.notes.join(' '), /^stage paused by operator octocat since /);
+    }
+    assert.equal(ran(), 0);
+    assert.equal(everOpened(store, 'improve').length, 0);
+    assert.equal(readState('example-org/larkspur').lastImprove, undefined, 'a paused pass is not a run, so the stage is due as soon as it is resumed');
+    setPaused('example-org/larkspur', 'improve', false, 'octocat');
+    const resumed = await runPass(at(76), FULL);
+    assert.notEqual(resumed.stages.find((s) => s.stage === 'improve')!.notRun, true);
+    assert.equal(ran(), 1);
+  });
 });
 
 function improveConfig(sample = 10): string {

@@ -28,6 +28,11 @@ export type StageName = typeof STAGES[number]['name'];
 /** A stage a pass can run: one of the ladder's, or the improve stage, which moves no work up a rung. */
 export type PassStage = StageName | 'improve';
 
+/** Every stage a pass can run, and so every stage the operator can name or pause. */
+export const PASS_STAGES: readonly PassStage[] = [...STAGES.map((s) => s.name), 'improve'];
+
+export const isPassStage = (name: string): name is PassStage => (PASS_STAGES as readonly string[]).includes(name);
+
 export type Decision =
   | { kind: 'dispatch'; detail: string }
   /**

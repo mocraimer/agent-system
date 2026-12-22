@@ -227,6 +227,7 @@ describe('console routes act only through the console command layer', () => {
     ['/api/console/runs/run_abc123/stop', {}],
     ['/api/console/runs/run_abc123/redispatch', {}],
     ['/api/console/cases', { ref: 'PR #12', kind: 'reviewer-detects-bad-candidate', expected: 'defect-reported', words: 'the review names the retry', defectPattern: 'sync.ts' }],
+    ['/api/console/stages/improve/pause', {}],
   ];
 
   it('refuses every console route without a session, and every console write without the CSRF token', async () => {
@@ -264,10 +265,11 @@ describe('console routes act only through the console command layer', () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(consoleCalls.map(([name, actor]) => [name, actor]), [
-      ['act', OPERATOR], ['propose', OPERATOR], ['pause', OPERATOR], ['pause', OPERATOR], ['stop', OPERATOR], ['redispatch', OPERATOR], ['freeze', OPERATOR],
+      ['act', OPERATOR], ['propose', OPERATOR], ['pause', OPERATOR], ['pause', OPERATOR], ['stop', OPERATOR], ['redispatch', OPERATOR], ['freeze', OPERATOR], ['pause', OPERATOR],
     ]);
     assert.deepEqual(consoleCalls[2]![2], { stage: 'shape', paused: true });
     assert.deepEqual(consoleCalls[3]![2], { stage: 'shape', paused: false });
+    assert.deepEqual(consoleCalls.at(-1)![2], { stage: 'improve', paused: true });
   });
 
   it('validates what the browser names: items, actions, stages, runs and table cells', async () => {

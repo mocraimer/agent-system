@@ -48,7 +48,7 @@ import { parseStoreConfig, PolicyError, STORE_CONFIG_PATH } from '../loop/policy
 import { ArmingError, arm, armedPathFor, armedStatus, disarm, legacyArmedPath, listArmed, readArmed, runLoop } from '../loop/runner.js';
 import { renderTrust, trustReport } from '../loop/trust.js';
 import type { PassStage } from '../loop/types.js';
-import { STAGES } from '../loop/types.js';
+import { isPassStage, PASS_STAGES } from '../loop/types.js';
 import {
   adapterFor, CommandInputError, commands, dispatchTask, ESTIMATE_BASES, readConfig, recoverUnsettled, RUNTIMES,
   VALID_ACTIONS, writeConfig,
@@ -1114,9 +1114,8 @@ async function loopCommand(sub: string | undefined, flags: Map<string, string | 
   const interval = armed?.intervalSeconds ?? optionalNumber(flags, 'interval') ?? 900;
   const policyRef = armed?.policyRef ?? optionalString(flags, 'policy-ref');
   const stages = list(flags, 'stage');
-  const known = [...STAGES.map((s) => s.name), 'improve'];
-  const unknown = stages.filter((s) => !known.includes(s));
-  if (unknown.length > 0) throw new UsageError(`Unknown stage(s): ${unknown.join(', ')}. Stages: ${known.join(', ')}.`);
+  const unknown = stages.filter((s) => !isPassStage(s));
+  if (unknown.length > 0) throw new UsageError(`Unknown stage(s): ${unknown.join(', ')}. Stages: ${PASS_STAGES.join(', ')}.`);
   const release = optionalNumber(flags, 'release');
   const e2e = optionalString(flags, 'e2e-worktree');
   const report = await runLoop({

@@ -195,3 +195,15 @@ describe('table edits', () => {
     assert.throws(() => editTableRow('# nothing', 'Stage tiers', () => true, '| x |'), ProposalRefused);
   });
 });
+
+describe('pausing a stage', () => {
+  it('takes every stage a pass can run, improve included, and refuses any other name', async () => {
+    const { commands } = await consoleOver();
+    const { stages } = await commands.steer();
+    assert.equal(stages.at(-1), 'improve');
+    for (const stage of stages) assert.equal(commands.pause(OPERATOR, stage, true)[stage]?.by, OPERATOR.id, stage);
+    assert.deepEqual(Object.keys((await commands.steer()).paused).sort(), [...stages].sort());
+    assert.deepEqual(commands.pause(OPERATOR, 'improve', false)['improve'], undefined);
+    assert.throws(() => commands.pause(OPERATOR, 'deploy', true), /not a stage of the loop/);
+  });
+});
