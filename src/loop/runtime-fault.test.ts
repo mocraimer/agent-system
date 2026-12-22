@@ -133,9 +133,10 @@ describe('a runtime that cannot start (ticket #11)', () => {
   });
 
   it('still stalls a stage whose item waits on something else', async () => {
-    const { store, commands, pass } = setup(true);
+    const { store, commands, pi, pass } = setup(true);
     reviewedBySameFamily(store, commands);
-    commands.deniedRuntimes.add('pi-local');
+    pi.repair();
+    commands.refuse.add('pi-local');
     const reports = [];
     for (let i = 0; i < 3; i++) reports.push(await pass());
     assert.deepEqual(reports[2]!.faults.map((f) => `${f.stage} ${f.kind}`), ['review stalled']);

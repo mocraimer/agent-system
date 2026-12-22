@@ -358,6 +358,10 @@ export class FakeCommands implements LoopCommands {
   deniedActions = new Set<string>();
   /** Runtimes no grant covers, so a stage's other option is the one that can start. */
   deniedRuntimes = new Set<string>();
+  /** The refusal a denied runtime's authority check gives; the real one's text when a test feeds it. */
+  denySummary = (action: string): string => `no grant covers ${action}`;
+  /** Scripted admission refusals by runtime: the reason and window verdicts a real preview returns. */
+  admission = new Map<string, { reason: string; windows: WindowVerdict[] }>();
   loops: Array<{ taskId: string; record: Partial<LoopRecord> }> = [];
   attestedDescriptions = new Map<string, { reviewCommentAtAttestation?: number; round?: number; bodyDigest?: string }>();
   reviews: Array<{ taskId: string; input: ReviewInput }> = [];
@@ -378,13 +382,15 @@ export class FakeCommands implements LoopCommands {
   }
   authorize(req: DispatchRequest): AuthorityDecision {
     const denied = req.actions.find((a) => this.deniedActions.has(a)) ?? (this.deniedRuntimes.has(req.runtime) ? req.actions[0] : undefined);
-    if (denied) return { allowed: false, outcome: { kind: 'awaiting-approval', taskId: req.taskId, summary: `no grant covers ${denied}`, nextAction: 'grant it' } };
+    if (denied) return { allowed: false, outcome: { kind: 'awaiting-approval', taskId: req.taskId, summary: this.denySummary(denied), nextAction: 'grant it' } };
     return { allowed: true, authority: { type: 'grant', id: 'grant_fixture', version: 1 }, limits: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 0 } };
   }
   readiness(runtime: string): Promise<Outcome | undefined> {
     return Promise.resolve(this.unready.has(runtime) ? { kind: 'setup-blocked' as const, summary: `${runtime} unready`, nextAction: 'fix it' } : undefined);
   }
   admissionPreview(runtime: string, _taskId?: string, _estimate?: UsageEstimate): Promise<{ admitted: boolean; reason?: string; windows?: WindowVerdict[] }> {
+    const scripted = this.admission.get(runtime);
+    if (scripted) return Promise.resolve({ admitted: false, ...scripted });
     return Promise.resolve(this.refuse.has(runtime) ? { admitted: false, reason: `${runtime} over its threshold` } : { admitted: true });
   }
   recover(): Promise<void> { return Promise.resolve(); }

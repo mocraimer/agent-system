@@ -39,8 +39,14 @@ ready-to-dispatch result is a preview, not a claim or permission to skip dispatc
 
 Uncertain work keeps concurrency and reservations until it is confirmed settled;
 its grant concurrency does not expire with the rolling dispatch window. Choosing
-another authority cannot widen a task's already active concurrency cap. Recovery
-will not reclaim a live dispatcher's claim from an early vendor “not found” answer.
+another authority cannot widen a task's already active concurrency cap.
+
+A dispatched run that ended `quota-waiting` or `setup-blocked` has stopped, so it
+gives back its slot and its reservation; it still counts as an attempt. The exception
+is a Pi run an older version recorded as `setup-blocked`: it keeps both until an
+operator attests that it stopped.
+
+Recovery will not reclaim a live dispatcher's claim from an early vendor “not found” answer.
 After a dispatcher dies, a claim recorded before the dispatch boundary can be
 released without spending an attempt. Once dispatch is recorded, an unknown effect
 stays uncertain even if the worker died before returning a session id. Recovered
@@ -369,8 +375,8 @@ unknown; a single different model is recorded as a substitution, not confirmed 5
 It names no effort, so observed effort is `unknown`. Errors and explicit refusal
 stop reasons do not count as completion, and no old-model retry is added. Read the
 retained output before deciding whether to repair or dispatch again. A run that
-hits a usage or rate limit is `quota-waiting` rather than a failure, and does not
-spend an attempt. Its stdout and stderr are kept in the run's evidence directory,
+hits a usage or rate limit is `quota-waiting` rather than a failure. It counts as an
+attempt, and frees its slot for the next one. Its stdout and stderr are kept in the run's evidence directory,
 never under `~/.claude`. It draws on the same `claude-max` allowance as Claude Code
 web, because it is the same login. `--entry prompt` on a dispatch sends the prompt
 as written instead of through the auto skill, for a prompt that names its own
@@ -1355,16 +1361,16 @@ Every pass ends with one of these classifications:
 |---|---|---|
 | `idle-empty` | Every stage's queue was empty. | Nothing. It spends no model run and opens no issue. |
 | `progress` | At least one stage produced verified work. | Nothing, unless its waiting list is yours. |
-| `waiting` | Work remains, but no verified result or technical failure was recorded in this pass. | Read each item's reason: it may need a decision, a review, or an in-flight run to finish. |
+| `waiting` | Work remains, but no verified result or technical failure was recorded in this pass. This includes work held only by something with a known end: a usage window whose reset will let the job in, or a missing grant or approval. | Read each item's reason: it may need a decision, a review, or an in-flight run to finish. A window wait names the window, the runtime and the reset time, and clears itself. A missing grant is named by stage and runtime on the status comment until you issue one. |
 | `blocked` | A stage has a technical blocker, refused dispatch, or read error. | Read the blocked item or error; fix the cause before retrying. |
-| `stalled` | A stage has had work for the configured number of passes in a row and produced nothing. | Read the fault issue: usually a tier nobody can reach, a missing grant, or a run that keeps failing. |
+| `stalled` | A stage has had work for the configured number of passes in a row and produced nothing, for a cause without a known end. Examples are no usable usage reading, a reset time already past, and a run that keeps failing. A reset that cannot let the job in is one too (see below). A wait with a known end neither counts toward a stall nor resets the count. | Read the fault issue. Its title names the stage and the cause. Its evidence lists each item the cause holds, with the reason each of its options gave. |
 | `breach` | Something that ran contradicts the policy read: a same-family review when an independent tier was reachable, a review marker naming a commit the pull request never had (a commit a force-push replaced, as a Dependabot rebase does, is stale, not a breach; when GitHub's force-push history cannot be read the pass logs that and raises none), or a run on a tier the table does not carry. | Read the fault issue and decide; the loop does not undo anything. |
 
 A real pass also updates **one status comment** on the tracking issue of the
 effort the store configuration names as the status home: the pass time, its
 classification, the per-stage table, what is waiting on you — proposals awaiting
 `shaped`, assessments awaiting your `auto` decisions, clean pull requests awaiting a
-merge (including findings explicitly accepted at the current head), merged tickets to check and close — and the last three faults. Each **fault** — a breach, a stall, a stage
+merge (including findings explicitly accepted at the current head), merged tickets to check and close, stages with no grant (each as stage on runtime) — and the last three faults. Each **fault** — a breach, a stall, a stage
 that threw, or a runtime that is not ready — becomes one issue, found again by a fingerprint of its stage, kind and
 subject; while it recurs the loop updates that issue rather than opening another.
 
@@ -1372,18 +1378,38 @@ A runtime that is not ready, such as a Pi that exits at startup, is one fault ho
 many stages wanted it. The loop asks each runtime before it dispatches, so it starts no
 run there; an item goes to another tier where the table has one that can start, and
 otherwise waits. The issue names the runtime, quotes its error word for word
-and says what to do next, and items waiting on it do not also count as a stall of their
-stage. Repair the runtime and the next pass uses it, with no command from you.
+and says what to do next, and items waiting only on it do not also count as a stall of their
+stage. An item that something else holds too still stalls, on that other cause. Repair the runtime and the next pass uses it, with no command from you.
 
 While that issue is open, every real pass asks the runtime once whether it starts, even
 with nothing to run on it. For Pi that is one start with no prompt: a few seconds and no
 model usage. The fault counts as gone only in a pass where the runtime answered, or once
 the store configuration no longer names it.
 
-Everything the loop posts to GitHub shows your home directory as `~`. The local pass log
-keeps full paths.
+Every comment, title and description the loop writes on GitHub shows your home directory as `~`.
+The local pass log keeps full paths.
 
-The loop closes a fault issue, with a comment naming when it was last seen, after 2 consecutive complete passes (not a dry run, not stage-restricted) without the fault. If the fault comes back after its issue closed, by the loop or by you, the loop opens a new one.
+A stall's subject is the stage and one cause, for example `review stage — the review run on pi-local failed: …`.
+A stage stalled by two causes at once opens one issue for each. The cause leaves out what changes
+from pass to pass: counts, percentages, times, run ids, commits and a model's own words. It also
+cuts a local path to its file name. The issue's evidence carries the full text.
+
+A full usage window is a stall, not a wait, when its reset would not make room for the job:
+
+- **Runs with an unconfirmed end hold the window.** Their reservations outlive a reset. The issue
+  names the runs. Settle them with `agentsys recover`, or with `agentsys resolve-pi` for a Pi run you
+  have confirmed stopped (see "After an interruption"). A run still in flight gives its reservation
+  back when it ends, so it leaves the refusal a wait.
+- **The job's estimate and margin exceed the threshold.** Even an empty window has no room. Change the
+  stage's estimate in the store configuration, or the threshold in the policy.
+
+The loop closes a fault issue after 2 consecutive complete passes without the fault, with a comment
+naming when it was last seen. A dry run or a stage-restricted pass is not a complete pass. A pass
+does not count toward closing a stall when its stage did not run. Nor does it when the stage produced
+nothing and an item the cause was seen on still shows that cause, or waits on the runtime it was seen
+on. A wait elsewhere does not hold the issue open. A missing grant on that same runtime does, until you
+issue it, the item leaves the queue or the stage produces again. If the fault comes back after its
+issue closed, by the loop or by you, the loop opens a new one.
 
 ### The trust report, and raising a rung
 

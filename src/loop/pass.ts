@@ -13,7 +13,8 @@ import { newId, readJson, stateRoot, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
 import { adapterFor, dispatchTask, recoverUnsettled } from '../commands.js';
 import { listScorecards, recordLoop, recordRepairCycle, recordReview } from '../eval/scorecard.js';
-import { short, slugDir, ticketOf } from './context.js';
+import { causeKey } from './causes.js';
+import { missingGrants, short, slugDir, ticketOf } from './context.js';
 import { answerAsks, answerKey, answerOnce } from './operator-answer.js';
 import { ACCEPT_FINDINGS_LABEL, REVIEW_AGAIN_LABEL, syncStatusLabels } from './labels.js';
 import { syncStatusComments } from './status-comment.js';
@@ -44,6 +45,7 @@ import type { ImproveDeps } from './stages/improve.js';
 import type { LoopState, PassReport, StageReport } from './supervisor.js';
 import {
   classify, emptyState, postStatus, renderPassLog, renderStatus, reportFaults, stageReport,
+  grantsMet, readFault,
 } from './supervisor.js';
 import type { ActResult, Fault, LoopCommands, PassContext, PassOptions, ReviewedState, RuntimeProbe, StageName, StagePlan } from './types.js';
 import { STAGES } from './types.js';
@@ -237,6 +239,14 @@ export interface NotifyDeps {
   messenger: Messenger | { skipped: string };
 }
 
+/** Whether the store configuration has this stage at all; only improve can be left out of it. */
+function configuredStage(ctx: PassContext, stage: string): boolean {
+  if (stage !== 'improve') return STAGES.some((s) => s.name === stage);
+  try {
+    return !('missing' in improveSettings(ctx.policy));
+  } catch { return true; }
+}
+
 /** The refs on the board's Needs-you column, read fresh. */
 async function needsYouNow(ctx: PassContext, source: SnapshotSource): Promise<string[]> {
   const snapshot = await source.read({ issues: [], pulls: [] });
@@ -299,7 +309,10 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
           item.result = await item.act();
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          item.result = { produced: false, summary: `error: ${message}`, blocked: `error: ${message}` };
+          item.result = {
+            produced: false, summary: `error: ${message}`, blocked: `error: ${message}`,
+            causes: [{ key: `error: ${causeKey(message)}`, detail: `error: ${message}` }],
+          };
           plan.faults.push({ stage: plan.stage, kind: 'error', subject: item.ref, detail: 'acting on the item threw', evidence: err instanceof Error ? err.stack ?? message : message });
         }
         plan.faults.push(...(item.result.faults ?? []));
@@ -346,7 +359,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
         const note = `stage paused by operator ${pause.by} since ${pause.at}; nothing dispatched from it`;
         log(`pass ${passId}: ${name} ${note}`);
         const r = rung(ctx.policy, rungName);
-        stages.push({ stage: name, rung: `${r.number} ${r.name}`, counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note] });
+        stages.push({ stage: name, rung: `${r.number} ${r.name}`, counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });
         continue;
       }
       let plan: StagePlan;
@@ -427,12 +440,13 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     const next: LoopState = {
       ...state, faults: { ...state.faults }, passes: state.passes + 1, streaks, lastPass: report,
       ...(ranImprove ? { lastImprove: startedAt.toISOString() } : {}),
+      ...(ctx ? { missingGrants: missingGrants(ctx, grantsMet(stages), (state.missingGrants ?? []).filter((g) => configuredStage(ctx!, g.stage))) } : {}),
     };
     const at = report.endedAt;
     try {
       const faultLabels = statusHome ? [statusHome] : [];
       const isCompletePass = !options.stages && !stopped;
-      for (const line of await reportFaults(deps.store, next, reportable, passId, at, faultLabels, isCompletePass, (probe) => showsRepaired(ctx, probe))) log(line);
+      for (const line of await reportFaults(deps.store, next, reportable, passId, at, faultLabels, isCompletePass, (f) => readFault(f, stages, ctx !== undefined, (stage) => ctx !== undefined && configuredStage(ctx, stage)), (probe) => showsRepaired(ctx, probe))) log(line);
     } catch (err) {
       log(`supervisor: could not report faults: ${err instanceof Error ? err.message : String(err)}`);
     }

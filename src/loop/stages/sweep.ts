@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
+import { passedOver, stageCause } from '../causes.js';
+import type { BlockCause } from '../causes.js';
 import { resolveStopLine, rung, stageOptions } from '../policy.js';
 import { sweepPrompt } from '../prompts.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
@@ -114,7 +116,8 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
       }
       await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);
       const existing = await ctx.store.pullsFromHead(`ticket/${issue.number}`);
-      if (existing.some((p) => p.state === 'OPEN')) return { produced: false, summary: 'A PR appeared before this sweep attempt began; no work was dispatched.', blocked: 'Inspect the PR and claim before retrying.' };
+      if (existing.some((p) => p.state === 'OPEN')) return { produced: false, summary: 'A PR appeared before this sweep attempt began; no work was dispatched.', blocked: 'Inspect the PR and claim before retrying.',
+        causes: [stageCause('a pull request for the ticket appeared before the sweep started', tier, 'Inspect the PR and claim before retrying.')] };
       // A one-time line every commit of this attempt carries: a pull request whose
       // commits all carry it is this run's work, not a concurrent actor's.
       const attemptTrailer = `Agent-System-Sweep-Attempt: ${randomUUID()}`;
@@ -129,7 +132,7 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
       const opened = after.find((p) => (p.state ?? '').toUpperCase() === 'OPEN');
       const now = await ctx.store.issue(issue.number);
       const escalated = now?.labels.includes(ESCALATED_LABEL) ?? false;
-      if (!dispatched) return { produced: false, summary: `not dispatched: ${whyNot(result)}`, blocked: whyNot(result) };
+      if (!dispatched) return { produced: false, summary: `not dispatched: ${whyNot(result)}`, ...noResult('sweep', tier, result, picked) };
       const commits = opened && result.outcome.kind === 'completed' && opened.baseRefName === ctx.base
         ? await ctx.store.pullCommits(opened.number) : [];
       const proven = commits.length > 0 && commits.every((c) => c.message.split('\n').includes(attemptTrailer));
@@ -138,13 +141,18 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
         escalated, ...(proven ? { wrote: `PR #${opened!.number}` } : {}),
       });
       if (proven) return { produced: true, summary: `PR #${opened!.number} open from ticket/${issue.number}; every commit carries this attempt's trailer` };
+      // A run that failed is the cause; otherwise it is what the finished run left behind.
+      const left = (key: string, next?: string): { causes: BlockCause[] } => ({ causes: [...passedOver(picked.causes), ...(result.causes ?? [stageCause(key, tier, next)])] });
       // The PR or escalation is a live observation, not proof that this runtime
       // created it. Another actor can act on the same ticket while it runs.
       if (opened) return { produced: false, summary: `PR #${opened.number} is open from ticket/${issue.number}; ${result.outcome.kind}, but this run's ownership of it is unverified.`,
-        blocked: 'Inspect the retained run and PR before crediting delivery.' };
+        blocked: 'Inspect the retained run and PR before crediting delivery.',
+        ...left('the sweep run finished and an open pull request is not provably its own', 'Inspect the retained run and PR before crediting delivery.') };
       if (escalated) return { produced: false, summary: `Ticket #${issue.number} is escalated; ${result.outcome.kind}, but this run's ownership of that change is unverified.`,
-        blocked: 'Inspect the retained run and ticket before crediting delivery.' };
-      return { produced: false, summary: `no pull request after the run; ${whyNot(result)}. The claim stays, so the next pass recovers it.` };
+        blocked: 'Inspect the retained run and ticket before crediting delivery.',
+        ...left('the sweep run finished and the ticket is escalated, not provably by it', 'Inspect the retained run and ticket before crediting delivery.') };
+      return { produced: false, summary: `no pull request after the run; ${whyNot(result)}. The claim stays, so the next pass recovers it.`,
+        ...left('the sweep run finished without opening a pull request') };
     } finally {
       // A claim for work that never reached a runtime would hold the ticket with
       // nothing behind it; a claim for work that ran is what recovery reads.

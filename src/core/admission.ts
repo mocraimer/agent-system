@@ -228,6 +228,12 @@ export interface WindowVerdict {
   thresholdPercent: number;
   usedPercent: number;
   reservedPercent: number;
+  /**
+   * The part of `reservedPercent` held for runs whose end is not confirmed, and
+   * which runs. A window's reset does not return it; settling the runs does.
+   * Set only when something is outstanding.
+   */
+  outstanding?: { percent: number; runs: string[] };
   marginPercent: number;
   estimatePercent: number;
   /** Ceiling minus used, reserved and margin. Can be negative. */
@@ -349,6 +355,7 @@ export function admitWithReading(
     const undeclared = (['five-hour', 'weekly'] as const).filter(
       (k) => !policy.applicableWindows.includes(k) && windowOf(reading, k) !== undefined,
     );
+    const outstanding = held.filter((r) => r.state === 'outstanding');
     const verdicts: WindowVerdict[] = [];
     for (const kind of [...policy.applicableWindows, ...undeclared]) {
       const window = windowOf(reading, kind);
@@ -384,6 +391,7 @@ export function admitWithReading(
         thresholdPercent: ceiling.ceilingPercent,
         usedPercent: window.usedPercent,
         reservedPercent: reserved,
+        ...(outstanding.length > 0 ? { outstanding: { percent: reservedPercent(outstanding, kind), runs: outstanding.map((r) => r.runId) } } : {}),
         marginPercent: policy.safetyMarginPercent,
         estimatePercent,
         availablePercent: available,
@@ -509,10 +517,11 @@ export function releaseReservation(id: string, note?: string): Reservation | und
  * reservation is released only for a genuinely settled status, never for a run
  * that is merely no longer being watched.
  *
- * @param runs the run records to check, as `{id, status, reservationId}`
+ * @param runs the run records to check, as `{id, status, reservationId}`; `stopped`
+ *   marks one that ended on a usage limit or a setup gap and is known to have stopped
  */
 export function sweepStrandedReservations(
-  runs: { id: string; status: string; reservationId: string | undefined; promptNotSent?: true; runtimeDispatched?: boolean }[],
+  runs: { id: string; status: string; reservationId: string | undefined; promptNotSent?: true; runtimeDispatched?: boolean; stopped?: true }[],
 ): { reservationId: string; runId: string; action: 'released' | 'outstanding' }[] {
   const byReservation = new Map(
     runs.filter((r) => r.reservationId !== undefined).map((r) => [r.reservationId as string, r]),
@@ -536,7 +545,7 @@ export function sweepStrandedReservations(
 
     // Still in flight, or still genuinely uncertain: its headroom is its own.
     if (run.status === 'running') continue;
-    if (!SETTLED_STATUSES.includes(run.status) && !(run.status === 'quota-waiting' && run.promptNotSent === true && run.runtimeDispatched === false)) {
+    if (!SETTLED_STATUSES.includes(run.status) && run.stopped !== true && !(run.status === 'quota-waiting' && run.promptNotSent === true && run.runtimeDispatched === false)) {
       // Only a held reservation needs moving here. One already outstanding is
       // in the right state for a run whose outcome is still not established.
       if (reservation.state === 'held') {
@@ -560,11 +569,11 @@ export function sweepStrandedReservations(
 /**
  * Statuses that mean the work is over and consumed what it consumed.
  *
- * Exactly the set the dispatch path releases on, and no wider. Everything else
- * ends a local observation without establishing that remote work stopped:
- * `setup-blocked`, `native-unavailable` and `awaiting-approval` all leave a job
- * that may still be running somewhere, and assuming otherwise is what overspends
- * the account.
+ * Exactly the set the dispatch path releases on by status alone, and no wider.
+ * Everything else ends a local observation without establishing that remote work
+ * stopped: `native-unavailable` and `awaiting-approval` leave a job that may still
+ * be running somewhere, and assuming otherwise is what overspends the account.
+ * `quota-waiting` and `setup-blocked` need more than the status: see `endedBlocked`.
  *
  * Kept as a list rather than derived, so adding an outcome kind forces a
  * decision about which side of this line it falls on instead of silently
