@@ -27,7 +27,7 @@ test('a click carries the token of what is on screen: a changed item is refused,
     await page.locator('#panel .refusal [data-do="refresh"]').click();
     await expect(page.locator('#panel h1')).toContainText('Retitled since the panel was painted');
     await action(page, 'apply-shaped').click();
-    await expect(page.locator('#panel .said')).toContainText('#301: labeled');
+    await expect(page.locator('#notices')).toContainText('Approved #301');
     // The next item is read and can be decided at once.
     await expect(page.locator('#panel button[data-action="close-not-planned"]')).toBeEnabled();
   });
@@ -82,6 +82,6 @@ test('an answer half typed survives the polls and the store reads, and is what g
     const request = page.waitForRequest((r) => r.url().endsWith('/console/actions'));
     await action(page, 'answer-escalation').click();
     expect((await request).postDataJSON()).toMatchObject({ ref: '#652', action: 'answer-escalation', text: 'Use the emulator fixture in tests/rules, not a live project.' });
-    await expect(page.locator('#panel .said')).toContainText('#652:');
+    await expect(page.locator('#notices')).toContainText('Answered #652');
   });
 });

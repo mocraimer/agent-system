@@ -213,10 +213,10 @@ test('what cannot be read of one project is said of it, and the healthy one besi
     const open = async (of: string): Promise<void> => station(of).click({ position: { x: (await station(of).boundingBox())!.width / 2, y: 4 } });
     await open(meridian);
     await expect(page.locator('.pop')).toContainText('Whether it is paused is not known');
-    await expect(page.locator('.pop [data-do="pause"]')).toHaveCount(0);
+    await expect(page.locator('.pop [data-do="pause-ask"]')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await open(id);
-    await expect(page.locator('.pop [data-do="pause"]')).toHaveText('Pause sweep');
+    await expect(page.locator('.pop [data-do="pause-ask"]')).toHaveText('Pause sweep');
     await page.keyboard.press('Escape');
     // The windows that can be read are drawn, and the notice beside them.
     await expect(page.locator('#rail')).toContainText('40%');

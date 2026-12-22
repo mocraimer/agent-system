@@ -30,7 +30,7 @@ test('every kind of decision goes through the command layer from the panel', asy
     });
     await page.goto(url);
     const said = async (ref: string) => {
-      await expect(page.locator('#panel .said, #said, [role="status"]').filter({ hasText: `${ref}:` }).first()).toBeAttached({ timeout: 30_000 });
+      await expect(page.locator('#notices [role="status"]').filter({ hasText: ref }).first()).toBeVisible({ timeout: 30_000 });
       await page.keyboard.press('Escape');
     };
 
@@ -59,8 +59,11 @@ test('every kind of decision goes through the command layer from the panel', asy
     // The evidence may predate the assessment: the person asks for the store to be read again.
     const reread = page.locator('#panel [data-do="refresh"]');
     await expect(async () => {
-      if (await action(page, 'apply-auto').isDisabled()) await reread.first().click();
-      await expect(action(page, 'apply-auto')).toBeEnabled({ timeout: 2000 });
+      // Given the moment it takes to arm; still shut after it, the evidence is what shuts it.
+      await expect(action(page, 'apply-auto')).toBeEnabled({ timeout: 2000 }).catch(async (error: unknown) => {
+        await reread.first().click({ timeout: 2000 });
+        throw error;
+      });
     }).toPass({ timeout: 60_000 });
     await action(page, 'apply-auto').click();
     await said('#623');
@@ -122,7 +125,7 @@ test('pause a stage on the project, then stop a run from its panel and dispatch 
     await page.locator('.project-link').click();
     const pause = page.locator('.pj-pause[data-stage="shape"]').first();
     await pause.click();
-    await page.locator('[data-do="pause"][data-stage="shape"]').click();
+    await page.locator('[data-do="pause-yes"]').click();
     await expect(pause).toHaveClass(/\bon\b/);
     // The next pass logs it and dispatches nothing from the stage.
     const passWith = async () => {
@@ -135,7 +138,7 @@ test('pause a stage on the project, then stop a run from its panel and dispatch 
     expect(paused.lines.some((l) => l.includes(`shape stage paused by operator ${OPERATOR}`))).toBe(true);
     expect(paused.shapes).toBe(0);
     await pause.click();
-    await page.locator('[data-do="pause"][data-stage="shape"]').click();
+    await page.locator('[data-do="pause-yes"]').click();
     await expect(pause).not.toHaveClass(/\bon\b/);
     const resumed = await passWith();
     expect(resumed.lines.some((l) => l.includes('paused by operator'))).toBe(false);

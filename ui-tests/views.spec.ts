@@ -74,7 +74,8 @@ test('a project shows its items at their stations, opens one, and a policy chang
     await page.locator('[data-do="propose"][data-kind="stop-line"]').first().click();
     await page.getByLabel('Highest rung the loop may reach').fill('3');
     await page.getByRole('button', { name: 'Propose', exact: true }).click();
-    await expect(page.getByText(/Opened PR #\d+/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('p.said', { hasText: /Opened PR #\d+/ })).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('#notices')).toContainText(/Opened PR #\d+/);
     expect(stored(f).writes.some((w) => w.kind === 'pull')).toBe(true);
     await page.keyboard.press('Escape');
 
