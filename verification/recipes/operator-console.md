@@ -69,6 +69,13 @@ was clicked and a changed row is refused and read again, the open decision stays
 when it leaves the queue and its refusal stays its own, the other grants are read again after an
 action, and the freshness line says when the server cannot be reached.
 
+### mistakes
+Run: `npm run --silent build && npx playwright test ui-tests/review.spec.ts`
+Proves: what goes wrong between a person and the page: a second click never decides an item they have
+not seen, a refusal or failure is said wherever they have gone, a typed answer is kept, nothing unread
+is called quiet, a server that stops answering is noticed, text from GitHub neither hides words nor
+hangs the page, no notice covers a decision, and the keyboard keeps its place.
+
 ### print-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js console --repo "$VERIFY_TARGET_REPO" --print`
 Proves: the board read from the real store through `gh`; read it for items in the wrong column.
