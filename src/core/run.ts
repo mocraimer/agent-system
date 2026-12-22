@@ -186,12 +186,12 @@ export function holdsRunCapacity(run: RunRecord): boolean {
 }
 
 /** Runs still in flight. Used for concurrency limits and for restart reconciliation. */
-export function activeRuns(): RunRecord[] {
-  return listRuns().filter(holdsRunCapacity);
+export function activeRuns(runs: readonly RunRecord[] = listRuns()): RunRecord[] {
+  return runs.filter(holdsRunCapacity);
 }
 
-export function runsForTask(taskId: string): RunRecord[] {
-  return listRuns().filter((r) => r.taskId === taskId);
+export function runsForTask(taskId: string, runs: readonly RunRecord[] = listRuns()): RunRecord[] {
+  return runs.filter((r) => r.taskId === taskId);
 }
 
 /**
@@ -203,8 +203,8 @@ export function runsForTask(taskId: string): RunRecord[] {
  * is labelled with. Both callers ask this one question, so the budget an operator
  * has left and the attempt they are shown cannot drift apart.
  */
-export function spentAttempts(taskId: string): RunRecord[] {
-  return runsForTask(taskId).filter((r) => !(r.interactive && r.promptNotSent === true && r.runtimeDispatched === false) && (r.status !== 'quota-waiting' || r.runtimeDispatched === true));
+export function spentAttempts(taskId: string, runs: readonly RunRecord[] = listRuns()): RunRecord[] {
+  return runsForTask(taskId, runs).filter((r) => !(r.interactive && r.promptNotSent === true && r.runtimeDispatched === false) && (r.status !== 'quota-waiting' || r.runtimeDispatched === true));
 }
 
 /**
@@ -215,9 +215,9 @@ export function spentAttempts(taskId: string): RunRecord[] {
  * work that was only ever waiting for allowance, and then refuse the work once
  * the allowance came back.
  */
-export function dispatchesUnderAuthority(authorityId: string, windowHours: number): RunRecord[] {
+export function dispatchesUnderAuthority(authorityId: string, windowHours: number, runs: readonly RunRecord[] = listRuns()): RunRecord[] {
   const cutoff = Date.now() - windowHours * 3_600_000;
-  return listRuns().filter(
+  return runs.filter(
     (r) => r.authority.id === authorityId && Date.parse(r.startedAt) >= cutoff && !(r.interactive && r.promptNotSent === true && r.runtimeDispatched === false) && (r.status !== 'quota-waiting' || r.runtimeDispatched === true),
   );
 }
