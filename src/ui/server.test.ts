@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type {
   CoordinatorCommands, DispatchTaskInput, EvaluationView, EvidenceView, JobsView, ReadinessView, StatusRun, StatusView, UsageView,
 } from '../commands.js';
@@ -119,6 +120,32 @@ function mutationInit(sessionInfo: { cookie: string; csrf: string }, body: unkno
     body: JSON.stringify(body),
   };
 }
+
+describe('closing the server', () => {
+  it('ends a connection that is still asking, so a page left open does not hold the process', async () => {
+    await start();
+    const socket = connect(handle!.port, '127.0.0.1');
+    await once(socket, 'connect');
+    let answered = '';
+    socket.on('data', (chunk: Buffer) => { answered += chunk.toString(); });
+    const head = `GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:${handle!.port}\r\n`;
+    socket.write(`${head}\r\n`);
+    await once(socket, 'data');
+    answered = '';
+    // The page's next request, half sent, is one the close has to wait for.
+    socket.write(head);
+    await sleep(100);
+    // The client never ends the connection itself; the server has to.
+    const done = Promise.all([handle!.close(), once(socket, 'end')]);
+    handle = undefined;
+    socket.write('\r\n');
+    const ended = await Promise.race([done.then(() => true), sleep(2_000, false)]);
+    socket.destroy();
+    assert.match(answered, /^HTTP\/1\.1 401/);
+    assert.match(answered, /Connection: close/i);
+    assert.equal(ended, true);
+  });
+});
 
 describe('loopback UI authentication', () => {
   // Holds the decision in docs/adr/20260918-local-console-and-proposing-improve.md.

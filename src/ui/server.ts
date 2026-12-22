@@ -102,6 +102,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   const staticFiles = await loadStaticFiles(staticDir, options.staticFiles);
 
   const server = createServer((req, res) => {
+    // Closing: end the connection with the next answer. An open tab keeps asking, and would hold it and the process.
+    if (!server.listening) res.setHeader('Connection', 'close');
     void handleRequest({ req, res, url: parseRequestUrl(req, boundPort) }, {
       commands,
       ...(options.console ? { console: options.console } : {}),
