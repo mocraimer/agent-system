@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { saveRun } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
+import { sandbox } from '../core/testkit.js';
+import type { Sandbox } from '../core/testkit.js';
+import { writeJson } from '../core/store.js';
+import { consoleRecords, RecordDir } from './records.js';
+import type { RecordIo } from './records.js';
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'console-records-')); });
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+interface Run { id: string; status: string }
+
+const run = (id: string, status = 'completed'): unknown => ({
+  id, taskId: `task-${id}`, attempt: 1, authority: { type: 'grant', id: 'grant_fixture', version: 1 },
+  limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 1 }, runtime: 'claude-local', profile: 'default', actions: ['review'],
+  settings: { requested: { model: 'm', effort: 'e' }, resolved: { model: 'm', effort: 'e' }, observed: { model: 'm', effort: 'e' } },
+  startedAt: '2026-09-18T00:00:00Z', status,
+});
+
+/** A collection whose stats and reads are counted, by file name. */
+function counted() {
+  const stats: string[] = [];
+  const reads: string[] = [];
+  const name = (path: string): string => (path === dir ? '.' : path.slice(dir.length + 1));
+  const io: RecordIo = {
+    stat: (path) => { stats.push(name(path)); return Promise.resolve(statSync(path, { bigint: true })); },
+    readdir: (path) => Promise.resolve(readdirSync(path)),
+    readFile: (path) => { reads.push(name(path)); return Promise.resolve(readFileSync(path, 'utf8')); },
+  };
+  const records = new RecordDir<Run>('run', dir, (r) => r.status === 'running', io);
+  const read = async () => {
+    stats.length = 0;
+    reads.length = 0;
+    const list = await records.list();
+    return { ids: list.map((r) => `${r.id}:${r.status}`), stats: [...stats].sort(), reads: [...reads].sort() };
+  };
+  return { records, read };
+}
+
+/** Make the directory's last change old, as it is when nothing has been written for a while. */
+function settle(): void {
+  const then = new Date(Date.now() - 60_000);
+  utimesSync(dir, then, then);
+}
+
+describe('the console record cache', () => {
+  it('reads again only the files that changed, and drops the deleted ones', async () => {
+    for (const id of ['a', 'b', 'c']) writeJson(join(dir, `${id}.json`), run(id));
+    const { read } = counted();
+    assert.deepEqual((await read()).reads, ['a.json', 'b.json', 'c.json']);
+    assert.deepEqual((await read()).reads, []);
+    writeJson(join(dir, 'b.json'), run('b', 'checks-failed'));
+    rmSync(join(dir, 'c.json'));
+    const after = await read();
+    assert.deepEqual(after.reads, ['b.json']);
+    assert.deepEqual(after.ids, ['a:completed', 'b:checks-failed']);
+  });
+
+  it('stats nothing but the directory and the running runs while the directory has not moved', async () => {
+    writeJson(join(dir, 'a.json'), run('a'));
+    writeJson(join(dir, 'b.json'), run('b', 'running'));
+    settle();
+    const { read } = counted();
+    await read();
+    const quiet = await read();
+    assert.deepEqual(quiet.stats, ['.', 'b.json']);
+    assert.deepEqual(quiet.reads, []);
+    // A record written in place leaves the directory alone; a running one is still seen.
+    writeFileSync(join(dir, 'b.json'), JSON.stringify(run('b', 'completed')));
+    assert.deepEqual((await read()).ids, ['a:completed', 'b:completed']);
+    // A record renamed into place moves the directory, so everything is stat'ed again.
+    writeFileSync(join(dir, 'new.tmp'), JSON.stringify(run('z')));
+    renameSync(join(dir, 'new.tmp'), join(dir, 'z.json'));
+    const moved = await read();
+    assert.deepEqual(moved.stats, ['.', 'a.json', 'b.json', 'z.json']);
+    assert.deepEqual(moved.reads, ['z.json']);
+  });
+
+  it('lets concurrent callers share one read, and a later caller see what was written since it started', async () => {
+    writeJson(join(dir, 'a.json'), run('a'));
+    const { records, read } = counted();
+    const [first, second] = [records.list(), records.list()];
+    assert.equal(first, second);
+    await first;
+    const under = records.list();
+    await Promise.resolve();
+    await Promise.resolve();
+    writeJson(join(dir, 'b.json'), run('b'));
+    const after = records.list();
+    assert.notEqual(after, under, 'a read under way may have listed the directory before the write');
+    assert.deepEqual((await after).map((r) => r.id), ['a', 'b']);
+    assert.deepEqual((await read()).reads, []);
+  });
+
+  it('skips a record without the shape, as the synchronous reader does, and does not read it again', async () => {
+    writeJson(join(dir, 'a.json'), run('a'));
+    writeJson(join(dir, 'bad.json'), { id: 'bad' });
+    const { read } = counted();
+    assert.deepEqual((await read()).ids, ['a:completed']);
+    assert.deepEqual((await read()).reads, []);
+  });
+});
+
+describe('the console records of a state directory', () => {
+  let box: Sandbox;
+  beforeEach(() => { box = sandbox(); });
+  afterEach(() => { box.cleanup(); });
+
+  it('show a run the console has just written', async () => {
+    assert.deepEqual(await consoleRecords(), { runs: [], scorecards: [] });
+    saveRun(run('run_a', 'running') as RunRecord);
+    assert.deepEqual((await consoleRecords()).runs.map((r) => r.status), ['running']);
+    saveRun(run('run_a') as RunRecord);
+    assert.deepEqual((await consoleRecords()).runs.map((r) => r.status), ['completed']);
+  });
+});
