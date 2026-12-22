@@ -81,6 +81,33 @@ export function flagFace({ verb, short, count, wait, oldest, title, shape, title
 
 /* ---------------------------------------------------------------- runs */
 
+/** States of a run that is no longer going and never said how it ended: its age is enough, in no finer terms. */
+export const ENDED_AWAY = new Set(['lost', 'uncertain']);
+export const runFor = (run, ms) => (ENDED_AWAY.has(run.state) ? age(ms) : span(ms));
+
+/**
+ * The runs of one place as the map draws them: those going on first, each with a
+ * capsule of its own. Runs whose end nobody knows share one mark, and so do two
+ * or more lost ones, so that old records do not bury what works.
+ */
+export function splitRuns(runs) {
+  const byStart = [...runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const lost = byStart.filter((run) => run.state === 'lost');
+  const unknown = byStart.filter((run) => run.state === 'uncertain');
+  const shown = byStart.filter((run) => !ENDED_AWAY.has(run.state));
+  if (lost.length === 1) shown.push(lost[0]);
+  const folded = [];
+  if (lost.length > 1) folded.push({ state: 'lost', words: `${lost.length} lost` });
+  if (unknown.length) folded.push({ state: 'uncertain', words: `${unknown.length} end unknown` });
+  return { shown, folded };
+}
+
+/** The one mark for folded runs; pressing it lists them beside their station. */
+export const foldedMark = (project, stage, mark, attributes = {}) => h('button', {
+  class: `fold-runs ${mark.state}`, type: 'button', 'data-key': `fold-${mark.state}-${project.id}-${stage}`, 'data-act': 'station', 'data-project': project.id, 'data-stage': stage,
+  'aria-label': `${mark.words} ${stage === 'other' ? 'outside the stages' : `at ${stage}`} on ${project.name}. List them`, ...attributes,
+}, mark.words);
+
 export function runTimes(run, now) {
   const elapsed = Math.max(0, now - Date.parse(run.startedAt));
   const usual = run.usual?.ms;
@@ -88,7 +115,7 @@ export function runTimes(run, now) {
     elapsed,
     usual,
     fraction: usual ? clamp(elapsed / usual, 0, 1) : undefined,
-    over: usual && elapsed - usual >= MINUTE ? `${span(elapsed - usual)} over usual` : undefined,
+    over: usual && elapsed - usual >= MINUTE && !ENDED_AWAY.has(run.state) ? `${span(elapsed - usual)} over usual` : undefined,
     quiet: run.state === 'quiet' ? `quiet${run.lastHeardAt ? ` ${span(now - Date.parse(run.lastHeardAt))}` : ''}` : undefined,
   };
 }
@@ -102,7 +129,7 @@ export function capsuleFace(run, now) {
   const content = () => [
     glyph(run.provider),
     run.ref ? h('span', { class: 'cap-ref' }, itemNumber(run.ref)) : null,
-    h('span', { class: 'cap-time' }, span(times.elapsed)),
+    h('span', { class: 'cap-time' }, runFor(run, times.elapsed)),
   ];
   const filled = times.fraction !== undefined && (run.state === 'working' || run.state === 'no-steps');
   return [
@@ -115,7 +142,7 @@ export function runName(run, now) {
   const t = runTimes(run, now);
   return [
     `${PROVIDERS[run.provider]} run${run.stage ? `, ${run.stage}` : ''}${run.ref ? ` on ${run.ref}` : ''}`,
-    `${span(t.elapsed)}${t.usual ? ` of usual ${span(t.usual)}` : ''}`,
+    ENDED_AWAY.has(run.state) ? `started ${age(t.elapsed)} ago` : `${span(t.elapsed)}${t.usual ? ` of usual ${span(t.usual)}` : ''}`,
     runWord(run, t),
   ].filter(Boolean).join(', ');
 }

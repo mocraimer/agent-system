@@ -11,6 +11,9 @@ import { END_WORDS, itemNumber, PROVIDERS } from './marks.js';
 
 const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TOO_FEW = 5;
+/** Marks of one plot stand in columns of this width and height, so that none lies on another; a column takes this many. */
+const CELL = 14;
+const HIGH = 4;
 /** A stage with more variants than this folds its older ones; those in use and the newest stay. */
 const MANY = 8;
 const KEPT = 5;
@@ -95,79 +98,111 @@ function axis(project, width) {
   const times = project.stages.flatMap((st) => st.variants.flatMap((v) => v.marks.map((m) => m.ms).filter(Boolean)));
   const low = Math.min(...times, 2 * MINUTE) * 0.85;
   const high = Math.max(...times, 20 * MINUTE) * 1.15;
-  const x = (ms) => 8 + (Math.log(ms / low) / Math.log(high / low)) * (width - 16);
+  // The first column is for runs whose record cannot say how long they took.
+  const x = (ms) => CELL + 7 + (Math.log(ms / low) / Math.log(high / low)) * (width - CELL - 14);
   return { x, ticks: TICKS.filter((t) => t > low && t < high) };
 }
+
+const runWords = (mark) => [mark.ref, mark.ms ? span(mark.ms) : 'time not recorded', mark.verdict ? `${mark.verdict} (${mark.source})` : 'no verdict', mark.end === 'confirmed' ? undefined : END_WORDS[mark.end]].filter(Boolean).join(' · ');
+
+/** What somebody said first, what was derived next: what a capped column must not hide. */
+const rank = (mark) => (!mark.verdict ? 2 : mark.source === 'explicit' ? 0 : 1);
+
+/** One run as a mark that opens it. */
+const runMark = (project, mark, cx, cy, current) => s('g', {
+  class: 'dot-hit', 'data-dot': mark.run, 'data-key': mark.run, 'data-act': 'run', 'data-project': project.id, 'data-run': mark.run,
+  tabindex: mark.run === current ? 0 : -1, role: 'button', 'aria-label': runWords(mark), 'data-tip': runWords(mark),
+},
+s('circle', { class: 'halo', cx, cy, r: 7 }),
+mark.end === 'confirmed' || mark.end === 'running' ? null : s('circle', { class: 'unconfirmed-ring', cx, cy, r: 6.4 }),
+verdictMark(mark.verdict, mark.source, cx, cy));
+
+const currentOf = (marks, id) => (marks.some((m) => m.run === open.focus.get(id)) ? open.focus.get(id) : marks.at(-1)?.run);
 
 function plot(project, stage, variant, width, scale, id) {
   const { x, ticks } = scale;
   const columns = new Map();
-  // A run whose record cannot say how long it took stands apart at the left.
-  const placed = variant.marks.map((mark) => {
-    const column = mark.ms ? Math.round(x(mark.ms) / 10) : 0;
-    const level = columns.get(column) || 0;
-    columns.set(column, level + 1);
-    return { mark, column, level };
+  for (const mark of variant.marks) {
+    const column = mark.ms ? Math.round((x(mark.ms) - 7) / CELL) : 0;
+    if (!columns.has(column)) columns.set(column, []);
+    columns.get(column).push(mark);
+  }
+  // A column shows what fits and counts the rest on top of it.
+  const placed = [...columns].sort((a, b) => a[0] - b[0]).map(([column, marks]) => {
+    const fits = marks.length > HIGH ? HIGH - 1 : marks.length;
+    const shown = [...marks].sort((a, b) => rank(a) - rank(b)).slice(0, fits);
+    return { cx: 7 + column * CELL, shown, more: marks.length - fits, ms: marks[0].ms };
   });
-  const levels = Math.max(1, ...columns.values());
-  const step = Math.min(11, 56 / levels);
-  const height = Math.round(Math.max(2, levels) * step) + 8;
-  const known = variant.marks.some((m) => m.run === open.focus.get(id));
-  const current = known ? open.focus.get(id) : variant.marks.at(-1)?.run;
+  const levels = Math.max(2, ...placed.map((c) => c.shown.length + (c.more ? 1 : 0)));
+  const height = levels * CELL + 4;
+  const current = currentOf(placed.flatMap((c) => c.shown), id);
   return s('svg', { class: 'plot', width, height: height + 2, 'data-plot': id, 'data-key': 'plot', role: 'group', 'aria-label': `${nameOf(variant)} at ${stage}: run times, one mark per run. Arrow keys move between runs` },
     s('line', { class: 'plot-base', x1: 0, x2: width, y1: height + 0.5, y2: height + 0.5 }),
     ticks.map((t) => s('line', { class: 'plot-grid', x1: x(t), x2: x(t), y1: 0, y2: height })),
     variant.medianMs ? s('line', { class: 'median', x1: x(variant.medianMs), x2: x(variant.medianMs), y1: 0, y2: height, 'data-tip': `median ${span(variant.medianMs)}` }) : null,
-    placed.map(({ mark, column, level }) => {
-      const cx = mark.ms ? column * 10 : 5;
-      const cy = height - 6 - level * step;
-      const words = [mark.ref, mark.ms ? span(mark.ms) : 'time not recorded', mark.verdict ? `${mark.verdict} (${mark.source})` : 'no verdict', mark.end === 'confirmed' ? undefined : END_WORDS[mark.end]].filter(Boolean).join(' · ');
-      return s('g', {
-        class: 'dot-hit', 'data-dot': mark.run, 'data-key': mark.run, 'data-act': 'run', 'data-project': project.id, 'data-run': mark.run,
-        tabindex: mark.run === current ? 0 : -1, role: 'button', 'aria-label': words, 'data-tip': words,
-      },
-      s('circle', { class: 'halo', cx, cy, r: 7 }),
-      mark.end === 'confirmed' || mark.end === 'running' ? null : s('circle', { class: 'unconfirmed-ring', cx, cy, r: 6.6 }),
-      verdictMark(mark.verdict, mark.source, cx, cy));
-    }));
+    placed.map(({ cx, shown, more, ms }) => [
+      shown.map((mark, level) => runMark(project, mark, cx, height - 8 - level * CELL, current)),
+      more ? s('text', { class: 'more-marks', 'data-key': `more-${cx}`, x: cx, y: height - 4 - shown.length * CELL, 'data-tip': `${more} more run${more === 1 ? '' : 's'} ${ms ? `at about ${span(ms)}` : 'whose time was not recorded'}` }, `+${more}`) : null,
+    ]));
 }
 
-/** How many of each verdict, what was said apart from what was derived. */
+/** What there is of each verdict, as its mark and a number. The key above says what the marks mean. */
 function counts(variant) {
-  const of = (source) => VERDICTS.map(([verdict, word]) => [verdict, word, variant.marks.filter((m) => m.verdict === verdict && m.source === source).length]).filter(([, , n]) => n);
+  const said = ['explicit', 'derived'].flatMap((source) => VERDICTS.map(([verdict, word]) => [verdict, source, word, variant.marks.filter((m) => m.verdict === verdict && m.source === source).length])).filter(([, , , n]) => n);
   const none = variant.marks.filter((m) => !m.verdict).length;
-  return h('dl', { class: 'counts', 'data-key': 'counts' }, ['explicit', 'derived'].map((source) => h('div', { 'data-key': source },
-    h('dt', null, source === 'explicit' ? 'you said' : 'derived'),
-    h('dd', null, of(source).length
-      ? of(source).map(([verdict, word, n]) => h('span', { 'data-tip': `${n} ${word}, ${source}` }, icon(verdict, source), h('span', { class: 'sr' }, `${word} `), n))
-      : h('span', { class: 'dim' }, '0')))),
-  none ? h('div', { 'data-key': 'none' }, h('dt', null, 'no verdict'), h('dd', null, h('span', null, none))) : null);
+  const of = (key, mark, n, words) => h('li', { 'data-key': key, 'data-tip': `${n} ${words}` }, mark, n, h('span', { class: 'sr' }, ` ${words}`));
+  return h('ul', { class: 'counts', 'data-key': 'counts' },
+    said.map(([verdict, source, word, n]) => of(`${source}-${verdict}`, icon(verdict, source), n, `${word}, ${source === 'explicit' ? 'you said' : 'derived'}`)),
+    none ? of('none', icon(), none, 'with no verdict') : null);
+}
+
+const idOf = (project, stage, v) => `${project.id}/${stage}/${v.provider}/${v.model}/${v.effort}/${v.prompt}`;
+const promptWords = (v) => (v.prompt ? `prompt ${v.prompt}` : 'prompt not recorded');
+
+function variantName(variant) {
+  const n = variant.marks.length;
+  return h('p', { class: 'variant-name', 'data-key': 'name' },
+    h('b', { 'data-tip': `${PROVIDERS[variant.provider]} ${variant.model}, ${promptWords(variant)}` }, nameOf(variant)),
+    variant.inUse ? h('span', { class: 'in-use-tag' }, 'in use') : null,
+    h('span', { class: 'variant-runs' }, `${n} run${n === 1 ? '' : 's'}`));
 }
 
 function variantRow(project, stage, variant, width, scale) {
-  const id = `${project.id}/${stage}/${variant.provider}/${variant.model}/${variant.effort}/${variant.prompt}`;
-  const n = variant.marks.length;
+  const id = idOf(project, stage, variant);
   return h('li', { class: `variant${variant.inUse ? ' in-use' : ''}`, 'data-key': id },
-    h('p', { class: 'variant-name', 'data-key': 'name' },
-      h('b', { 'data-tip': `${PROVIDERS[variant.provider]} ${variant.model}` }, nameOf(variant)),
-      variant.inUse ? h('span', { class: 'in-use-tag' }, 'in use') : null,
-      h('span', { class: 'variant-runs' }, `${n} run${n === 1 ? '' : 's'}`)),
-    h('p', { class: 'variant-prompt', 'data-key': 'prompt' }, variant.prompt ? `prompt ${variant.prompt}` : 'prompt not recorded',
-      n < TOO_FEW ? h('strong', { class: 'too-few' }, 'too few to compare') : null),
+    variantName(variant),
+    h('p', { class: 'variant-prompt', 'data-key': 'prompt' }, promptWords(variant)),
     plot(project, stage, variant, width, scale, id),
     counts(variant));
+}
+
+/** A setting with too few runs to compare takes a line: its name and its runs' marks, without an axis. */
+function fewRow(project, stage, variant, width) {
+  const id = idOf(project, stage, variant);
+  const current = currentOf(variant.marks, id);
+  return h('li', { class: `variant few${variant.inUse ? ' in-use' : ''}`, 'data-key': id },
+    variantName(variant),
+    s('svg', { class: 'plot', width: Math.min(width, variant.marks.length * 16), height: 16, 'data-plot': id, 'data-key': 'plot', role: 'group', 'aria-label': `${nameOf(variant)} at ${stage}: one mark per run. Arrow keys move between runs` },
+      variant.marks.map((mark, i) => runMark(project, mark, 8 + i * 16, 8, current))));
 }
 
 const newest = (v) => v.marks.at(-1)?.at || '';
 
 /** The variants of one stage, those in use first; of many, the old ones wait behind one press. */
-function variantsOf(project, st, width, scale) {
+function stageOf(project, st, width, scale) {
   const sorted = [...st.variants].sort((a, b) => Number(b.inUse) - Number(a.inUse) || newest(b).localeCompare(newest(a)));
   const id = `${project.id}/${st.stage}`;
   const all = open.older.has(id);
   const kept = sorted.length > MANY ? Math.max(KEPT, sorted.filter((v) => v.inUse).length) : sorted.length;
+  const shown = all ? sorted : sorted.slice(0, kept);
+  const full = shown.filter((v) => v.marks.length >= TOO_FEW);
+  const few = shown.filter((v) => v.marks.length < TOO_FEW);
+  const said = st.variants.some((v) => v.marks.some((m) => m.source === 'explicit'));
   return [
-    h('ul', { 'data-key': 'variants' }, (all ? sorted : sorted.slice(0, kept)).map((v) => variantRow(project, st.stage, v, width, scale))),
+    said ? null : h('p', { class: 'imp-unsaid', 'data-key': 'unsaid' }, 'no verdict from you yet'),
+    full.length ? [h('ul', { 'data-key': 'variants' }, full.map((v) => variantRow(project, st.stage, v, width, scale))), axisLine(width, scale)] : null,
+    few.length ? h('section', { class: 'imp-few', 'data-key': 'few', 'aria-label': `${st.stage}: too few runs to compare` },
+      h('h4', null, 'too few to compare'), h('ul', null, few.map((v) => fewRow(project, st.stage, v, width)))) : null,
     sorted.length > kept ? h('button', { type: 'button', class: 'imp-older', 'data-key': `older-${id}`, 'data-do': 'older', 'data-value': id, 'aria-expanded': all ? 'true' : 'false' },
       all ? 'fold the older ones' : `+${sorted.length - kept} older`) : null,
   ];
@@ -209,6 +244,8 @@ function trust(project) {
     h('p', { class: 'trust-legend' }, h('i', { class: 'm-run' }), ' runs ', h('i', { class: 'm-review' }), ' reviews ', h('i', { class: 'm-finding' }), ' findings ', h('i', { class: 'm-escalation' }), ' escalations'));
 }
 
+const readingRecords = (picture, id) => picture.projects.find((p) => p.id === id)?.records === 'reading';
+
 function block(picture, data, index, width) {
   const live = picture.projects.find((p) => p.id === data.id);
   const name = live?.name || data.id;
@@ -229,9 +266,9 @@ function block(picture, data, index, width) {
       stages.map((st) => h('div', { class: 'imp-stage', 'data-key': st.stage },
         h('h3', { 'data-key': 'name' }, st.stage),
         data.proposals.filter((p) => p.stage === st.stage).map((p) => proposal(picture, data, p)),
-        variantsOf(data, st, column, scale),
-        axisLine(column, scale))))
-      : h('p', { class: 'dim', 'data-key': 'none' }, 'No run to compare yet.'),
+        stageOf(data, st, column, scale))))
+      : readingRecords(picture, data.id) ? h('div', { class: 'loading', 'data-key': 'reading', role: 'status', 'aria-label': 'Reading the records' }, h('i'), h('i'), h('i'))
+        : h('p', { class: 'dim', 'data-key': 'none' }, 'No run to compare yet.'),
     trust(data));
 }
 
@@ -241,12 +278,12 @@ export function draw(width) {
     return [open?.error ? h('p', { class: 'view-note bad', 'data-key': 'error', role: 'alert' }, `The runs could not be read: ${open.error}. Trying again.`)
       : h('div', { class: 'loading imp-loading', 'data-key': 'loading', 'aria-label': 'Reading the runs' }, h('i'), h('i'), h('i'))];
   }
-  const shown = open.data.projects.filter((p) => p.stages.length || p.proposals.length || p.trust.length || p.paused);
+  const shown = open.data.projects.filter((p) => p.stages.length || p.proposals.length || p.trust.length || p.paused || readingRecords(picture, p.id));
   const key_ = (mark, words) => h('span', null, mark, words);
   return [
     h('p', { class: 'imp-legend', 'data-key': 'legend' },
       key_(icon('accepted', 'explicit'), 'accepted'), key_(icon('rework-needed', 'explicit'), 'rework'), key_(icon('rejected', 'explicit'), 'rejected'),
-      key_(null, 'filled: you said it'), key_(icon('accepted', 'derived'), 'hollow: derived'), key_(icon(), 'no verdict'),
+      key_(null, 'filled: you said it'), key_(icon('accepted', 'derived'), 'hollow: derived'), key_(icon(), 'no verdict'), key_(h('b', null, '+N'), 'runs that do not fit'),
       key_(h('i', { class: 'ring-key' }), 'end not confirmed'), key_(h('i', { class: 'median-key' }), 'median'),
       h('span', { class: 'dim' }, 'left to right: run time, log scale')),
     open.error ? h('p', { class: 'view-note bad', 'data-key': 'error', role: 'status' }, `This could not be read again: ${open.error}`) : null,

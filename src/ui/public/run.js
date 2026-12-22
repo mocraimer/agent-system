@@ -3,7 +3,7 @@ import { api, apiText, post, projectPath } from './api.js';
 import { age, clock, h, initial, s, span } from './draw.js';
 import { freezeForm } from './forms.js';
 import { lineClass } from './map.js';
-import { endDot, glyph, PROVIDERS, spinner } from './marks.js';
+import { ENDED_AWAY, endDot, glyph, PROVIDERS, spinner } from './marks.js';
 
 let ctx;
 let open;
@@ -162,7 +162,9 @@ export function draw() {
   const running = run.end === 'running';
   const ended = run.endedAt ? Date.parse(run.endedAt) : ctx.now();
   const elapsed = Math.max(0, ended - Date.parse(run.startedAt));
-  const over = run.usual && elapsed - run.usual.ms >= 60_000 ? `${span(elapsed - run.usual.ms)} over usual` : undefined;
+  // A run nobody knows the end of has no duration to draw: its age is what is known.
+  const away = ENDED_AWAY.has(running ? run.state : run.end);
+  const over = !away && run.usual && elapsed - run.usual.ms >= 60_000 ? `${span(elapsed - run.usual.ms)} over usual` : undefined;
   const state = !running ? END_WORDS[run.end]
     : run.state === 'quiet' ? `quiet${run.lastHeardAt ? ` for ${span(ctx.now() - Date.parse(run.lastHeardAt))}` : ''}`
       : run.state === 'lost' ? 'lost: its dispatcher is gone' : run.state === 'uncertain' ? 'ended, nobody knows how' : 'running';
@@ -171,11 +173,11 @@ export function draw() {
     h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, run.title || (run.ref ? `${run.stage || 'run'} on ${run.ref}` : run.id)),
     h('p', { class: 'model', 'data-key': 'model' }, glyph(run.provider, 14), [PROVIDERS[run.provider], run.model, run.effort].filter(Boolean).join(' · ')),
     h('div', { class: 'elapsed', 'data-key': 'elapsed' },
-      h('strong', null, span(elapsed)),
+      h('strong', null, away ? `${age(ctx.now() - Date.parse(run.startedAt))} ago` : span(elapsed)),
       h('span', { class: `run-state ${running ? run.state : run.end}` }, running && run.state === 'working' ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null, state),
-      over ? h('span', { class: 'run-over' }, over) : run.usual ? null : h('span', { class: 'dim' }, 'no usual time yet')),
-    h('div', { 'data-key': 'timeline' }, timeline(run, elapsed)),
-    run.past?.length ? h('p', { class: 'legend-line', 'data-key': 'legend' }, `${run.past.length} past runs of this stage and model, one dot each`) : null,
+      over ? h('span', { class: 'run-over' }, over) : away || run.usual ? null : h('span', { class: 'dim' }, 'no usual time yet')),
+    away ? null : h('div', { 'data-key': 'timeline' }, timeline(run, elapsed)),
+    !away && run.past?.length ? h('p', { class: 'legend-line', 'data-key': 'legend' }, `${run.past.length} past runs of this stage and model, one dot each`) : null,
     running && run.state === 'no-steps' ? h('p', { class: 'note', 'data-key': 'nosteps' }, 'This runtime reports nothing until it ends.') : null,
     pulse(run),
     run.doing ? h('p', { class: 'doing', 'data-key': 'doing', dir: 'auto' }, running ? spinner('Working on this step') : null, run.doing) : null,

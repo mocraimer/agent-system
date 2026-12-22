@@ -233,17 +233,19 @@ function gapOf(passes) {
   return Math.max(HOUR, (steps[Math.floor(steps.length / 2)] || 0) * 3);
 }
 
-/** Stretches with no record at all. */
+/** Stretches between recorded passes with no record at all. Before the first pass and after the last there is nothing to say. */
 function gaps(passes, runs, scale) {
+  if (passes.length < 2) return [];
   const limit = gapOf(passes);
+  const first = Date.parse(passes[0].startedAt);
+  const last = Date.parse(passes.at(-1).startedAt);
   const seen = [...passes.map((p) => [Date.parse(p.startedAt), Date.parse(p.startedAt)]), ...runs.map((r) => [r.from, r.to])].sort((a, b) => a[0] - b[0]);
   const out = [];
-  let end = scale.from;
+  let end = first;
   for (const [from, to] of seen) {
-    if (from - end > limit && end < scale.to) out.push([Math.max(end, scale.from), Math.min(from, scale.to)]);
+    if (from - end > limit && from <= last) out.push([Math.max(end, scale.from), Math.min(from, scale.to)]);
     end = Math.max(end, to);
   }
-  if (scale.to - end > limit) out.push([Math.max(end, scale.from), scale.to]);
   return out.filter(([from, to]) => to > from);
 }
 
@@ -421,6 +423,10 @@ function group(prepared, scale, now, stacked) {
       gaps(record.passes, all, scale).map(([from, to]) => s('rect', { class: 't-gap', x: scale.x(from), y: 0, width: Math.max(1, scale.x(to) - scale.x(from)), height, fill: 'url(#t-none)', 'data-tip': `No record from ${stamp(from, now)} to ${stamp(to, now)}` })),
       marks,
       passStrip(record.passes, stalls, words, passY, scale, now),
+      // An empty lane says why once, where the passes would be.
+      project.records === 'reading' ? s('text', { class: 't-unarmed t-reading', 'data-key': 'reading', x: 4, y: passY + 11 }, 'reading records…')
+        : project.loop.state === 'not-armed' && !record.passes.some((p) => Date.parse(p.startedAt) >= scale.from && Date.parse(p.startedAt) <= scale.to)
+          ? s('text', { class: 't-unarmed', 'data-key': 'unarmed', x: 4, y: passY + 11 }, 'loop not armed') : null,
       nextX ? s('path', { class: 't-next', d: `M${nextX} ${passY}l5 6l-5 6`, 'data-tip': `Next pass ${next > now ? `in ${span(Math.max(MINUTE, next - now))}` : 'due'}` }) : null));
 }
 

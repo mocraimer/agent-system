@@ -8,10 +8,10 @@ import { createGrant } from '../dist/core/authority.js';
 import { listRuns } from '../dist/core/run.js';
 import { card, FIXTURE_SLUG } from '../dist/console/testkit.js';
 import type { StoreFile } from '../src/console/file-store.js';
-import { consoleFixture, fixtureCards, JourneyAdapter, lastPass, OPERATOR, populatedStore, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
+import { consoleFixture, fixtureCards, JourneyAdapter, lastPass, OPERATOR, passesWithAGap, quickRuns, populatedStore, startConsole, stopConsole, type ConsoleFixture } from './console-fixture.js';
 
 /** `agentsys ui` over the populated store, after `seed` has put what it needs into the coordinator's state. */
-async function consoleOn(page: Page, run: (f: ConsoleFixture) => Promise<void>, seed?: (f: ConsoleFixture) => Promise<void>): Promise<void> {
+async function consoleOn(page: Page, run: (f: ConsoleFixture) => Promise<void>, seed?: (f: ConsoleFixture) => void | Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'console-views-'));
   const fixture = consoleFixture(root, populatedStore(), lastPass('progress', 'shape 2/2 produced'), fixtureCards());
   if (seed) {
@@ -109,6 +109,39 @@ test('time and improve draw a recorded run, and a mark opens it', async ({ page 
   }, oneRun);
 });
 
+test('time hatches a gap between recorded passes only, and says why a project has none', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    await page.getByRole('button', { name: '12 h', exact: true }).click();
+    await expect(page.locator('.t-unarmed')).toHaveText('loop not armed');
+    await expect(page.locator('.t-gap')).toHaveCount(0);
+  });
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    await page.getByRole('button', { name: '12 h', exact: true }).click();
+    // Nine hours before the first pass are in the range, and only the hole between passes is hatched.
+    await expect(page.locator('.t-gap')).toHaveCount(1);
+    await expect(page.locator('.t-unarmed')).toHaveCount(0);
+  }, passesWithAGap);
+});
+
+test('improve caps a column of runs that would overlap, and lists the settings run too few times', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await go(page, 'improve');
+    const stage = page.locator('#improve-view .imp-stage').first();
+    await expect(stage.locator('.more-marks')).toHaveText('+9', { timeout: 20_000 });
+    await expect(stage.locator('.imp-few')).toContainText('model-rare');
+    await expect(stage.locator('.imp-few')).not.toContainText('model-quick');
+    await expect(stage.locator('.counts li')).toHaveCount(1);
+    await expect(stage.getByText('no verdict from you yet')).toHaveCount(1);
+    await expect(page.locator('#improve-view')).not.toContainText('you said 0');
+    const boxes = await page.locator('#improve-view [data-dot] .vd').evaluateAll((marks) => marks.map((m) => m.getBoundingClientRect().toJSON() as DOMRect));
+    for (const [i, a] of boxes.entries()) {
+      for (const b of boxes.slice(i + 1)) expect(Math.abs(a.x + a.width / 2 - b.x - b.width / 2) >= 8 || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) >= 8).toBe(true);
+    }
+  }, quickRuns);
+});
+
 test('More keeps the coordinator’s controls: a grant is made and revoked, and any item’s record is found', async ({ page }) => {
   test.setTimeout(120_000);
   await consoleOn(page, async () => {
@@ -117,6 +150,12 @@ test('More keeps the coordinator’s controls: a grant is made and revoked, and 
       await expect(page.getByRole('heading', { name: heading })).toBeVisible();
       await noSideways(page);
     }
+    await go(page, 'more/start');
+    const card = (key: string) => page.locator(`.more-body > [data-key="${key}"]`).boundingBox();
+    const [start, started, jobs] = [await card('start'), await card('operations'), await card('jobs')];
+    expect(started!.y).toBe(start!.y);
+    expect(jobs!.width).toBeGreaterThan(start!.width * 1.9);
+    await go(page, 'more/permissions');
     await page.getByRole('button', { name: 'Create a grant' }).click();
     const fill = async (label: string, value: string) => page.getByLabel(label).fill(value);
     await fill('Repositories (comma-separated)', FIXTURE_SLUG);

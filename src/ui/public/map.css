@@ -17,6 +17,12 @@
 .stale .track, .stale .siding-track { stroke: var(--edge); opacity: .6; }
 .stale .depot { fill: var(--edge); }
 .unread .track { opacity: .3; }
+.unread .track, .station.unread i { animation: breathe 1.6s ease-in-out infinite; }
+.unarmed .track { stroke-width: 3; opacity: .45; }
+.unarmed .track.past { stroke-width: 2; }
+.unarmed .siding-track { stroke-width: 2; opacity: .45; }
+.unarmed .depot { opacity: .45; }
+.station.unarmed:not(.flagged, .passing, .paused) i { border-width: 2px; opacity: .55; }
 .stem { stroke: var(--you); stroke-width: 3; }
 .stem.held { stroke-width: 2; stroke-dasharray: 4 3; }
 
@@ -46,14 +52,13 @@
 .p-bad, .p-stall { fill: var(--bad); }
 .p-hit { fill: transparent; }
 .stall-line { font-size: 16px; font-weight: 700; color: var(--bad-text); line-height: 1.2; }
-.loop-line, .store-line { font-size: 14px; white-space: nowrap; }
+.loop-line, .store-line { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .store-line { color: var(--mute); }
 .loop-line.off { font-weight: 700; }
 .store-line.bad { color: var(--bad-text); font-weight: 700; }
 .head-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
-.siding { display: flex; align-items: center; gap: 5px; }
+.siding { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .siding-label { font-size: 12px; color: var(--mute); border-bottom: 4px solid var(--line); line-height: 1.1; }
-.more-count { font-size: 12px; color: var(--mute); }
 .wide-strip { position: absolute; }
 .wide-strip p { margin-bottom: 6px; font: 500 14px var(--cond); color: var(--mute); }
 
@@ -131,7 +136,16 @@
 .tag { position: absolute; z-index: 4; transform: translateX(-50%); padding: 0 4px; border-radius: 3px; background: var(--ground); font: 700 12.5px var(--cond); color: var(--run); white-space: nowrap; pointer-events: none; }
 .tag.lost { color: var(--you-text); }
 .tag.uncertain { color: var(--mute); }
-.more-runs { position: absolute; z-index: 5; transform: translateX(-50%); padding: 0 8px; border-radius: 10px; background: var(--run-soft); color: var(--run); font: 700 13px var(--cond); }
+.fold-runs { border: 1.5px dashed var(--edge); border-radius: 9px; background: var(--ground); padding: 0 7px; min-height: 20px; color: var(--mute); font: 700 12.5px/1.25 var(--cond); }
+.fold-runs.lost { border-color: var(--you); color: var(--you-text); }
+.fold-runs:hover { background: var(--sunk); }
+.fold-runs[data-on-line] { position: absolute; z-index: 5; transform: translateX(-50%); width: max-content; }
+.stop-body .fold-runs { align-self: flex-start; min-height: 30px; }
+.pop-away h3 { margin: 0; padding-bottom: 2px; border-bottom: 1px solid var(--faint); font: 700 14px var(--cond); color: var(--mute); }
+.pop-away { display: flex; flex-direction: column; flex: none; }
+.pop-run.uncertain { color: var(--mute); }
+.pop-run.lost { color: var(--you-text); }
+.pop-run span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------------------------------------------------------------- queue, blocked, paused, stalled */
 .queue { position: absolute; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 19px; padding: 2px 4px; border-radius: 9px; transform: translateX(-50%); }
@@ -215,7 +229,7 @@
 .key-card dd { margin: 0; line-height: 1.3; }
 .flag.sample { position: static; width: 130px; pointer-events: none; }
 .station.sample { position: static; margin: 0; }
-.queue.sample, .barrier.sample, .more-runs.sample { position: static; transform: none; }
+.queue.sample, .barrier.sample { position: static; transform: none; }
 .key-card .cap { width: 76px; }
 .key-glyphs { display: flex; gap: 6px; }
 .key-card .key-glyphs .cap { width: 62px; }
@@ -224,6 +238,7 @@
 .key-bars .past { position: static; width: 26px; }
 .key-line .track { stroke-width: 11; }
 .key-line .track.past { stroke-width: 3; }
+.key-unarmed { stroke: var(--line); stroke-width: 3; opacity: .45; }
 .key-card .spinner { animation: none; }
 
 /* ---------------------------------------------------------------- the station card */
@@ -281,6 +296,8 @@
 .stop-row:last-child::before { bottom: calc(100% - 22px); }
 .stop-row.beyond::before { left: 19px; width: 3px; background: repeating-linear-gradient(var(--line) 0 8px, transparent 8px 13px); }
 .stop-row .station { position: relative; margin: 0; width: 44px; height: 44px; align-self: start; }
+.strip-line.unarmed .stop-row::before { left: 19px; width: 3px; opacity: .45; }
+.strip-line.unarmed .station:not(.flagged, .passing, .paused) i { border-width: 2px; opacity: .55; }
 .stop-body { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; padding: 12px 8px 8px 4px; }
 .stop-name { display: flex; align-items: center; gap: 8px; font: 600 16px var(--cond); }
 .stop-row.beyond .stop-name { color: var(--mute); font-weight: 500; }

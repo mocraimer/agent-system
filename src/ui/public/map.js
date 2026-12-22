@@ -3,7 +3,7 @@
  * server said is where; it decides nothing about what anything means.
  */
 import { age, clamp, clock, h, HOUR, initial, MINUTE, s, since, span } from './draw.js';
-import { askWords, capsuleFace, flagFace, itemNumber, passStrip, runName, runTimes, runWord, spinner } from './marks.js';
+import { askWords, capsuleFace, flagFace, foldedMark, itemNumber, passStrip, runName, runTimes, runWord, spinner, splitRuns } from './marks.js';
 
 export const lineClass = (index) => `l${index % 6}`;
 export const NARROW = 700;
@@ -68,14 +68,14 @@ const quietLine = (project) => project.store.state !== 'none' && project.records
 
 export function otherRuns(project, index, now) {
   if (!project.otherRuns.length) return null;
-  const shown = project.otherRuns.slice(0, 2);
+  const { shown, folded } = splitRuns(project.otherRuns);
   return h('span', { class: 'siding' },
     h('span', { class: `siding-label ${lineClass(index)}`, 'data-tip': 'Runs no stage claims, such as an approved task or a CI repair' }, 'other'),
     shown.map((run) => h('button', {
       class: `cap small ${run.state}`, type: 'button', 'data-key': `run-${run.id}`, 'data-act': 'run', 'data-project': project.id, 'data-run': run.id,
       'aria-label': runName(run, now), 'data-tip': run.title || runName(run, now),
     }, capsuleFace(run, now))),
-    project.otherRuns.length > 2 ? h('span', { class: 'more-count' }, `+${project.otherRuns.length - 2}`) : null);
+    folded.map((mark) => foldedMark(project, 'other', mark)));
 }
 
 export function faultFlag(project, now) {
@@ -97,7 +97,7 @@ export function headRows(project, index, now, { strip, width, compact, onMap, li
     h('div', { class: 'name-row', 'data-key': 'name' },
       bullet(project, index), h('h2', { dir: 'auto', 'data-tip': link ? `Open ${project.repo}` : project.repo },
         link ? h('button', { class: 'project-link', type: 'button', 'data-key': `open-${project.id}`, 'data-go': `project/${encodeURIComponent(project.id)}`, 'aria-label': `Open project ${project.name}` }, project.name) : project.name),
-      project.store.refreshing ? spinner('Reading the store now') : null),
+      project.records === 'reading' ? spinner('Reading the records') : project.store.refreshing ? spinner('Reading the store now') : null),
     strip ? passStrip(project.passes, width, compact ? 24 : 34, { label: stripLabel(project), key: 'strip' }) : null,
     stall ? h('p', { class: 'stall-line', 'data-key': 'stall', 'data-tip': stall.because }, stallWords(stall)) : null,
     onMap && project.records === 'reading' ? null : h('p', { class: `loop-line${loop.off ? ' off' : ''}`, 'data-key': 'loop', 'data-tip': project.loop.lastPass?.because },
@@ -123,9 +123,9 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
 
   const compact = col < 100;
   const width = compact ? Math.min(col - 2, 74) : Math.min(94, col - 10);
-  const runs = [...st.runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  const { shown: runs, folded } = splitRuns(st.runs);
   let cy = ty;
-  runs.slice(0, 3).forEach((run) => {
+  runs.forEach((run) => {
     const times = runTimes(run, now);
     // A narrow column says it shorter: the hint and the panel have the rest.
     const over = times.over && (col < 68 ? `+${span(times.elapsed - times.usual)}` : compact ? times.over.replace(' usual', '') : times.over);
@@ -140,12 +140,9 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
     y = cy + 19 + (word ? 19 : 0);
     cy += word ? WORD_ROW : RUN_ROW;
   });
-  if (runs.length > 3) {
-    out.push(h('button', {
-      class: 'more-runs', type: 'button', 'data-key': key('more'), 'data-act': 'station', 'data-project': project.id, 'data-stage': st.stage,
-      style: { left: x, top: y }, 'aria-label': `${runs.length - 3} more runs at ${st.stage} on ${project.name}`,
-    }, `+${runs.length - 3}`));
-    y += 22;
+  for (const mark of folded) {
+    out.push(foldedMark(project, st.stage, mark, { 'data-on-line': 'true', style: { left: x, top: y, 'max-width': col - 2 } }));
+    y += col < 92 ? 34 : 23;
   }
   if (st.paused) {
     out.push(h('span', { class: 'paused-tag', 'data-key': key('paused'), style: { left: x, top: y }, 'data-tip': `Paused by ${st.paused.by}` }, 'paused'));
@@ -303,7 +300,8 @@ function lane(project, index, geo, top, height, now, ctx) {
   const roof = top + Math.round(spare * 0.5);
 
   const unread = project.records === 'reading' || project.store.state === 'none';
-  const state = `${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${unread ? ' unread' : ''}`;
+  // A line with no loop armed for it is drawn pale: nothing runs there by itself.
+  const state = `${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${unread ? ' unread' : ''}${project.loop.state === 'not-armed' ? ' unarmed' : ''}`;
   const depot = X(0) - col * 0.45;
   const beyond = stations.findIndex((st) => st.beyondStop);
   const stopX = beyond < 0 ? undefined : beyond === 0 ? depot + 8 : (X(beyond - 1) + X(beyond)) / 2 + 4;
@@ -319,7 +317,7 @@ function lane(project, index, geo, top, height, now, ctx) {
   // Runs beyond the first at a station take a siding off the line.
   stations.forEach((st, i) => {
     let y = 0;
-    const runs = [...st.runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).slice(0, 3);
+    const runs = splitRuns(st.runs).shown;
     runs.slice(1).forEach((_, n) => {
       const above = runTimes(runs[n], now);
       y += runWord(runs[n], above) || above.over ? WORD_ROW : RUN_ROW;
@@ -347,7 +345,9 @@ function lane(project, index, geo, top, height, now, ctx) {
 
   // The head: name, passes, and how the loop and the store are doing.
   const headWidth = LW - 24;
-  const extra = project.faults || project.otherRuns.length ? 30 : 0;
+  const others = splitRuns(project.otherRuns);
+  // What no stage claims wraps: about two capsules to a row, and a folded mark on its own.
+  const extra = (project.faults || project.otherRuns.length ? 30 : 0) + 26 * Math.max(0, Math.ceil(others.shown.length / 2) - 1) + (others.shown.length ? 26 * others.folded.length : 0);
   const headHeight = 30 + (wide ? 0 : compact ? 27 : 41) + (project.loop.stall ? (compact ? 20 : 23) : 0) + 44 + extra;
   const headTop = clamp(ty - 15, top + 4, Math.max(top + 4, top + height - headHeight - 4));
   html.push(h('div', {
@@ -362,7 +362,7 @@ function lane(project, index, geo, top, height, now, ctx) {
     const passing = project.loop.state === 'in-pass' && project.loop.stagesNow.includes(st.stage);
     const selected = ctx.selected?.project === project.id && ctx.selected.stage === st.stage;
     const flag = st.pile ? ' flagged' : st.held ? ' flagged held' : '';
-    const covered = st.runs.length ? ' covered' : '';
+    const covered = splitRuns(st.runs).shown.length ? ' covered' : '';
     html.push(h('button', {
       class: `station ${state}${st.beyondStop ? ' beyond' : ''}${st.paused ? ' paused' : ''}${passing ? ' passing' : ''}${selected ? ' selected' : ''}${flag}${covered}`,
       type: 'button', 'data-key': `station-${project.id}-${st.stage}`, 'data-act': 'station', 'data-project': project.id, 'data-stage': st.stage,

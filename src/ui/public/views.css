@@ -129,6 +129,11 @@
 .imp-stage ul { margin: 0; padding: 0; list-style: none; }
 .imp-older { margin-top: 6px; padding: 2px 12px; border-radius: 11px; background: var(--sunk); font: 700 13px var(--cond); color: var(--mute); }
 .imp-older:hover { color: var(--ink); }
+.more-marks { font: 700 11px var(--cond); fill: var(--mute); text-anchor: middle; }
+.imp-unsaid { margin: 4px 0 0; font: 500 13px var(--cond); color: var(--mute); }
+.imp-few h4 { margin: 10px 0 0; font: 700 13px var(--cond); color: var(--you-text); }
+.variant.few { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; padding: 4px 0; }
+.variant.few .variant-name { flex: 1; margin: 0; }
 .variant { padding: 8px 0 7px; border-bottom: 1px solid var(--rule); }
 .variant-name { display: flex; align-items: baseline; gap: 8px; font: 500 15px var(--cond); }
 .variant-name b { font-weight: 700; overflow-wrap: anywhere; }
@@ -153,12 +158,8 @@
 .vd.derived { fill: var(--raise); }
 .vd.rework-needed.derived { stroke: var(--you-text); }
 .vd.none { stroke: var(--edge); stroke-width: 2.2; fill: none; }
-.too-few { margin-left: 10px; font-weight: 700; color: var(--you-text); }
-.counts { display: flex; flex-wrap: wrap; gap: 0 16px; margin: 4px 0 0; font: 500 13px var(--cond); }
-.counts div { display: flex; gap: 6px; align-items: center; }
-.counts dt { color: var(--mute); }
-.counts dd { display: flex; gap: 8px; margin: 0; }
-.counts dd span { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; }
+.counts { display: flex; flex-wrap: wrap; gap: 0 14px; margin: 4px 0 0; padding: 0; list-style: none; font: 700 13px var(--cond); }
+.counts li { display: inline-flex; align-items: center; gap: 4px; }
 .proposal button { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; width: 100%; margin: 6px 0 0; padding: 6px 10px; border-radius: 7px; background: var(--you); color: var(--you-ink); text-align: left; font: 500 14px var(--cond); }
 .proposal b { font-weight: 700; }
 .proposal span { flex: 1; min-width: 10ch; overflow-wrap: anywhere; }
@@ -192,6 +193,7 @@
 .more-head .secondary { min-height: 34px; font-size: 14px; padding: 0 12px; }
 .more-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 14px; align-items: start; max-width: 1500px; margin: 0 auto; padding: 16px 20px 40px; }
 .more-body.records { grid-template-columns: minmax(0, 1fr); }
+.more-body > .block[data-key="jobs"] { grid-column: 1 / -1; }
 .block { display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border: 1px solid var(--faint); border-radius: 12px; background: var(--raise); }
 .block > h2 { font: 700 19px var(--cond); }
 .block > * { min-width: 0; }
@@ -343,5 +345,7 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-body.stacked .t-window .t-label { padding-top: 3px; }
 .t-body.stacked .t-window .t-label b { margin: 0 0 0 6px; }
 .t-lane { font: 500 12.5px var(--cond); fill: var(--mute); }
+.t-unarmed { font: 600 13px var(--cond); fill: var(--mute); }
+.t-reading { animation: breathe 1.6s ease-in-out infinite; }
 .t-fold summary { min-height: 30px; padding: 4px 0; font: 600 14px var(--cond); }
 .t-fold .t-filters { padding-top: 4px; }

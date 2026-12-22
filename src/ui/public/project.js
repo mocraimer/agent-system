@@ -7,7 +7,7 @@ import { api, post, projectPath } from './api.js';
 /* global window */
 import { age, clamp, h, HOUR, keep, s, span } from './draw.js';
 import { faultFlag, headRows, otherRuns } from './map.js';
-import { askWords, itemNumber, passStrip, runTimes, spinner } from './marks.js';
+import { askWords, capsuleFace, ENDED_AWAY, foldedMark, itemNumber, passStrip, runName, runTimes, spinner, splitRuns } from './marks.js';
 
 let ctx;
 let open;
@@ -213,7 +213,7 @@ function cardMarks(item, run, blocked, queued, now) {
   if (run) {
     const times = runTimes(run, now);
     list.push(h('span', { class: `mk run ${run.state}` }, run.state === 'working' ? h('i', { class: 'live-dot', 'aria-hidden': 'true' }) : null,
-      run.state === 'lost' ? 'lost' : run.state === 'quiet' ? 'quiet' : `running ${span(times.elapsed)}`));
+      run.state === 'lost' ? 'lost' : run.state === 'uncertain' ? 'end unknown' : run.state === 'quiet' ? 'quiet' : `running ${span(times.elapsed)}`));
   }
   if (item.ask && !item.held) list.push(h('span', { class: 'mk ask' }, askWords(item.ask).short || askWords(item.ask).verb));
   if (item.held) list.push(h('span', { class: 'mk held' }, 'held'));
@@ -238,7 +238,8 @@ function card(project, stage, item, context) {
   const { now, run, blocked, queued } = context;
   const waited = sinceOf(item) ? now - Date.parse(sinceOf(item)) : undefined;
   const marks = cardMarks(item, run, blocked, queued, now);
-  const opens = run ? { 'data-act': 'run', 'data-run': run.id }
+  // A run nobody knows the end of is history: its card still opens what the item asks.
+  const opens = run && run.state !== 'uncertain' ? { 'data-act': 'run', 'data-run': run.id }
     : item.action && item.station ? { 'data-act': 'pile', 'data-stage': stage, 'data-at': item.held ? 'held' : 'pile', 'data-ref': item.ref }
       : { 'data-act': 'record', 'data-ref': item.ref };
   return h('li', { 'data-key': item.ref },
@@ -289,17 +290,22 @@ function tierChips(project, stage, where) {
 
 function columns(project, now, small) {
   const items = open.view.board.items;
-  const runs = new Map(project.stations.flatMap((st) => st.runs).filter((r) => r.ref).map((r) => [r.ref, r]));
+  // An item with more than one run shows one that is going on.
+  const runs = new Map(project.stations.flatMap((st) => st.runs).filter((r) => r.ref)
+    .sort((a, b) => Number(ENDED_AWAY.has(b.state)) - Number(ENDED_AWAY.has(a.state))).map((r) => [r.ref, r]));
   // On a narrow screen the columns stack, so each shows a few and opens on request.
   const fits = small ? 5 : Math.max(2, Math.floor((open.room || 420) / CARD));
+  const idle = (item) => Number(!runs.has(item.ref) || ENDED_AWAY.has(runs.get(item.ref).state));
   return project.stations.map((st) => {
-    // Oldest first; what has no date comes last.
-    const here = items.filter((item) => item.station === st.stage).sort((a, b) => String(sinceOf(a) || '~').localeCompare(String(sinceOf(b) || '~')));
+    // What is being worked on first, and it is never folded away; then the oldest, what has no date last.
+    const here = items.filter((item) => item.station === st.stage).sort((a, b) => idle(a) - idle(b) || String(sinceOf(a) || '~').localeCompare(String(sinceOf(b) || '~')));
     const all = open.expanded.has(st.stage);
-    const shown = all || here.length <= fits ? here : here.slice(0, fits - 1);
+    const shown = all || here.length <= fits ? here : here.slice(0, Math.max(fits - 1, here.filter((item) => !idle(item)).length));
     return h('div', { class: `pj-column${here.length ? '' : ' empty'}`, 'data-key': st.stage, role: 'group', 'aria-label': `${st.stage}, ${here.length} item${here.length === 1 ? '' : 's'}` },
       small ? h('div', { class: `pj-column-head${st.beyondStop ? ' beyond' : ''}`, 'data-key': 'name' },
         h('h3', null, st.stage, ' ', h('span', null, here.length)),
+        uncarded(project, st, now),
+        splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
         tierChips(project, st.stage, 'col'), pauseButton(st, now, 'pause'), confirmPause(st)) : null,
       h('ul', { 'data-key': 'items' }, shown.map((item) => card(project, st.stage, item, {
         now, run: runs.get(item.ref), blocked: st.blocked.find((b) => b.ref === item.ref), queued: st.queued.includes(item.ref),
@@ -308,6 +314,16 @@ function columns(project, now, small) {
         ? h('button', { type: 'button', class: 'pj-more', 'data-key': 'more', 'data-do': 'expand', 'data-stage': st.stage, 'aria-expanded': all ? 'true' : 'false' }, all ? 'fold' : `+${here.length - shown.length}`)
         : null);
   });
+}
+
+/** The runs going on at a station that no card shows, each with its capsule, as on the map. */
+function uncarded(project, st, now) {
+  const items = open.view?.board.items;
+  if (!items) return null;
+  return splitRuns(st.runs).shown.filter((run) => !items.some((item) => item.ref === run.ref && item.station)).map((run) => h('button', {
+    class: `cap small ${run.state}`, type: 'button', 'data-key': `run-${run.id}`, 'data-act': 'run', 'data-project': project.id, 'data-run': run.id,
+    'aria-label': runName(run, now), 'data-tip': run.title || runName(run, now),
+  }, capsuleFace(run, now)));
 }
 
 /** One station of the large line, with its pause at it. */
@@ -322,6 +338,8 @@ function station(project, st, i, now, small) {
       type: 'button', class: `station${st.paused ? ' paused' : ''}${passing ? ' passing' : ''}${st.pile ? ' flagged' : ''}`, 'data-key': 'dot',
       'data-act': 'station', 'data-project': project.id, 'data-stage': st.stage, 'aria-label': `${st.stage} on ${project.name}${st.paused ? ', paused' : ''}`,
     }, h('i')),
+    small ? null : uncarded(project, st, now),
+    small ? null : splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
     small ? null : pauseButton(st, now, 'pause'),
     small ? null : confirmPause(st));
 }

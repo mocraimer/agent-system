@@ -1,6 +1,6 @@
 /* The narrow screen's map: each line turned on its side, one row per station. */
 import { age, h } from './draw.js';
-import { askWords, capsuleFace, itemNumber, runName, runTimes, runWord } from './marks.js';
+import { askWords, capsuleFace, foldedMark, itemNumber, runName, runTimes, runWord, splitRuns } from './marks.js';
 import { headRows, lineClass, oldestWaiting } from './map.js';
 
 function pileButton(project, st, at, now, oldestAt) {
@@ -35,13 +35,14 @@ function station(project, index, st, now, oldestAt) {
         stalled ? h('span', { class: 'stall-tag' }, `stalled ${stall.passes} passes`) : null),
       pileButton(project, st, 'pile', now, oldestAt),
       pileButton(project, st, 'held', now, oldestAt),
-      st.runs.map((run) => {
+      splitRuns(st.runs).shown.map((run) => {
         const times = runTimes(run, now);
         return h('div', { class: 'run-row', 'data-key': `row-${run.id}` },
           h('button', { class: `cap ${run.state}`, type: 'button', 'data-act': 'run', 'data-project': project.id, 'data-run': run.id, 'aria-label': runName(run, now) },
             capsuleFace(run, now)),
           h('span', { class: `run-note ${run.state}` }, runWord(run, times) || times.over || ''));
       }),
+      splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
       st.blocked.map((b) => h('button', { class: 'row-blocked', type: 'button', 'data-key': `b-${b.ref}`, 'data-act': 'station', 'data-project': project.id, 'data-stage': st.stage },
         `${itemNumber(b.ref)}: ${b.reason}`)),
       st.queued.length ? h('button', {
@@ -53,7 +54,7 @@ function station(project, index, st, now, oldestAt) {
 export function drawStrips({ width, projects, now }) {
   const oldestAt = oldestWaiting(projects)?.at;
   return projects.map((project, index) => h('section', {
-    class: `strip-line ${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}`, 'data-key': project.id, 'aria-label': project.name,
+    class: `strip-line ${lineClass(index)}${project.store.state === 'failed' ? ' stale' : ''}${project.loop.state === 'not-armed' ? ' unarmed' : ''}`, 'data-key': project.id, 'aria-label': project.name,
   },
   h('div', { class: 'line-head', 'data-key': 'head' }, headRows(project, index, now, { strip: true, width: Math.min(width - 32, 360) })),
   h('ol', { class: 'stops', 'data-key': 'stops' }, project.stations.map((st) => station(project, index, st, now, oldestAt)))));

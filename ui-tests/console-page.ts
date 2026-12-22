@@ -1,4 +1,5 @@
 /** How the browser tests open the console and get to a decision in it. */
+import type { FeedOptions } from '../src/console/feed.js';
 import { expect, type Page } from '@playwright/test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -65,6 +66,8 @@ export interface Setup {
   seed?: (f: ConsoleFixture) => void | Promise<void>;
   /** Do not wait for something to wait on you: the store is empty or cannot be read. */
   quiet?: boolean;
+  /** `inProcess` only: how the feed reads the coordinator, so a test can hold a read open. */
+  feed?: Partial<FeedOptions>;
 }
 
 /** `agentsys ui` itself over an invented store. Anything the page logs as an error fails the test. */
@@ -108,7 +111,7 @@ export async function inProcess(run: (f: ConsoleFixture, url: string, fake: Jour
   });
   // `agentsys ui` reads each store as it starts; in this process the test asks for that first read.
   await consoleCommands.view({ refresh: 'wait' });
-  const server = await startUiServer({ repoRoots: [root], commands, feed: feedOver(f.repo, consoleCommands) });
+  const server = await startUiServer({ repoRoots: [root], commands, feed: feedOver(f.repo, consoleCommands, setup.feed) });
   try {
     await setup.seed?.(f);
     await run(f, server.url, fake);

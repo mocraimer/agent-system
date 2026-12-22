@@ -1,6 +1,7 @@
 import { execFileSync, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { fixtureStoreConfig, SHA } from '../dist/loop/testkit.js';
 import {
@@ -8,6 +9,7 @@ import {
 } from '../dist/console/testkit.js';
 import { renderFaultMarker } from '../dist/loop/markers.js';
 import { Feed } from '../dist/console/feed.js';
+import type { FeedOptions } from '../src/console/feed.js';
 import type { ConsoleCommands } from '../src/console/commands.js';
 import type { ProjectConsole } from '../src/console/projects.js';
 import type { StoreSnapshot } from '../src/console/snapshot.js';
@@ -26,12 +28,13 @@ import type { UsageResult } from '../src/core/usage.js';
 export const OPERATOR = 'octocat';
 
 /** One project answered by commands in this process, so a test can inject its adapters or its store. */
-export const feedOver = (repoPath: string, commands: ConsoleCommands): Feed => new Feed({
+export const feedOver = (repoPath: string, commands: ConsoleCommands, options: Partial<FeedOptions> = {}): Feed => new Feed({
   projects: [{
     id: 'larkspur', name: 'larkspur', repo: FIXTURE_SLUG, repoPath, console: commands as unknown as ProjectConsole,
     failure: () => undefined, close: async () => undefined,
   }],
   armed: async () => [],
+  ...options,
 });
 export const STORE_CONFIG = fixtureStoreConfig({
   typeRows: ['| `type:bug` | 4 |', '| `type:chore` | 5 |'], defaultRung: 4,
@@ -235,3 +238,59 @@ export function journeyStore() {
 }
 
 export { comment };
+
+/** A run record written as the coordinator leaves it, for a state no dispatch in a test can reach. */
+function runRecord(f: ConsoleFixture, id: string, loop: { stage: string; item: string } | undefined, startedAt: number, model: string, more: object): void {
+  mkdirSync(join(f.state, 'runs'), { recursive: true });
+  const settings = { model, effort: 'low' };
+  writeFileSync(join(f.state, 'runs', `${id}.json`), JSON.stringify({
+    id, taskId: id, attempt: 1, repo: FIXTURE_SLUG, runtime: 'claude-local', startedAt: new Date(startedAt).toISOString(),
+    workClass: loop ? `loop-${loop.stage}` : 'ci-repair', runtimeDispatched: true, authority: { type: 'grant', id: 'grant_fixture', version: 1 },
+    limits: { maxAttempts: 2, maxConcurrentRuns: 1, maxPaidCallUsd: 0 }, profile: 'default', actions: ['review'],
+    settings: { requested: settings, resolved: settings, observed: settings }, ...(loop ? { loop: { ...loop, workType: 'chore' } } : {}), ...more,
+  }));
+}
+
+/**
+ * What months of running leave behind: fourteen runs nobody knows the end of, six
+ * of them at sweep and eight that no stage claims, two lost reviews, and one sweep
+ * that is going on.
+ */
+export function oldRuns(f: ConsoleFixture): void {
+  const day = 86_400_000;
+  for (let i = 0; i < 14; i++) {
+    const at = Date.now() - (40 + i * 6) * day;
+    runRecord(f, `run_unknown_${i}`, i < 6 ? { stage: 'sweep', item: `#${240 + i}` } : undefined, at, 'model-sweep', { status: 'remote-uncertain' });
+  }
+  for (let i = 0; i < 2; i++) {
+    runRecord(f, `run_lost_${i}`, { stage: 'review', item: `PR #${40 + i}` }, Date.now() - (3 + i) * day, 'model-sweep', { status: 'running', dispatchOwner: { host: hostname(), pid: 4_194_303 } });
+  }
+  runRecord(f, 'run_going', { stage: 'sweep', item: '#200' }, Date.now() - 600_000, 'model-sweep', { status: 'running', dispatchOwner: { host: hostname(), pid: process.pid } });
+}
+
+/** Twelve sweeps that ended within seconds on one setting, and a setting run once. */
+export function quickRuns(f: ConsoleFixture): void {
+  mkdirSync(join(f.state, 'scorecards'), { recursive: true });
+  const at = Date.now() - 3_600_000;
+  const one = (id: string, model: string, ms: number): void => {
+    const ended = new Date(at + ms).toISOString();
+    runRecord(f, id, { stage: 'sweep', item: '#636' }, at, model, { status: 'completed', endedAt: ended, timing: { dispatchStartedAt: new Date(at).toISOString(), providerEndedAt: ended } });
+    const settings = { model, effort: 'low' };
+    writeFileSync(join(f.state, 'scorecards', `card_${id}.json`), JSON.stringify(card(`card_${id}`, { stage: 'sweep', item: '#636', workType: 'chore' }, {
+      repo: FIXTURE_SLUG, runIds: [id], createdAt: new Date(at).toISOString(), settings: { requested: settings, resolved: settings, observed: settings },
+    })));
+  };
+  for (let i = 0; i < 12; i++) one(`run_quick_${i}`, 'model-quick', 2000);
+  one('run_rare', 'model-rare', 600_000);
+}
+
+/** A loop that was off for an hour and a half of the last three: a pass every ten minutes on both sides. */
+export function passesWithAGap(f: ConsoleFixture): void {
+  const dir = join(f.state, 'loop', FIXTURE_SLUG.replace(/[^A-Za-z0-9._-]+/g, '_'));
+  mkdirSync(dir, { recursive: true });
+  const lines = [170, 160, 150, 60, 50, 40, 30, 20, 10].flatMap((ago, i) => [
+    `pass pass_${i} on ${FIXTURE_SLUG} started ${new Date(Date.now() - ago * 60_000).toISOString()}`,
+    `pass pass_${i}: idle-empty — no runnable work`,
+  ]);
+  writeFileSync(join(dir, 'passes.log'), `${lines.join('\n')}\n`);
+}
