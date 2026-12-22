@@ -549,7 +549,7 @@ describe('what is saved, and for whom', () => {
       box.cleanup(); fixture();
       const bin = join(box.root, 'bin');
       mkdirSync(bin);
-      writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff-tree "*) ${short};; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff-tree "*" --output="*) ${short};; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
       const t = setup((dir) => { edit(dir); writeFileSync(join(dir, 'long.txt'), 'a line\n'.repeat(2000)); return REPLY; });
       process.env['PATH'] = `${bin}:${path}`;
       let said: string;
