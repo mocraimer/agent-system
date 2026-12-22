@@ -12,7 +12,7 @@ import type { Comment, Store } from '../loop/github.js';
 import type { IssueFact } from './snapshot.js';
 import {
   carries, loopComment, loopText, loopTexts, loopWords, markerAt, newestReview, openingOf, parseFaultMarker, parseReviewMarkers, reviewMatchesBody, shapeFingerprint, wholeBody,
-  ticketOf,
+  ticketOf, isBookkeeping, isClaimText, SHAPE_QUESTIONS_MARKER, withoutMarkers,
 } from '../loop/markers.js';
 import type { LoopText } from '../loop/markers.js';
 import { promptDigest } from '../loop/prompts.js';
@@ -101,6 +101,11 @@ export interface InspectView {
     prompt?: { template: string; digest: string; short: string };
   }>;
   review?: { commentId: number; marker: string; text: string };
+  /** For ask `answer`: the shape review's questions, or what was written with the escalation. */
+  question?: { text: string; at: string };
+  /** For a fault notice the loop opened: what it says. */
+  fault?: { text: string };
+  /** `text` is for reading: the loop's hidden markers are taken out. */
   evidence: Array<{ kind: 'proposal' | 'assessment' | 'review'; text: string; commentId: number; createdAt: string; current: boolean | null; fingerprint?: string; head?: string }>;
   itemAge?: string;
   /** Token binds an offered action to the exact facts displayed in Inspect. */
@@ -459,10 +464,11 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
           review: {
             commentId: reviewComment.id,
             marker: `findings=${marker.findings} independent=${marker.independent ? 'yes' : 'no'} sha=${marker.sha.slice(0, 8)}${marker.reviewer ? ` reviewer=${marker.reviewer}` : ''}`,
-            text: reviewSummary(reviewComment.body).slice(0, 20_000),
+            text: withoutMarkers(reviewSummary(reviewComment.body)).slice(0, 20_000),
           },
         } : {}),
-        evidence,
+        evidence: evidence.map((entry) => ({ ...entry, text: withoutMarkers(entry.text) })),
+        ...waitingText(item, r),
         ...itemAge(item, r),
         ...(!r.board.stale && r.snapshot && item.action ? { actionToken: actionToken(item, r) } : {}),
         attempts: runs,
@@ -667,6 +673,35 @@ function evidenceFor(item: BoardItem, read: BoardRead): InspectView['evidence'] 
       ...(fingerprint ? { fingerprint } : {}) };
   }) : [];
   return [...proposal, ...assessment];
+}
+
+/** A comment this near the `escalated` label was written with it. */
+const WITH_LABEL = { before: 10 * 60_000, after: 5 * 60_000 };
+
+/**
+ * The text a waiting item is about, from what the loop's account wrote and nobody else's. An
+ * escalation has no marker of its own, so it is the newest comment written around the label;
+ * with none there, nothing is offered as one.
+ */
+function waitingText(item: BoardItem, read: BoardRead): Pick<InspectView, 'question' | 'fault'> {
+  if (item.kind !== 'issue' || read.board.stale) return {};
+  const issue = read.snapshot?.issues.find((i) => i.number === item.number);
+  if (!issue) return {};
+  const account = read.snapshot!.account;
+  if (item.ask === 'read-fault') {
+    const own = loopText(issue, account);
+    return own ? { fault: { text: withoutMarkers(own.body) } } : {};
+  }
+  if (item.ask !== 'answer') return {};
+  const comments = loopTexts(issue.comments, account);
+  const labelled = Date.parse(item.since ?? '');
+  const found = issue.labels.includes('escalated')
+    ? comments.filter((c) => {
+      const after = Date.parse(c.createdAt) - labelled;
+      return after >= -WITH_LABEL.before && after <= WITH_LABEL.after && !isClaimText(c, read.rules) && !isBookkeeping(c);
+    }).at(-1)
+    : comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).at(-1);
+  return found ? { question: { text: withoutMarkers(found.body).slice(0, 20_000), at: found.createdAt } } : {};
 }
 
 /** A marked comment is evidence, not an instruction. Check the target repo's queue decision

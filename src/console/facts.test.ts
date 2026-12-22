@@ -220,7 +220,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.match(placed(b, 'PR #101').because, /never reviewed/);
     assert.match(placed(b, 'PR #102').because, /review pending: the newest review is at/);
     assert.equal(placed(b, 'PR #103').column, 'In review');
-    assert.match(placed(b, 'PR #103').because, /findings=2 independent=yes sha=[0-9a-f]{8}; fix round 1 next/);
+    assert.match(placed(b, 'PR #103').because, /^2 findings, reviewed by the other family, at [0-9a-f]{8}; fix round 1 next$/);
   });
 
   it('a fix that waits for a new grant needs a person, on the pull request only, and one that waits for nothing does not', () => {
@@ -233,7 +233,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
     const held = placed(on(), 'PR #103');
     assert.equal(held.column, 'Needs you');
     assert.match(held.waitsFor ?? '', /^a new grant: `auto` does not cover ticket #3 as it is now/);
-    assert.match(held.because, /findings=2.*ticket #3: the body was changed by outsider at 2026-09-10T13:00:00Z.*remove `auto` and apply it again/);
+    assert.match(held.because, /^2 findings.*ticket #3: the body was changed by outsider at 2026-09-10T13:00:00Z.*remove `auto` and apply it again/);
     assert.equal(placed(on(), '#3').column, 'not in play', 'listed once');
     for (const [name, b] of [
       ['nothing changed', on({ edits: [] })],
@@ -289,8 +289,8 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.equal(item.action, 'open');
     assert.match(item.waitsFor ?? '', /merge/);
     assert.match(item.because, /findings accepted/);
-    assert.match(item.because, /findings=3/);
-    assert.doesNotMatch(item.because, /clean|pushed nothing|fix round cap|findings=0/);
+    assert.match(item.because, /3 findings/);
+    assert.doesNotMatch(item.because, /clean|pushed nothing|fix round cap|0 findings/);
 
     const moved = placed(board(snapshot({ pulls: [pull(101, { headRefOid: SHA('new-head'), comments })] })), 'PR #101');
     assert.equal(moved.column, 'In review');
@@ -392,7 +392,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
     }));
     assert.equal(placed(b, 'PR #101').column, 'Ready to merge');
     assert.equal(placed(b, 'PR #101').action, 'merge');
-    assert.match(placed(b, 'PR #101').because, /findings=0 independent=yes sha=[0-9a-f]{8}; checks green, mergeable; stop-line 5 reaches dev/);
+    assert.match(placed(b, 'PR #101').because, /^0 findings, reviewed by the other family, at [0-9a-f]{8}; checks green, mergeable; stop-line 5 reaches dev$/);
     assert.equal(placed(b, 'PR #102').column, 'Needs you');
     assert.equal(placed(b, 'PR #102').action, 'open', 'below its stop-line the merge stage cannot merge it, so the console does not offer to');
     assert.match(placed(b, 'PR #102').because, /stop-line 3 stops below dev/);
@@ -802,5 +802,44 @@ describe('a placement says in structured fields where the work is, what is asked
     const b = board(snapshot({ issues: [issue(3, { labels: ['escalated'] })] }),
       { coordinator: coordinator({ scorecards: [card('card_a', { stage: 'shape', item: '#3', workType: 'bug', escalated: true })] }) });
     assert.equal(placed(b, '#3').station, 'shape');
+  });
+});
+
+describe('a placement carries the marks of its pull request and its own stop-line', () => {
+  const head = SHA('h');
+  const spent = comment(signedFixMarker({ round: 1, from: SHA('r1'), to: head }));
+
+  it('gives the review, the fix rounds against the cap, and the checks as they were read', () => {
+    const b = board(snapshot({
+      issues: [issue(1, { labels: ['type:bug'] })],
+      pulls: [pull(101, { headRefName: 'ticket/1', headRefOid: head, checks: 'pending', comments: [spent, review(head, 2)] })],
+    }));
+    assert.deepEqual(placed(b, 'PR #101').marks, { findings: 2, independent: true, reviewer: 'model·high', rounds: { used: 1, allowed: 2 }, checks: 'running' });
+    assert.match(placed(b, 'PR #101').because, /^2 findings, reviewed by the other family/);
+  });
+
+  it('says nothing about a review that does not cover the head, or the description', () => {
+    const b = board(snapshot({ pulls: [
+      pull(101, { headRefOid: head, comments: [review(SHA('older'), 0)] }),
+      pull(102, { headRefOid: head, body: 'changed since', comments: [review(head, 0)] }),
+    ] }));
+    for (const ref of ['PR #101', 'PR #102']) assert.deepEqual(placed(b, ref).marks, { rounds: { used: 0, allowed: 2 }, checks: 'passing' }, ref);
+  });
+
+  it('counts no rounds on a pull request the loop did not open and has not fixed', () => {
+    const b = board(snapshot({ pulls: [pull(101, { headRefName: 'topic', headRefOid: head, comments: [review(head, 1, false)] })] }));
+    assert.deepEqual(placed(b, 'PR #101').marks, { findings: 1, independent: false, reviewer: 'model·high', checks: 'passing' });
+    assert.equal(placed(b, 'PR #101').stopAfter, 'review');
+  });
+
+  it('names the stage its own stop-line reaches, and none where the ticket or the line is unknown', () => {
+    const b = board(snapshot({
+      issues: [issue(1, { labels: ['type:bug'] }), issue(2, { labels: ['type:chore'] }), issue(3, { labels: ['effort'] })],
+      pulls: [pull(101, { headRefName: 'ticket/1' }), pull(102, { headRefName: 'ticket/2' }), pull(109, { headRefName: 'ticket/9' }), pull(110, { isDraft: true })],
+    }));
+    const stop = (ref: string) => placed(b, ref).stopAfter;
+    assert.deepEqual([stop('PR #101'), stop('PR #102')], [stop('#1'), stop('#2')]);
+    assert.notEqual(stop('#1'), stop('#2'));
+    assert.deepEqual([stop('#3'), stop('PR #109'), stop('PR #110')], [undefined, undefined, undefined]);
   });
 });

@@ -10,7 +10,8 @@ import { resolveStopLine, shapeGrants } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
 import type { Freshness } from './reader.js';
 import type { IssueFact, PullFact, SnapshotRead } from './snapshot.js';
-import type { Ask } from './live.js';
+import type { Ask, ItemMarks } from './live.js';
+import { pullMarks, reviewWords, stopStage } from './marks.js';
 import type { StageName } from '../loop/types.js';
 import type { VerdictRecord } from './verdicts.js';
 import { derivationContext, verdictsFor } from './verdicts.js';
@@ -59,6 +60,10 @@ export interface BoardItem {
   since?: string;
   /** The operator's HUMAN hold is on it. */
   held?: true;
+  /** A pull request's review, fix rounds and checks. */
+  marks?: ItemMarks;
+  /** The furthest stage the loop takes this item to by itself. */
+  stopAfter?: StageName;
   url: string;
 }
 
@@ -130,6 +135,7 @@ export interface BoardInput {
 
 const DEV_RUNG = 'dev';
 const FIX_RUNG = 'clean';
+const MERGEABLE_WORDS: Record<PullFact['mergeable'], string> = { MERGEABLE: 'mergeable', CONFLICTING: 'merge conflicts', UNKNOWN: 'mergeability not known yet' };
 const TRACKING_LABEL = 'effort';
 
 /** Which stage's task ids belong to an item, so a run in flight can be matched to it. */
@@ -246,6 +252,30 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
   return { column: 'not in play', because: proposal ? 'proposal stale: the body changed since; queued for the shape stage' : 'no proposal yet; queued for the shape stage', ...at('shape', undefined, issue.createdAt) };
 }
 
+/** The newest description repair the operator attested for this head. */
+function attestedDescription(input: BoardInput, pr: PullFact) {
+  return input.coordinator.scorecards.filter((c) => c.repo === input.read.snapshot?.repo)
+    .flatMap((c) => c.attestedDeliveries ?? (c.loop?.attestedDelivery ? [c.loop.attestedDelivery] : []))
+    .filter((d) => d.kind === 'description' && d.pr === pr.number && d.head === pr.headRefOid)
+    .sort((a, b) => b.at.localeCompare(a.at))[0];
+}
+
+/** Fix rounds spent, as the fix stage counts them. */
+const roundsSpent = (input: BoardInput, pr: PullFact): number =>
+  Math.max(fixRounds(loopTexts(pr.comments, input.read.snapshot?.account)).length, attestedDescription(input, pr)?.round ?? 0);
+
+/** The loop's own pull requests carry the ticket's stop-line; on any other it only reviews. */
+function pullExtras(pr: PullFact, input: BoardInput, fixCap: number | undefined, station: StageName | undefined): Pick<BoardItem, 'marks' | 'stopAfter'> {
+  const ticket = ticketOf(pr);
+  const issue = ticket !== undefined ? [...(input.read.snapshot?.issues ?? []), ...(input.read.snapshot?.referencedIssues ?? [])].find((i) => i.number === ticket) : undefined;
+  const used = roundsSpent(input, pr);
+  const stopAfter = !station ? undefined : !ticket ? 'review' : issue ? stopStage(input.policy, issue.labels) : undefined;
+  return {
+    marks: pullMarks(pr, loopTexts(pr.comments, input.read.snapshot?.account), fixCap !== undefined && (ticket || used > 0) ? { used, allowed: fixCap } : undefined),
+    ...(stopAfter ? { stopAfter } : {}),
+  };
+}
+
 function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined): Placement {
   const head = pr.headRefOid;
   const short = head.slice(0, 8);
@@ -274,10 +304,7 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
     && (ticket || !(pr.labels ?? []).includes(REVIEW_AGAIN_LABEL))
     ? { column: 'Needs you', waitsFor: 'a person: the loop cannot review this head', action: 'open', because: `carries ${STATUS_NEEDS_HUMAN}; its status comment says why. ${because}`, ...at('review', 'look', reviewedAt) }
     : { column: 'In review', because, ...at('review', undefined, reviewedAt) });
-  const attested = input.coordinator.scorecards.filter((c) => c.repo === input.read.snapshot?.repo)
-    .flatMap((c) => c.attestedDeliveries ?? (c.loop?.attestedDelivery ? [c.loop.attestedDelivery] : []))
-    .filter((d) => d.kind === 'description' && d.pr === pr.number && d.head === head)
-    .sort((a, b) => b.at.localeCompare(a.at))[0];
+  const attested = attestedDescription(input, pr);
   if (review && markerAt(review, head) && !reviewMatchesBody(review, pr.body ?? '', true)) {
     return awaitsReview(`The review does not establish it covers the current description at ${short}; an independent review of these bytes is needed. This is not a clean review.`);
   }
@@ -296,14 +323,13 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
     return awaitsReview(review ? `review pending: the newest review is at ${review.sha.slice(0, 8)}, the head is ${short}` : `review pending: never reviewed (head ${short})`);
   }
   const accepted = findingsAcceptedAt(comments, head);
-  const marker = `findings=${review.findings} independent=${review.independent ? 'yes' : 'no'} sha=${review.sha.slice(0, 8)}${accepted ? '; findings accepted by the operator for this head' : ''}`;
+  const marker = `${reviewWords(review)}${accepted ? '; findings accepted by the operator for this head' : ''}`;
   if (review.findings > 0 && !accepted && (pr.labels ?? []).includes(ACCEPT_FINDINGS_LABEL)) {
     return { column: 'In review', because: `${marker}; acceptance instruction has not been pinned to this head by the loop`, ...at('fix', undefined, reviewedAt) };
   }
   if (review.findings > 0 && !accepted) {
-    const rounds = fixRounds(comments);
-    const roundCount = Math.max(rounds.length, attested?.round ?? 0);
-    const last = rounds[rounds.length - 1];
+    const roundCount = roundsSpent(input, pr);
+    const last = fixRounds(comments).at(-1);
     if (!ticket) return { column: 'Needs you', waitsFor: 'its author to fix the findings', action: 'open', because: `${marker}; not a pull request the loop opened`, ...at('fix', 'look', reviewedAt) };
     if (last && head.toLowerCase().startsWith(last.from.toLowerCase()) && last.from === last.to && (attested?.round ?? 0) <= last.round) {
       return { column: 'Needs you', waitsFor: 'a person: the last fix pushed nothing', action: 'open', because: `${marker}; round ${last.round} left the head at ${short}`, ...at('fix', 'look', reviewedAt) };
@@ -328,12 +354,12 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
   const stop = resolveStopLine(input.policy, ticket ? issue?.labels ?? [] : []);
   const loopMerges = Boolean(ticket) && devRung !== undefined && stop.rung >= devRung;
   if (pr.checks === 'pending' || pr.checks === 'none' || pr.mergeable !== 'MERGEABLE') {
-    return { column: 'In review', because: `${marker}; checks ${pr.checks}, mergeable ${pr.mergeable.toLowerCase()}`, ...at(loopMerges ? 'merge' : 'review', undefined, reviewedAt) };
+    return { column: 'In review', because: `${marker}; checks ${pr.checks}, ${MERGEABLE_WORDS[pr.mergeable]}`, ...at(loopMerges ? 'merge' : 'review', undefined, reviewedAt) };
   }
   if (loopMerges) {
     return {
       column: 'Ready to merge', waitsFor: 'the merge stage, on the next pass or now', action: 'merge',
-      because: `${marker}; checks green, mergeable; stop-line ${stop.rung} reaches ${DEV_RUNG} (${stop.line})`,
+      because: `${marker}; checks green, mergeable; stop-line ${stop.rung} reaches ${DEV_RUNG}`,
       ...at('merge', 'merge', reviewedAt),
     };
   }
@@ -378,13 +404,17 @@ export function buildBoard(input: BoardInput): Board {
     const base = `https://github.com/${snapshot.repo}`;
     for (const issue of [...snapshot.issues].sort((a, b) => a.number - b.number)) {
       const ref = `#${issue.number}`;
-      items.push({ ref, kind: 'issue', number: issue.number, title: issue.title, ...(issue.createdAt ? { createdAt: issue.createdAt } : {}), ...(issue.updatedAt ? { updatedAt: issue.updatedAt } : {}), ...withLostRun(input, 'issue', issue.number, placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls)), cards: cardsFor(coordinator.scorecards, ref), url: `${base}/issues/${issue.number}` });
+      const placed = withLostRun(input, 'issue', issue.number, placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls));
+      const stopAfter = placed.station ? stopStage(policy, issue.labels) : undefined;
+      items.push({ ref, kind: 'issue', number: issue.number, title: issue.title, ...(issue.createdAt ? { createdAt: issue.createdAt } : {}), ...(issue.updatedAt ? { updatedAt: issue.updatedAt } : {}), ...placed, ...(stopAfter ? { stopAfter } : {}), cards: cardsFor(coordinator.scorecards, ref), url: `${base}/issues/${issue.number}` });
     }
     for (const pr of [...snapshot.pulls].sort((a, b) => a.number - b.number)) {
       const ref = `PR #${pr.number}`;
       const ticket = ticketOf(pr);
       const cards = [...cardsFor(coordinator.scorecards, ref), ...(ticket !== undefined ? cardsFor(coordinator.scorecards, `#${ticket}`).filter((id) => id.startsWith('card_loop-sweep-')) : [])];
-      items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...withLostRun(input, 'pull', pr.number, placePull(pr, input, Number.isInteger(fixCap) ? fixCap : undefined)), cards, url: `${base}/pull/${pr.number}` });
+      const cap = Number.isInteger(fixCap) ? fixCap : undefined;
+      const placed = withLostRun(input, 'pull', pr.number, placePull(pr, input, cap));
+      items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...placed, ...pullExtras(pr, input, cap, placed.station), cards, url: `${base}/pull/${pr.number}` });
     }
   }
   const counts = { Working: 0, 'Needs you': 0, 'In review': 0, 'Ready to merge': 0, 'not in play': 0 } as Record<Column, number>;

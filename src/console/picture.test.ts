@@ -3,11 +3,11 @@ import { describe, it } from 'node:test';
 import type { Reservation, SubscriptionPolicy } from '../core/admission.js';
 import type { RunRecord } from '../core/run.js';
 import type { UsageReading, UsageWindow } from '../core/usage.js';
-import { renderFaultMarker, renderFixMarker, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
+import { renderFaultMarker, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
 import { NEEDS_HUMAN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import { parseStoreConfig } from '../loop/policy.js';
 import type { StageReport } from '../loop/supervisor.js';
-import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
+import { fixtureStoreConfig, SHA, signedFixMarker } from '../loop/testkit.js';
 import { buildBoard } from './facts.js';
 import type { ProjectPicture, StationPicture } from './live.js';
 import type { ProjectInput, RunFact } from './picture.js';
@@ -71,7 +71,7 @@ function everything(): StoreSnapshot {
       issue(4, { assignees: ['someone-else'] }),
       issue(5, { labels: [NEEDS_HUMAN_LABEL], comments: [comment(`${SHAPE_QUESTIONS_MARKER}\nwhich one?`, '2026-09-09T00:00:00Z')] }),
       issue(6, { comments: [claim()] }),
-      issue(7, { body: `${renderFaultMarker('ab'.repeat(16))}\nbroken`, createdAt: '2026-09-17T00:00:00Z' }),
+      issue(7, { body: `${renderFaultMarker('ab'.repeat(16))}\nbroken`, author: 'octocat', createdAt: '2026-09-17T00:00:00Z' }),
       issue(8, { labels: ['HUMAN'] }),
       issue(9),
       issue(10, { labels: ['question'] }),
@@ -79,7 +79,7 @@ function everything(): StoreSnapshot {
     ],
     pulls: [
       pull(101, { checks: 'failure' }),
-      pull(102, { headRefOid: head(102), comments: [review(head(102), 2), comment(renderFixMarker({ round: 1, from: head(102), to: head(102) }))] }),
+      pull(102, { headRefOid: head(102), comments: [review(head(102), 2), comment(signedFixMarker({ round: 1, from: head(102), to: head(102) }))] }),
       pull(103, { headRefName: 'outside', labels: [STATUS_NEEDS_HUMAN] }),
       pull(104, { headRefName: 'outside-2', headRefOid: head(104), comments: [review(head(104), 0)] }),
       pull(105, { headRefOid: head(105), comments: [review(head(105), 0)] }),

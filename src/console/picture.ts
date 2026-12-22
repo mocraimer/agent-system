@@ -16,6 +16,7 @@ import type {
   HistoryPicture, ImprovePicture, LoopPicture, PassMark, PastRun, Pile, ProjectPicture, RunDetail, RunPicture, StationPicture, StoreFreshness, VariantPicture, WindowPicture,
 } from './live.js';
 import type { Pauses } from './pauses.js';
+import { lastStage, rungOf } from './marks.js';
 import type { Heard } from './tails.js';
 import { TICK_MS } from './tails.js';
 import type { VerdictRecord } from './verdicts.js';
@@ -234,15 +235,6 @@ function pileOf(items: BoardItem[]): Pile | undefined {
     refs: sorted.map((i) => i.ref),
     ...(sorted.length === 1 ? { title: first.title } : {}),
   };
-}
-
-/** The rung each stage moves work to, by the store configuration's own numbers. */
-const rungOf = (policy: LoopPolicy, stage: StageName): number | undefined =>
-  policy.rungs.find((r) => r.name === STAGES.find((s) => s.name === stage)!.rung)?.number;
-
-/** The furthest stage a stop-line lets the loop do. */
-function lastStage(policy: LoopPolicy, stop: number): StageName | undefined {
-  return [...STAGES].reverse().find((s) => (rungOf(policy, s.name) ?? Infinity) <= stop)?.name;
 }
 
 function loopPicture(input: ProjectInput): LoopPicture {

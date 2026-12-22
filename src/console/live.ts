@@ -88,6 +88,22 @@ export interface StationPicture {
   blocked: Array<{ ref: string; title: string; reason: string; since?: string }>;
 }
 
+/**
+ * What is known about a board item's pull request beside its placement. The review's three
+ * fields are given only while the newest review covers the current head and description.
+ */
+export interface ItemMarks {
+  findings?: number;
+  independent?: boolean;
+  reviewer?: string;
+  rounds?: { used: number; allowed: number };
+  checks?: 'passing' | 'failing' | 'running' | 'none';
+  /** Names of the failing checks; the store read keeps only their combined state, so absent for now. */
+  failing?: string[];
+  /** Absent for now: the store read does not take the diff's size. */
+  lines?: { added: number; removed: number };
+}
+
 export type Ask =
   | 'approve' // apply `shaped` to a proposal
   | 'let-build' // apply `auto`
