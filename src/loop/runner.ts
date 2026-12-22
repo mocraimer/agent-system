@@ -57,8 +57,8 @@ export async function runLoop(opts: LoopRun, print: (line: string) => void = con
     for (;;) {
       last = await runPass({ repo, store, commands: coordinatorCommands(undefined, print), log: print, signal: stopping.signal, improve, ...(notify ? { notify } : {}) }, opts);
       if (opts.once || stopping.signal.aborted) return last;
-      print(`next pass in ${opts.intervalSeconds}s`);
       if (!opts.dryRun) noteCurrent(slug, { state: 'waiting', nextPassAt: new Date(Date.now() + opts.intervalSeconds * 1000).toISOString() }, print);
+      print(`next pass in ${opts.intervalSeconds}s`);
       // A stop wakes the sleep and cancels its timer. A timer left pending keeps the process alive
       // until it fires, and systemd kills a loop that outlasts its stop timeout.
       await new Promise<void>((done) => {
