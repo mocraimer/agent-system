@@ -99,6 +99,9 @@ export function recordsFor(records: Records, repo: string): Records {
   };
 }
 
+/** Calls that change something: a closing console lets one finish, as it did when they ran in its own thread. */
+const ACTIONS: ReadonlySet<(typeof METHODS)[number]> = new Set(['act', 'propose', 'pause', 'stopRun', 'redispatchRun', 'freezeCase']);
+
 const unavailable = (message: string): Error => Object.assign(new Error(message), { name: 'ProjectUnavailable' });
 
 const SCRIPT = new URL('./project-worker.js', import.meta.url);
@@ -117,6 +120,7 @@ export class WorkerProject implements Project {
   private closed = false;
   private calls = 0;
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(err: Error): void }>();
+  private readonly acting = new Set<Promise<unknown>>();
 
   constructor(private readonly project: FoundProject, private readonly records: () => Promise<Records>) {
     this.id = project.id;
@@ -137,8 +141,10 @@ export class WorkerProject implements Project {
     return this.worker;
   }
 
+  /** A run sent again is dispatched by this thread, so ending it mid-run would leave no one to record the end. */
   async close(): Promise<void> {
     this.closed = true;
+    await Promise.allSettled(this.acting);
     await this.worker?.terminate();
   }
 
@@ -151,7 +157,8 @@ export class WorkerProject implements Project {
     worker.on('exit', () => {
       if (this.worker === worker) this.worker = undefined;
       for (const call of this.pending.values()) {
-        call.reject(unavailable("The project's process stopped before it answered; whether an action happened is not known. Refresh and look."));
+        call.reject(unavailable("The project's process stopped before it answered; whether an action happened is not known. Refresh and look. "
+          + 'A run it had sent reads as running until this console stops.'));
       }
       this.pending.clear();
       if (this.closed || this.broken) return;
@@ -183,10 +190,17 @@ export class WorkerProject implements Project {
   private call(method: (typeof METHODS)[number], args: unknown[]): Promise<unknown> {
     const worker = this.worker;
     if (this.broken || !worker) return Promise.reject(unavailable(this.broken ?? "The project's process is not running."));
-    return new Promise((done, failed) => {
+    if (this.closed) return Promise.reject(unavailable('The console is closing.'));
+    const answered = new Promise((done, failed) => {
       const id = ++this.calls;
       this.pending.set(id, { resolve: done, reject: failed });
       worker.postMessage({ type: 'call', id, method, args } satisfies ToWorker);
     });
+    if (ACTIONS.has(method)) {
+      this.acting.add(answered);
+      const ended = (): void => { this.acting.delete(answered); };
+      void answered.then(ended, ended);
+    }
+    return answered;
   }
 }

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { saveRun } from '../core/run.js';
+import { createCoordinatorCommands } from '../commands.js';
+import { getRun, listRuns, lostDispatcher, saveRun } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
@@ -117,6 +118,67 @@ describe('the projects of one console', () => {
       renameSync(`${stuck.storeFile}.real`, stuck.storeFile);
       writeSync(fd, fixture);
       closeSync(fd);
+    }
+  });
+
+  it('keeps how fresh an Inspect is across the thread, a saved read included', async () => {
+    const w = world('example-org/larkspur', 'lark');
+    const [first] = start(await findProjects([w], none));
+    assert.equal((await first!.console.inspect('#12', { refresh: 'wait' })).freshness.saved, false);
+    await first!.close();
+    writeFileSync(w.storeFile, 'not a store');
+    const [second] = start(await findProjects([w], none));
+    const view = await second!.console.inspect('#12', { refresh: 'wait' });
+    assert.equal(view.freshness.saved, true);
+    assert.ok(view.freshness.readAt);
+  });
+
+  it('sends a run again from its thread, and a console that closes meanwhile waits and records how it ended', async () => {
+    const w = world('example-org/larkspur', 'lark');
+    // A `claude` for the thread to start: it answers after the time the test gives it.
+    const bin = mkdtempSync(join(dir, 'bin-'));
+    const wait = join(bin, 'wait-ms');
+    writeFileSync(wait, '0');
+    writeFileSync(join(bin, 'claude'), [
+      '#!/usr/bin/env node',
+      "if (process.argv[2] === 'auth') { process.stdout.write(JSON.stringify({ loggedIn: true })); process.exit(0); }",
+      "if (process.argv[3] === '/usage') { process.stdout.write(JSON.stringify({ result: 'Current session: 1% used\\nCurrent week (all models): 1% used' })); process.exit(0); }",
+      `setTimeout(() => process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: 'Read it.', session_id: 's', modelUsage: {} })), Number(require('node:fs').readFileSync(${JSON.stringify(wait)}, 'utf8')));`,
+    ].join('\n'));
+    chmodSync(join(bin, 'claude'), 0o755);
+    const path = process.env['PATH'];
+    process.env['PATH'] = `${bin}${delimiter}${path}`;
+    try {
+      const layer = createCoordinatorCommands();
+      const approval = layer.approve(OPERATOR, {
+        repo: 'example-org/larkspur', taskScope: 'read the README', workClass: 'ci-repair', runtime: 'claude-local', profile: 'default',
+        actions: ['review'], limits: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
+      });
+      const sent = await layer.dispatch({
+        taskId: 'task_1', repo: 'example-org/larkspur', repoPath: w.repoPath, workClass: 'ci-repair', runtime: 'claude-local', profile: 'default',
+        actions: ['review'], prompt: 'read the README', settings: {}, approvalId: approval.id,
+        estimate: { fiveHourPercent: 1, weeklyPercent: 1, basis: 'operator-bound', uncertaintyPercent: 1, detail: 'test bound' },
+      });
+      assert.equal(sent.runtimeDispatched, true, JSON.stringify(sent.outcome));
+
+      writeFileSync(wait, '2000');
+      const [project] = start(await findProjects([w], none));
+      const again = project!.console.redispatchRun(OPERATOR, sent.run!.id);
+      let running: RunRecord | undefined;
+      for (let i = 0; i < 200 && !running; i++) {
+        await new Promise((done) => setTimeout(done, 50));
+        running = listRuns().find((r) => r.id !== sent.run!.id && r.status === 'running');
+      }
+      // The thread is this process, so the run is owned, not lost, while the console is up.
+      assert.deepEqual([running?.dispatchOwner?.pid, running && lostDispatcher(running)], [process.pid, false]);
+
+      await project!.close();
+      const ended = getRun(running!.id)!;
+      assert.deepEqual([ended.status, ended.attempt, ended.dispatchOwner], [sent.run!.status, 2, undefined]);
+      assert.equal((await again).runtimeDispatched, true);
+      await assert.rejects(project!.console.view(), { name: 'ProjectUnavailable' });
+    } finally {
+      process.env['PATH'] = path;
     }
   });
 
