@@ -18,6 +18,9 @@ import { consoleRecords } from './records.js';
 import type { Records } from './records.js';
 import { EventTail, fileStamp, passesSince, recentPasses } from './tails.js';
 
+/** How often, and for how long at most (30 s), the console looks while its first reads run. */
+const OPENING = { everyMs: 200, looks: 150 };
+
 /**
  * The live picture, kept in memory and composed again as its inputs move. Local
  * files are looked at every couple of seconds; a store is read only while a page
@@ -84,6 +87,18 @@ export class Feed {
     void this.tick();
     this.timer = setInterval(() => void this.tick(), this.options.watchMs);
     this.timer.unref();
+    // The first reads end at any moment: look often until they have, so a start is not a watch interval late.
+    let looks = OPENING.looks;
+    const opening = setInterval(() => {
+      if (this.timer && !this.opened() && looks-- > 0) void this.tick();
+      else clearInterval(opening);
+    }, OPENING.everyMs);
+    opening.unref();
+  }
+
+  /** Every project that can be read has been, and so have the records. */
+  private opened(): boolean {
+    return this.recordsReady && this.held.every((h) => h.project.failure() !== undefined || (h.freshness !== undefined && !h.freshness.refreshing));
   }
 
   async close(): Promise<void> {

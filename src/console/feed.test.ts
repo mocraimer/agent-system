@@ -51,16 +51,18 @@ async function until<T>(read: () => T | Promise<T>, ok: (value: T) => boolean, m
 }
 
 /** A project that only notes how fresh each answer was asked to be. */
-function noting(asked: string[], over: Partial<Freshness> = {}): Project {
+function noting(asked: string[], over: Partial<Freshness> = {}): Project & { move(next: Partial<Freshness>): void } {
   const freshness = { revision: 1, refreshing: false, saved: false, readAt: '2026-09-18T12:00:00.000Z', ...over };
   return {
     id: 'larkspur', name: 'larkspur', repo: REPO, repoPath: dir,
     console: {
-      freshness: async () => freshness,
-      facts: async (options) => { asked.push(options?.refresh ?? 'behind'); return { freshness, proposals: [] }; },
+      // Copies, as answers from a project's thread are.
+      freshness: async () => ({ ...freshness }),
+      facts: async (options) => { asked.push(options?.refresh ?? 'behind'); return { freshness: { ...freshness }, proposals: [] }; },
     } as Partial<ProjectConsole> as ProjectConsole,
     failure: () => undefined,
     close: async () => undefined,
+    move: (next) => { Object.assign(freshness, next); },
   };
 }
 
@@ -73,6 +75,15 @@ const running = (id: string, over: Partial<RunRecord> = {}): RunRecord => ({
 });
 
 describe('the live picture is kept in memory', () => {
+  it('shows the first read as soon as it ends, not a watch interval later', async () => {
+    const reading = noting([], { refreshing: true });
+    const feed = open({ projects: [reading], watchMs: 3_600_000, armed: async () => [] });
+    const state = (): { state: string; refreshing: boolean } => (feed.live() as LivePicture).projects[0]!.store;
+    await until(state, (s) => s.state !== 'none', 2000);
+    reading.move({ revision: 2, refreshing: false });
+    await until(state, (s) => !s.refreshing, 2000);
+  });
+
   it('answers with the time it was asked, moved or not', async () => {
     let clock = Date.parse('2026-09-18T12:00:00.000Z');
     const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [], now: () => new Date(clock) });
