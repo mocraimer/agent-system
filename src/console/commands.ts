@@ -422,6 +422,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       else if (options.refresh === 'behind') reader.behind();
       const held = await reader.peek();
       if (!held) return { freshness: freshness(), proposals: [] };
+      // No store read has ever succeeded, saved or fresh: a board built on none would count zero.
+      if (!held.inputs.read.snapshot) return { freshness: held.freshness, policy: held.inputs.policy, proposals: [] };
       // The board goes without the records until their first read ends, which moves the revision.
       const reading = readRecords();
       if (recordsFailed) await reading.catch(() => undefined);
