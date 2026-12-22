@@ -412,6 +412,8 @@ function offTheLine(project, now) {
 /** The last pass in one sentence, in the words the loop recorded. */
 function lastPass(project, now) {
   const { loop } = project;
+  // Whether a pass is running follows from the runs, so nothing is said before they are read.
+  if (project.records === 'reading') return 'Reading records…';
   if (loop.state === 'in-pass') return `A pass is running${loop.stagesNow.length ? ` at ${loop.stagesNow.join(' and ')}` : ''}.`;
   if (!loop.lastPass) return 'No pass recorded yet.';
   return `Last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago: ${loop.lastPass.because}.`;

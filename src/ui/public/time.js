@@ -410,7 +410,7 @@ function group(prepared, scale, now, stacked) {
   }
   const passY = y + 2;
   const height = passY + 18 + under;
-  const next = project.loop.nextPassAt ? Date.parse(project.loop.nextPassAt) : undefined;
+  const next = project.records === 'ready' && project.loop.nextPassAt ? Date.parse(project.loop.nextPassAt) : undefined;
   const nextX = next && scale.ahead ? clamp(scale.x(next), scale.now + 6, scale.width - 5) : undefined;
 
   return h('section', { class: `t-group ${lineClass(index)}`, 'data-key': project.id, 'aria-label': project.name },

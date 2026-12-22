@@ -37,8 +37,8 @@ function loopLine(project, now) {
   if (loop.state === 'unknown') return { text: 'loop: not known now' };
   const last = loop.lastPass ? `last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago` : undefined;
   if (loop.state === 'off') return { text: 'loop not running', after: last, off: true };
-  const due = loop.nextPassAt ? Date.parse(loop.nextPassAt) - now : 0;
-  if (due > 0) return { text: `next pass ${span(Math.max(due, MINUTE))}` };
+  // A loop that says nothing of the pass it is planning leaves its next start in the past.
+  if (loop.nextPassAt) return { text: Date.parse(loop.nextPassAt) > now ? `next pass ${span(Math.max(Date.parse(loop.nextPassAt) - now, MINUTE))}` : 'pass due' };
   return { text: last || 'no pass yet' };
 }
 

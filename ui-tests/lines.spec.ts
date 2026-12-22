@@ -1,5 +1,6 @@
 /** The map and the keys that lead from it to a decision, against the real server over an invented store. */
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import type { LivePicture } from '../src/console/live.js';
 import { oldRuns } from './console-fixture.js';
 import { consoleOn, go, inProcess, live, noSideways, stored } from './console-page.js';
 
@@ -96,8 +97,14 @@ test('what is going on keeps its capsule, and runs nobody knows the end of share
 });
 
 test('records still being read are drawn as being read, not as none', async ({ page }) => {
-  let done = (): void => {};
-  const records = (): Promise<{ runs: []; scorecards: [] }> => new Promise((resolve) => { done = () => resolve({ runs: [], scorecards: [] }); });
+  // Every read is held until the end: the feed asks again, and so does the history.
+  const held: Array<() => void> = [];
+  let open = false;
+  const records = (): Promise<{ runs: []; scorecards: [] }> => new Promise((resolve) => {
+    const answer = (): void => resolve({ runs: [], scorecards: [] });
+    if (open) answer();
+    else held.push(answer);
+  });
   await inProcess(async (_, url) => {
     try {
       await page.goto(url);
@@ -105,8 +112,14 @@ test('records still being read are drawn as being read, not as none', async ({ p
       await expect(page.locator('#map .name-row .spinner')).toBeVisible();
       await expect(page.locator('#map g.unread').first()).toBeAttached();
       await expect(page.locator('#map')).not.toContainText('all quiet');
+      // Nothing that follows from the runs is said before they are read.
+      await expect(page.locator('#main')).not.toContainText(/next pass|pass due|pass running|idle|no runs|all quiet/i);
+      await page.locator('.project-link').click();
+      await expect(page.locator('#project-view')).toContainText('Reading records');
+      await expect(page.locator('#project-view')).not.toContainText(/last pass|pass due|pass running|idle/i);
     } finally {
-      done();
+      open = true;
+      for (const answer of held) answer();
     }
   }, { feed: { records } });
 });
@@ -120,5 +133,35 @@ test('usage windows not read yet are drawn as being read, not as none', async ({
     await page.reload();
     await expect(page.getByRole('status', { name: 'Reading the subscription windows' })).toBeVisible();
     await expect(page.locator('#rail')).not.toContainText('%');
+  });
+});
+
+/** The live picture as the server gives it, with one project's loop replaced. */
+async function withLoop(page: Page, loop: object): Promise<void> {
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.route('**/api/live*', async (route) => {
+    const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
+    Object.assign(picture.projects[0]!.loop, { passStartedAt: undefined, nextPassAt: undefined, stagesNow: [] }, loop);
+    await route.fulfill({ json: { ...picture, revision: JSON.stringify(loop) } });
+  });
+  await page.reload();
+}
+
+test('a pass is said to be running or due, with and without the loop’s word on when it began', async ({ page }) => {
+  await consoleOn(page, async () => {
+    const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+    const line = page.locator('#map .loop-line');
+    // The loop plans and has no run yet: its next start lies in the past.
+    await withLoop(page, { state: 'between', nextPassAt: ago(3) });
+    await expect(line).toHaveText(/^pass due/);
+    await expect(page.locator('#map')).not.toContainText(/next pass|-\d+m/);
+    await withLoop(page, { state: 'between', nextPassAt: ago(-5) });
+    await expect(line).toHaveText(/^next pass [45]m/);
+    await withLoop(page, { state: 'in-pass', passStartedAt: ago(3), stagesNow: ['sweep'] });
+    await expect(line).toHaveText(/^pass running 3m/);
+    await expect(page.locator('#map .station.passing[data-stage="sweep"]')).toBeAttached();
+    await withLoop(page, { state: 'in-pass', stagesNow: [] });
+    await expect(line).toHaveText(/^pass running$/);
+    await expect(page.locator('#map .station.passing')).toHaveCount(0);
   });
 });
