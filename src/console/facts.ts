@@ -1,8 +1,8 @@
 import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import type { Scorecard } from '../eval/scorecard.js';
-import { grantStanding } from '../loop/grant.js';
-import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopTexts, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER, shapeFingerprint, ticketOf } from '../loop/markers.js';
+import { grantStanding, TAKEN_OFF, takenOff } from '../loop/grant.js';
+import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopTexts, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER, shapeFingerprint, ticketOf, unconsumedInstruction } from '../loop/markers.js';
 import type { LoopWords } from '../loop/markers.js';
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
@@ -203,12 +203,15 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
     return needs('a decision on `auto`, on GitHub', 'open', `${by}; in no effort — the shape review in its proposal is the evidence`);
   }
   const proposal = comments.filter((c) => carries(c, rules.SHAPE_MARKER)).pop();
+  const left = shapeGrants(input.policy) !== 'none' && takenOff(issue) ? { column: 'not in play' as const, because: TAKEN_OFF } : undefined;
   if (proposal && shapeFingerprint(proposal, rules) === rules.issueBodyHash(issue.body)) {
     const state = parseShapeState(proposal);
+    if (left && (state?.state === 'pending' || state?.state === 'needs-human')) return left;
     if (state?.state === 'pending') return { column: 'not in play', because: `proposal comment ${proposal.id} awaits its shape review (${state.attempts} without a verdict); queued for the shape stage` };
     if (state?.state === 'needs-human') return { column: 'not in play', because: `answered: \`${NEEDS_HUMAN_LABEL}\` removed; queued for the shape stage to reshape` };
     return needs('`shaped`, or closing as not planned', 'apply-shaped', `proposal comment ${proposal.id} matches the current body`);
   }
+  if (left) return left;
   return { column: 'not in play', because: proposal ? 'proposal stale: the body changed since; queued for the shape stage' : 'no proposal yet; queued for the shape stage' };
 }
 
@@ -230,7 +233,8 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
   const running = input.coordinator.runsInFlight.find((r) => !r.lost && tasksFor('pull', pr.number).test(r.taskId));
   if (running) return { column: 'Working', because: `run ${running.runId} (${running.taskId}) in flight on ${running.runtime} since ${running.startedAt}` };
 
-  const comments = loopTexts(pr.comments, input.read.snapshot?.account);
+  const account = input.read.snapshot?.account;
+  const comments = loopTexts(pr.comments, account);
   const review = newestReview(comments);
   // Queued for a review, unless the loop says it cannot give one: its label is then the only sign of it here.
   const awaitsReview = (because: string): ReturnType<typeof placePull> => ((pr.labels ?? []).includes(STATUS_NEEDS_HUMAN)
@@ -274,10 +278,12 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
       return { column: 'Needs you', waitsFor: 'a person: the fix round cap is reached', action: 'open', because: `${marker}; ${roundCount}/${fixCap} fix rounds` };
     }
     // The fix works from the ticket's granted text, so it waits while that grant does not stand. An
-    // instruction is carried out without that text.
+    // instruction is carried out without that text. The board does not know who applied `apply-comment`, so any
+    // comment nobody carried out yet may be one.
     const fixRung = input.policy.rungs.find((r) => r.name === FIX_RUNG)?.number;
-    const standing = issue?.labels.includes(AUTO_LABEL) && !(pr.labels ?? []).includes(APPLY_COMMENT_LABEL)
-      && fixRung !== undefined && resolveStopLine(input.policy, issue.labels).rung >= fixRung ? grantStanding(issue, input.read.snapshot?.account) : undefined;
+    const instructed = (pr.labels ?? []).includes(APPLY_COMMENT_LABEL) && pr.comments.some((c) => unconsumedInstruction(pr.comments, comments, c.author, account) !== undefined);
+    const standing = issue?.labels.includes(AUTO_LABEL) && !instructed
+      && fixRung !== undefined && resolveStopLine(input.policy, issue.labels).rung >= fixRung ? grantStanding(issue, account) : undefined;
     if (standing && !standing.ok) {
       return { column: 'Needs you', waitsFor: `a new grant: \`auto\` does not cover ticket #${ticket} as it is now`, action: 'open', because: `${marker}; ticket #${ticket}: ${standing.reason}` };
     }

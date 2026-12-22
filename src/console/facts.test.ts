@@ -5,14 +5,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { renderFaultMarker, renderShapeState, SHAPE_QUESTIONS_MARKER, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
+import { LOOP_SIGNATURE, renderAppliedMarker, renderFaultMarker, renderShapeState, SHAPE_QUESTIONS_MARKER, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
 import { NEEDS_HUMAN_LABEL } from '../loop/labels.js';
 import { parseStoreConfig } from '../loop/policy.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import type { Board, BoardInput, RunInFlight } from './facts.js';
 import { buildBoard, referencedNumbers } from './facts.js';
 import { renderBoard } from './print.js';
-import type { SnapshotSource, StoreSnapshot } from './snapshot.js';
+import type { PullFact, SnapshotSource, StoreSnapshot } from './snapshot.js';
 import { GhSnapshotSource, LastGoodSnapshot, toIssueFact, toPullFact } from './snapshot.js';
 import {
   card, claim, comment, coordinator, issue, pass, proposal, pull, review, RULES, snapshot,
@@ -26,6 +26,8 @@ const POLICY = parseStoreConfig(fixtureStoreConfig({ typeRows: ['| `type:bug` | 
 function board(snap: StoreSnapshot, over: Partial<BoardInput> = {}): Board {
   return buildBoard({ read: { snapshot: snap }, coordinator: coordinator(), rules: RULES, policy: POLICY, ...over });
 }
+
+const applied = (id: number) => comment(`${renderAppliedMarker({ comment: id, head: SHA('h') })}\n— ${LOOP_SIGNATURE}`);
 
 const placed = (b: Board, ref: string) => {
   const item = b.items.find((i) => i.ref === ref);
@@ -236,9 +238,30 @@ describe('every open ticket and pull request lands in exactly one column for a s
     for (const [name, b] of [
       ['nothing changed', on({ edits: [] })],
       ['the ticket was never granted', on({ ticket: ['effort:x'] })],
-      ['an instruction is carried out without the ticket\'s text', on({ pr: ['apply-comment'] })],
       ['no fix runs for this type', on({ ticket: ['auto', 'type:bug'] })],
     ] as const) assert.equal(placed(b, 'PR #103').column, 'In review', name);
+  });
+
+  it('an `apply-comment` with nothing to carry out does not hide that the fix waits for a new grant', () => {
+    const head = SHA('h');
+    const on = (...comments: PullFact['comments']) => placed(board(snapshot({
+      issues: [issue(3, { labels: ['auto', 'effort:x'], comments: [claim()], renames: [], openedBy: 'outsider', openedByCollaborator: false,
+        events: [{ type: 'labeled', label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] })],
+      pulls: [pull(103, { headRefName: 'ticket/3', headRefOid: head, comments: [review(head, 2), ...comments], labels: ['apply-comment'] })],
+    }), { policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4 })) }), 'PR #103').column;
+    const asked = comment('Please rename it.', undefined, 'maintainer');
+    assert.equal(on(), 'Needs you');
+    assert.equal(on(asked, applied(asked.id)), 'Needs you', 'already carried out');
+    assert.equal(on(asked), 'In review');
+  });
+
+  it('says a ticket whose label a person took off is left alone, not queued for the shape stage', () => {
+    const policy = parseStoreConfig(fixtureStoreConfig({ stageRows: ['| shape-review | pi-local | gpt-review | high | 0 | 1 |'], limitRows: ['| shape grants | shaped |'] }));
+    const off = { events: [{ type: 'labeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-10T12:00:00Z' }, { type: 'unlabeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-10T13:00:00Z' }] };
+    const because = (over: Parameters<typeof issue>[1], p = policy) => placed(board(snapshot({ issues: [issue(3, over)] }), { policy: p }), '#3').because;
+    assert.match(because(off), /came off while the ticket said what it says now/);
+    assert.match(because({ ...off, edits: [{ editor: 'octocat', at: '2026-09-10T14:00:00Z' }] }), /queued for the shape stage/);
+    assert.match(because(off, parseStoreConfig(fixtureStoreConfig())), /queued for the shape stage/, 'where the loop labels nothing, it still drafts');
   });
 
   it('findings past the round cap, or a fix that pushed nothing, need a person', () => {

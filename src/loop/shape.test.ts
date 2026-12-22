@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
+import type { TextHistory } from './grant.js';
 import { writeFloor } from '../core/floor.js';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
@@ -180,7 +181,7 @@ describe('the shape stage, when the store lets it grant', () => {
     const t = setup('auto', () => CLEAN_NOT_SIMPLE);
     await t.pass();
     await t.store.removeOperatorLabel(9, SHAPED_LABEL);
-    assert.match(String(await t.reason()), /since removed by a person, left alone/);
+    assert.match(String(await t.reason()), /a person decided it, so it is left alone/);
     assert.equal(t.commands.dispatched.length, 2);
   });
 
@@ -370,10 +371,133 @@ describe('the shape stage, when the store lets it grant', () => {
     assert.equal(new Set(reviews).size, 2, 'under a task id of its own');
     assert.equal(t.commands.dispatched.filter((x) => !isReview(x)).length, 1, 'the draft is kept');
     for (const label of [SHAPED_LABEL, AUTO_LABEL]) await t.store.removeOperatorLabel(9, label);
-    assert.match(String(await t.reason()), /since removed by a person, left alone/);
+    assert.match(String(await t.reason()), /a person decided it, so it is left alone/);
     t.store.historyReadError = 'HTTP 502';
-    assert.match(String(await t.reason()), /could not read whether/);
+    assert.match(String(await t.reason()), /could not read who labelled/);
     assert.equal(t.commands.dispatched.length, 3);
+  });
+
+  /** The label changes and body edits of ticket 9, all by the login the loop and its operator share. */
+  const past = (events: Array<['labeled' | 'unlabeled', string, number]>, edits: number[] = [], over: Partial<TextHistory> = {}): TextHistory => {
+    const at = (hour: number): string => `2026-09-10T${String(hour).padStart(2, '0')}:00:00Z`;
+    return { createdAt: at(1), openedBy: 'operator', openedByCollaborator: true, renames: [], events: events.map(([type, label, hour]) => ({ type, label, actor: 'operator', at: at(hour) })), edits: edits.map((h) => ({ editor: 'operator', at: at(h) })), ...over };
+  };
+
+  it('never puts back a label a person took off, even after they edit the proposal, until the text changes or they label it', async () => {
+    const t = setup('auto', () => CLEAN_SIMPLE);
+    await t.pass();
+    assert.deepEqual(t.labels(), [SHAPED_LABEL, AUTO_LABEL]);
+    for (const label of [SHAPED_LABEL, AUTO_LABEL]) await t.store.removeOperatorLabel(9, label);
+    const note = t.proposal();
+    Object.assign(note, { body: note.body.replace('Do the thing.', 'Rejected, do not build.'), editedBy: 'operator', editedAt: new Date(Date.now() + 60_000).toISOString() });
+    for (let n = 0; n < 3; n++) assert.match(String(await t.reason()), /left alone/);
+    assert.deepEqual(t.labels(), []);
+    assert.equal(t.commands.dispatched.length, 2);
+
+    t.store.issues.find((i) => i.number === 9)!.body = 'Please do the other thing.';
+    t.store.histories.set(9, past([['labeled', SHAPED_LABEL, 2], ['unlabeled', SHAPED_LABEL, 3]], [4]));
+    await t.pass();
+    assert.deepEqual(t.labels(), [SHAPED_LABEL, AUTO_LABEL], 'a new text is shaped, reviewed and labelled');
+  });
+
+  it('starts nothing on a ticket whose label came off while it said what it says now, wherever its proposal stands', async () => {
+    const off: Array<['labeled' | 'unlabeled', string, number]> = [['labeled', AUTO_LABEL, 5], ['unlabeled', AUTO_LABEL, 6]];
+    const stands: Array<[string, (t: ReturnType<typeof setup>) => Promise<void>]> = [
+      ['no proposal yet', () => Promise.resolve()],
+      ['review pending', async (t) => { t.commands.onDispatch = commandsFor(() => undefined).onDispatch; await t.pass(); t.commands.onDispatch = commandsFor(() => CLEAN_SIMPLE).onDispatch; }],
+      ['questions answered', async (t) => { t.commands.onDispatch = commandsFor(() => BLOCKED).onDispatch; await t.pass(); t.commands.onDispatch = commandsFor(() => CLEAN_SIMPLE).onDispatch; await t.store.removeOperatorLabel(9, NEEDS_HUMAN_LABEL); }],
+    ];
+    const histories: Array<[string, TextHistory, boolean]> = [
+      ['taken off', past(off), false],
+      ['taken off after the last edit', past(off, [4]), false],
+      ['in the second of the last edit', past(off, [6]), false],
+      ['only its going on is left of it', past([['labeled', SHAPED_LABEL, 5]]), false],
+      ['older label changes are not listed', past([], [], { eventsMissingTo: '2026-09-10T03:00:00Z' }), false],
+      ['the last edit is not listed', past(off, [4], { editsMissingTo: '2026-09-10T08:00:00Z' }), false],
+      ['the text changed since', past(off, [7]), true],
+      ['what is not listed is older than the last edit', past([], [7], { eventsMissingTo: '2026-09-10T03:00:00Z' }), true],
+      ['another label came off', past([['unlabeled', NEEDS_HUMAN_LABEL, 6]]), true],
+    ];
+    for (const [where, reach] of stands) for (const [name, history, goesOn] of histories) {
+      const t = setup('auto', () => CLEAN_SIMPLE);
+      await reach(t);
+      const before = t.commands.dispatched.length;
+      t.store.histories.set(9, history);
+      const reason = String(await t.reason());
+      assert.equal(t.commands.dispatched.length > before, goesOn, `${where}, ${name}`);
+      if (!goesOn) assert.match(reason, /came off while the ticket said what it says now.*a person labels it/, `${where}, ${name}`);
+      assert.equal(t.labels().includes(AUTO_LABEL), goesOn, `${where}, ${name}`);
+    }
+  });
+
+  it('finishes interrupted labelling only where neither label was ever seen on the ticket', async () => {
+    const histories: Array<[string, TextHistory, boolean]> = [
+      ['never', past([]), true],
+      ['put on and taken off before the text was changed and changed back', past([['labeled', AUTO_LABEL, 5], ['unlabeled', AUTO_LABEL, 6]], [7, 8]), false],
+      ['older label changes are not listed', past([], [7], { eventsMissingTo: '2026-09-10T03:00:00Z' }), false],
+    ];
+    for (const [name, history, finishes] of histories) {
+      const t = setup('auto', () => CLEAN_SIMPLE);
+      const add = t.store.addLabel.bind(t.store);
+      t.store.addLabel = () => Promise.reject(new Error('killed'));
+      await t.pass();
+      t.store.addLabel = add;
+      t.store.histories.set(9, history);
+      await t.pass();
+      assert.equal(t.labels().length > 0, finishes, name);
+    }
+  });
+
+  it('writes nothing on a ticket whose label went on and came off again while a run worked on it', async () => {
+    for (const at of ['draft', 'review'] as const) {
+      const t = meanwhile('auto', at, (x) => { void x.store.addLabels(9, [AUTO_LABEL]).then(() => x.store.removeOperatorLabel(9, AUTO_LABEL)); });
+      const report = await t.pass();
+      assert.match(String(JSON.stringify(report.stages[0]!.items[0])), /came off while the ticket said what it says now.*nothing is posted/, at);
+      assert.deepEqual(t.labels(), [], at);
+      assert.equal(t.commands.dispatched.length, at === 'draft' ? 1 : 2);
+    }
+  });
+
+  it('labels nothing when the label history cannot be read after the review', async () => {
+    const t = meanwhile('auto', 'review', (x) => { x.store.historyReadError = 'HTTP 502'; });
+    await t.pass();
+    assert.deepEqual(t.labels(), []);
+    assert.equal(t.state()?.state, 'pending');
+  });
+
+  it('neither starts nor clears a stall while the label history cannot be read', async () => {
+    const t = setup('auto', () => undefined);
+    const all = () => runPass(t.d, { dryRun: false });
+    const open = () => t.store.issues.filter((i) => i.title.includes('shape stalled') && i.state === 'OPEN').length;
+    const run = t.commands.onDispatch;
+    t.commands.onDispatch = (input) => ({ ...run(input), outcome: { kind: 'checks-failed', taskId: input.taskId, summary: 'the run crashed', nextAction: 'look' } });
+    for (let n = 0; n < 4; n++) await all();
+    assert.equal(open(), 1);
+    t.store.historyReadError = 'HTTP 502';
+    for (let n = 0; n < 4; n++) await all();
+    assert.equal(open(), 1);
+  });
+
+  it('leaves a ticket whose draft or review run was left by a killed loop to a person, with the command', async () => {
+    for (const which of ['draft', 'review'] as const) {
+      const t = setup('auto', () => undefined);
+      if (which === 'review') await t.pass();
+      const before = t.commands.dispatched.length;
+      t.commands.lostRun = (id) => (which === 'draft' ? /^loop-shape-9-[0-9a-f]{8}$/ : /^loop-shape-review-9-[0-9a-f]{8}-r0-a2$/).test(id);
+      const report = await runPass(t.d, { dryRun: false });
+      assert.match(String(report.stages.find((s) => s.stage === 'shape')!.items[0]!.reason), new RegExp(`nobody has confirmed stopped .*agentsys status --task loop-shape-${which === 'review' ? 'review-' : ''}9-.*agentsys resolve-pi`), which);
+      assert.equal(t.commands.dispatched.length, before, which);
+      assert.match(t.store.commentsBy.get(1)!.map((c) => c.body).join('\n'), /Runs nobody has confirmed stopped: #9\n {2}- #9: .*agentsys resolve-pi/);
+    }
+  });
+
+  it('leaves an assessment a killed loop left running to a person too', async () => {
+    const t = setup('none', () => undefined);
+    t.store.addIssue({ number: 12, labels: [SHAPED_LABEL, 'effort:home'] });
+    t.commands.lostRun = (id) => id.startsWith('loop-assess-1-');
+    await runPass(t.d, { dryRun: false });
+    assert.ok(t.commands.dispatched.every((x) => x.workClass !== 'loop-assess'));
+    assert.match(t.store.commentsBy.get(1)!.map((c) => c.body).join('\n'), /Runs nobody has confirmed stopped: #1 \(effort:home\)\n.*agentsys status --task loop-assess-1-/);
   });
 
   it('never gives the sweep a draft that failed its review or that nobody read, when a person granted the body meanwhile', async () => {

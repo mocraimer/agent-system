@@ -1,5 +1,5 @@
 import { carries, loopComment, loopWords } from '../markers.js';
-import { chooseOption, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import { rung, stageOptions } from '../policy.js';
@@ -97,6 +97,7 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
     }
 
     const taskId = `loop-assess-${tracking.number}-${decision.fingerprint.slice(0, 8)}`;
+    if (ctx.commands.lostRun(taskId)) { plan.items.push({ ref, decision: { kind: 'skip', reason: waitsOnRun(taskId) } }); continue; }
     const request: ChoiceRequest = { stage: 'assess', subject: ref, taskId, actions: ['review'] };
     const item: Item = {
       ref,

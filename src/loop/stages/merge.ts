@@ -1,4 +1,4 @@
-import { chooseOption, eachPull, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, eachPull, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import { passedOver, refusalCauses, stageCause } from '../causes.js';
 import type { ChoiceRequest } from '../context.js';
 import { findingsAcceptedAt, loopTexts, markerAt, newestReview, reviewMatchesBody } from '../markers.js';
@@ -58,6 +58,7 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
     const options = stageOptions(ctx.policy, 'merge');
     const head = pr.headRefOid;
     const taskId = `loop-merge-pr${pr.number}-${short(head)}`;
+    if (ctx.commands.lostRun(taskId)) { skip(waitsOnRun(taskId), STATUS_NEEDS_HUMAN); return; }
     const mergeAuthority = (runtime: Tier['runtime']): ReturnType<LoopCommands['authorize']> => ctx.commands.authorize({
       repo: ctx.slug, workClass: 'loop-merge', runtime, profile: 'default', actions: ['merge-dev'],
       triggerSource: ctx.triggerSource, taskId,

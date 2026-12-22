@@ -3,7 +3,7 @@ import { grantStanding, UNREAD, unreadFault } from '../grant.js';
 import type { TicketText } from '../grant.js';
 import { isClaimText, loopComment } from '../markers.js';
 import { randomUUID } from 'node:crypto';
-import { chooseOption, howToSettle, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
@@ -78,16 +78,15 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     const accepted = text && await acceptedShape(ctx, text, comments);
     const shape = accepted ? { shape: accepted } : {};
 
+    // Authority refuses a second attempt beside a lost run, and a recovery goes ahead of every ready ticket.
+    // Both are a person's to do, so neither hides the other. The grant's ends the reason, as the loop's status lists it by that.
+    const lost = ctx.commands.lostRun(sweepTaskId(issue.number)) ? `${waitsOnRun(sweepTaskId(issue.number))}${standing.ok ? '' : `; ${standing.reason}`}` : undefined;
+
     if (claim) {
       if (openPull) { skip(`claim outstanding; PR already open (#${openPull.number})`); continue; }
       if (mergedPull) { skip(`claim outstanding; PR #${mergedPull.number} merged — the close step's, not the sweep's`); continue; }
       if (ctx.commands.inFlight(sweepTaskId(issue.number))) { skip('claim outstanding; its run is in flight'); continue; }
-      // Authority refuses a second attempt beside it, and a recovery goes ahead of every ready ticket.
-      if (ctx.commands.lostRun(sweepTaskId(issue.number))) {
-        // Both are a person's to do, so neither hides the other. The grant's ends the reason, as the loop's status lists it by that.
-        skip(`claim outstanding; it waits on a run nobody has confirmed stopped (${howToSettle(sweepTaskId(issue.number))})${standing.ok ? '' : `; ${standing.reason}`}`);
-        continue;
-      }
+      if (lost) { skip(`claim outstanding; ${lost}`); continue; }
       if (!standing.ok) { skip(standing.reason); continue; }
       const item: Item = { ref, stopLine, decision: { kind: 'dispatch', detail: 'recover the interrupted attempt' } };
       recoveries.push({ issue, item, recovering: true, claimId: claim.id, ...shape });
@@ -95,6 +94,7 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
       continue;
     }
     if (openPull) { skip(`PR already open (#${openPull.number}) with no claim — someone else's work`); continue; }
+    if (lost) { skip(lost); continue; }
     if (!standing.ok) { skip(standing.reason); continue; }
     const item: Item = { ref, stopLine, decision: { kind: 'dispatch', detail: 'ready' } };
     ready.push({ issue, item, recovering: false, ...shape });

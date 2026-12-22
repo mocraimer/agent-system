@@ -1,3 +1,4 @@
+import { RUN_UNCONFIRMED } from './context.js';
 import { GRANT_AGAIN } from './grant.js';
 import { createHash } from 'node:crypto';
 import { STATUS_MARKER, carries, fenced, loopComment, loopText, loopTexts, parseFaultMarker, renderFaultMarker } from './markers.js';
@@ -437,6 +438,8 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     .filter((s) => s.stage === stage)
     .flatMap((s) => s.items.filter((i) => i.decision === 'skip' && match.test(i.reason)).map((i) => i.ref));
   const changed = report.stages.filter((s) => s.stage === 'sweep').flatMap((s) => s.items.filter((i) => i.decision === 'skip' && i.reason.endsWith(GRANT_AGAIN)));
+  // A pull request says it in its own status comment.
+  const lost = report.stages.flatMap((s) => s.items.filter((i) => i.ref.startsWith('#') && i.decision === 'skip' && i.reason.includes(RUN_UNCONFIRMED) && !changed.includes(i)));
   const faults = Object.values(state.faults).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen)).slice(0, 3);
   const noGrant = [...new Set((state.missingGrants ?? []).map((g) => `${g.stage} on ${g.runtime}`))].sort();
   return loopComment({ opening: [STATUS_MARKER], text: [
@@ -456,6 +459,8 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     `- Assessments awaiting \`auto\` decisions: ${list(waitingOn('assess', /^assessment current/))}`,
     `- Tickets changed after \`auto\` was applied: ${list(changed.map((i) => i.ref))}`,
     ...changed.map((i) => `  - ${i.ref}: ${i.reason}`),
+    `- Runs nobody has confirmed stopped: ${list(lost.map((i) => i.ref))}`,
+    ...lost.map((i) => `  - ${i.ref}: ${i.reason}`),
     `- Reviewed pull requests awaiting a human decision: ${list(waitingOn('merge', /stop-line|person merges|HUMAN/))}`,
     `- Merged tickets to check and close: ${list(waitingOn('close', /^merged/))}`,
     `- Stages with no grant (stage on runtime): ${list(noGrant)}`,

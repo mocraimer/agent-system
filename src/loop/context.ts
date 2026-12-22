@@ -78,6 +78,12 @@ export async function authorFamily(ctx: PassContext, pr: PullRequest): Promise<{
   return { family, basis: `no model trailer on the newest commit; the first sweep row runs on ${sweep.runtime}` };
 }
 
+/** How every reason that names such a run says so; the status comments look for it. */
+export const RUN_UNCONFIRMED = 'nobody has confirmed stopped';
+
+/** The reason an item waits when a killed loop left a run of its task: authority refuses another beside it, and only a person can settle it. */
+export const waitsOnRun = (taskId: string): string => `it waits on a run ${RUN_UNCONFIRMED} (${howToSettle(taskId)})`;
+
 /** How the operator settles a run nobody has confirmed stopped; without a runtime, both ways are named. */
 export function howToSettle(taskId: string, runtime?: RuntimeId): string {
   const command = runtime === undefined ? '`agentsys recover`, or `agentsys resolve-pi` for a Pi run,' : runtime === 'pi-local' ? '`agentsys resolve-pi`' : '`agentsys recover`';

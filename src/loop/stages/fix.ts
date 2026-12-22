@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chooseOption, eachPull, howToSettle, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir,
+  chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, waitsOnRun, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import {
-  appliedComments, findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, loopComment, loopTexts, markerAt, newestReview, operatorComment, parseFixMarkers,
+  findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, loopComment, loopTexts, markerAt, newestReview, operatorComment, parseFixMarkers, unconsumedInstruction,
   parseReviewMarkers,
   renderAppliedMarker, renderFixMarker, reviewMatchesBody, saysNothing, writtenByLoop,
 } from '../markers.js';
@@ -15,7 +15,7 @@ import { numericLimit, rung, stageOptions } from '../policy.js';
 import { fixPrompt } from '../prompts.js';
 import { tallyFindings } from '../../console/verdicts.js';
 import type { Comment, PullRequest } from '../github.js';
-import type { LoopAccount, LoopText } from '../markers.js';
+import type { LoopAccount } from '../markers.js';
 import { reviewSummary } from '../review-comment.js';
 import type { Item, OperatorAsk, PassContext, StagePlan } from '../types.js';
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
@@ -176,11 +176,12 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     // The person's own comment says what to do, so it is carried out without the ticket's text.
     if (ticket.unread && !instruction) (plan.unread ??= []).push(ref);
     const taskId = `loop-fix-pr${pr.number}-${short(head)}`;
+    const lost = ctx.commands.lostRun(taskId);
     if (ticket.refusal && !instruction) {
-      const lost = ctx.commands.lostRun(taskId) ? `its fix waits on a run nobody has confirmed stopped (${howToSettle(taskId)}); ` : '';
-      skip(`ticket #${ticketNumber}: ${lost}${ticket.refusal.reason}`, ticket.refusal.owner);
+      skip(`ticket #${ticketNumber}: ${lost ? `${waitsOnRun(taskId)}; ` : ''}${ticket.refusal.reason}`, ticket.refusal.owner);
       return;
     }
+    if (lost) { skip(waitsOnRun(taskId), STATUS_NEEDS_HUMAN); return; }
     const scope = ticket.scope;
     const request: ChoiceRequest = { stage: 'fix', subject: ref, taskId, actions: ['author-changes', 'push-branch'] };
     const attemptTrailer = `Agent-System-Fix-Attempt: ${randomUUID()}`;
@@ -364,19 +365,6 @@ async function outsideRefusal(ctx: PassContext, pr: PullRequest): Promise<{ reas
 
 /** What an `apply-comment` item owes the operator: an answer, naming their comment where one was waiting. */
 const asking = (instruction?: { id: number }): OperatorAsk => ({ label: APPLY_COMMENT_LABEL, ...(instruction ? { comment: instruction.id } : {}) });
-
-/** The operator's newest comment, unless a fix run has already been given it. */
-function unconsumedInstruction(
-  comments: ReadonlyArray<Comment>,
-  own: ReadonlyArray<LoopText<Comment>>,
-  /** Whose comments count: the operator's on a pull request the loop opened, its author's on one it did not. */
-  by: string,
-  account: LoopAccount,
-): Comment | undefined {
-  const comment = operatorComment(comments, by, account);
-  if (!comment) return undefined;
-  return appliedComments(own).includes(comment.id) ? undefined : comment;
-}
 
 /**
  * Why an `apply-comment` label carries out nothing: whose comments it carries out here, what became of

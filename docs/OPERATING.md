@@ -1038,8 +1038,9 @@ existing `loop-shape` grant. Then:
 
 The proposal comment's header carries a state line (`state=pending|shaped|needs-human`) that the next
 pass reads to wait, retry the review, or reshape. The loop never removes `shaped`, `auto` or
-`loop:needs-human` from a ticket. If you take `shaped` off a ticket it shaped, it leaves the ticket alone
-until the body changes, then shapes it again; to keep the loop off a ticket, add `HUMAN`.
+`loop:needs-human` from a ticket. If `shaped` or `auto` came off a ticket since its body last changed, a
+person took it off, and the loop never puts it back: it starts nothing on that ticket and labels nothing until
+the body changes or you label it yourself. To keep the loop off a ticket whatever its text, add `HUMAN`.
 To keep self-shaping but stop self-granting, change the row to `shaped`.
 
 ### Guarded local software and policy upgrade
@@ -1367,7 +1368,7 @@ Every whole real pass leaves each open pull request against the loop's base with
 |---|---|---|
 | `loop:working` | A stage dispatched it, or has it queued. | The loop. |
 | `loop:blocked` | A stage wanted to act and was refused: quota, concurrency, authority, or no reachable tier. | The loop retries; the status comment says when it needs you. |
-| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a review run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
+| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
 | `loop:ready` | It is at its stop-line. The loop is done, which does not mean the change is good: below the fix stage, findings may stand. | You review and merge it. |
 | `loop:skipped` | The loop does not act on it: a draft, `HUMAN`, or another author's. | Nobody, unless you want the loop to take it. |
 
@@ -1393,6 +1394,11 @@ request under **Needs you**. Confirm that it stopped, then run `agentsys resolve
 attempts are used up. A sweep left the same way is skipped with the same instruction, and the loop takes the
 next ready ticket. If the ticket's text also changed after `auto` was applied, the sweep, a review fix and
 the console name both: settle the run, and grant the ticket again. Either can come first.
+
+**When the loop was killed during any other run,** the stage starts nothing more on that item until the run is
+settled, and says so with the commands: on a pull request (a fix, or the check before a merge) with
+`loop:needs-human` and in its status comment, and for a ticket (a sweep, shape or assess run) under "Runs nobody
+has confirmed stopped" in the loop's status comment. The console shows it under *Needs you*.
 
 **When a finished review was lost.** If a run finished and only its result was lost, the loop records it from
 the run's retained reply on a later pass, with no new run; the pass log then says

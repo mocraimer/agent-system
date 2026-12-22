@@ -51,6 +51,13 @@ title and body.
 The shape stage also reads the ticket again after each run. If it was closed meanwhile, or got `shaped`,
 `auto` or `HUMAN`, the stage writes nothing and starts no review. That is neither a failure nor work left to do.
 
+A grant a person took away stays away. The loop's code refuses to remove `shaped` or `auto`, so whenever one
+came off, a person did it, whatever login GitHub shows: the operator shares the loop's. Before it starts a run
+on a ticket with neither label, and again before it writes or labels, the shape stage reads the label history. If either
+label changed since the last body edit, or the history may not reach back that far, it starts and labels nothing
+until the body changes or a person labels the ticket. A pass that stopped just before its labels is finished
+only where neither label was ever on the ticket, so an edit to the proposal cannot pass for such a stop.
+
 A fix run on the loop's own pull request is given the granted title and body as its scope, and nothing
 else. It used to get the shape proposal instead. Nothing ties a proposal to the grant: it can be made from a
 body the person rewrote before granting, and be written or edited afterwards. So the same rule decides
@@ -95,6 +102,8 @@ changed, who changed it, when, and what to do.
   ticket before granting.
 - A sweep of a ticket labelled `auto` but not `shaped` no longer sees a proposal posted on it, and the shape
   stage drafts none for it, at any `shape grants`.
+- A ticket that once had either label, and whose pass stops in the moment between the review's record and the
+  labels, waits for a person to label it.
 - A draft that a run spent an hour on is dropped when a person decided the ticket meanwhile.
 - A proposal labelled by an earlier version, which applied `shaped` before its last write, is not handed over
   until `shaped` is removed and applied again. The run works from the body.

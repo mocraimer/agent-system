@@ -254,6 +254,56 @@ it('a sweep the loop was killed during is left for a person by name, and the nex
   assert.ok(t.fake.dispatched.every((i) => i.taskId === 'loop-sweep-51'));
   assert.ok(t.fake.dispatched.length > 0);
   assert.equal(listRuns().find((r) => r.id === 'run_sweep')?.status, 'running');
+  t.store.commentsBy.set(50, []);
+  assert.match(await reason(), /nobody has confirmed stopped .*agentsys status --task loop-sweep-50/, 'with its claim deleted too');
+  assert.match(t.store.commentsBy.get(1)!.map((c) => c.body).join('\n'), /Runs nobody has confirmed stopped: #50\n {2}- #50: .*agentsys resolve-pi/);
+});
+
+describe('a fix the loop was killed during, on a ticket whose grant stands', () => {
+  const taskId = `loop-fix-pr20-${HEAD.slice(0, 8)}`;
+  function killed(instruction: boolean) {
+    const t = setup(2, 'claude', 4);
+    t.store.addComment(20, signedReviewMarker({ sha: HEAD, findings: 2, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update('').digest('hex') }));
+    if (instruction) {
+      t.store.addComment(20, 'Please rename it.', 'maintainer');
+      t.store.pulls[0]!.labels.push('apply-comment');
+      t.store.setLabelActor(20, 'apply-comment', 'maintainer');
+    }
+    put('run_fix', 1, { taskId, workClass: 'loop-fix', loop: { stage: 'fix', item: 'PR #20', workType: 'type:bug', stopLine: 4, head: HEAD, round: 1 }, dispatchOwner: gone() });
+    return t;
+  }
+
+  it('asks for a person on the pull request from the first pass on, for a person\'s instruction too, and goes on once it is settled', async (c) => {
+    for (const instruction of [false, true]) {
+      box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
+      const t = killed(instruction);
+      for (let n = 1; n <= 5; n++) {
+        const report = await t.pass();
+        assert.equal(report.stages.find((s) => s.stage === 'fix')!.items[0]!.decision, 'skip', `pass ${n}`);
+        assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+        assert.match(t.visible(), new RegExp(`agentsys status --task ${taskId}.*agentsys resolve-pi.*settles it`, 's'));
+        assert.match(t.visible(), /Needs you/);
+      }
+      assert.equal(t.fake.dispatched.length, 0);
+      assert.equal(t.store.pulls[0]!.labels.includes('apply-comment'), instruction, 'the instruction still waits');
+      c.diagnostic(t.visible());
+      createGrant(OPERATOR, { repos: [REPO], workClasses: ['loop-fix'], triggerSources: [`agentsys-loop:${REPO}`], actions: ['author-changes', 'push-branch'], runtimes: ['pi-local', 'claude-local'], profiles: ['default'],
+        perTask: { maxAttempts: 2, maxConcurrentRuns: 1, maxPaidCallUsd: 0 }, aggregate: { windowHours: 24, maxDispatchesPerWindow: 40, maxConcurrentRuns: 9 }, reason: 'fixture' });
+      resolvePi('run_fix');
+      const after = await t.pass();
+      assert.equal(after.stages.find((s) => s.stage === 'fix')!.items[0]!.decision, 'dispatch');
+      assert.doesNotMatch(t.visible(), /agentsys/);
+    }
+  });
+
+  it('asks the same way for a check before a merge', async () => {
+    const t = setup(2, 'claude', 5);
+    t.store.addComment(20, signedReviewMarker({ sha: HEAD, findings: 0, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update('').digest('hex') }));
+    put('run_merge', 1, { taskId: `loop-merge-pr20-${HEAD.slice(0, 8)}`, workClass: 'loop-merge', loop: { stage: 'merge', item: 'PR #20', workType: 'type:bug', stopLine: 5, head: HEAD }, dispatchOwner: gone() });
+    await t.pass();
+    assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+    assert.match(t.visible(), /merge stage cannot start.*agentsys status --task loop-merge-pr20-.*agentsys resolve-pi/s);
+  });
 });
 
 describe('a run left by a killed loop, on a ticket whose text changed after its grant', () => {

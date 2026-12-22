@@ -396,6 +396,19 @@ export function operatorComment<C extends Authored & { id: number }>(
   return undefined;
 }
 
+/** The operator's newest comment, unless a fix run has already been given it. */
+export function unconsumedInstruction<C extends Authored & { id: number }>(
+  comments: ReadonlyArray<C>,
+  own: ReadonlyArray<LoopText>,
+  /** Whose comments count: the operator's on a pull request the loop opened, its author's on one it did not. */
+  by: string,
+  account: LoopAccount | undefined,
+): C | undefined {
+  const comment = operatorComment(comments, by, account);
+  if (!comment) return undefined;
+  return appliedComments(own).includes(comment.id) ? undefined : comment;
+}
+
 export let REVIEW_AGAIN_MARKER_PREFIX = '';
 
 /**

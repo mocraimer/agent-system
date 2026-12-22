@@ -118,6 +118,9 @@ describe('reading a ticket\'s history', () => {
     assert.equal(textHistory({ lastEditedAt: at(13), userContentEdits: edits(false) }).editsMissingTo, at(13));
     assert.equal('editsMissingTo' in textHistory({ lastEditedAt: at(13), userContentEdits: edits(false, [13, 'a']) }), false);
     assert.equal('editsMissingTo' in textHistory({ lastEditedAt: null, userContentEdits: edits(false) }), false);
+    const timeline = (hasPreviousPage: boolean) => textHistory({ timelineItems: { pageInfo: { hasPreviousPage }, nodes: [{ __typename: 'RenamedTitleEvent', createdAt: at(4), actor: null }, { __typename: 'ClosedEvent', createdAt: at(6), actor: null }] } });
+    assert.equal(timeline(true).eventsMissingTo, at(4), 'renames can push a label change off the list');
+    assert.equal('eventsMissingTo' in timeline(false), false);
   });
 });
 

@@ -1,7 +1,7 @@
 import { actorLogin, isCollaborator } from './actor.js';
 import type { LoopAccount } from './markers.js';
 import type { Fault } from './types.js';
-import { AUTO_LABEL } from './labels.js';
+import { AUTO_LABEL, SHAPED_LABEL } from './labels.js';
 
 /*
  * What a grant covers: the ticket's title and body as they stood when a person, or the loop's shape
@@ -31,6 +31,8 @@ export interface TextHistory {
   edits: ReadonlyArray<TextEdit>;
   /** Changes to the title, oldest first; absent where the read did not ask, which no grant survives. */
   renames?: ReadonlyArray<TextEdit>;
+  /** Label changes up to this time may be missing from `events`. */
+  eventsMissingTo?: string;
   /** Changes to the body up to this time may be missing from `edits`. */
   editsMissingTo?: string;
 }
@@ -44,6 +46,7 @@ export type GrantStanding = { ok: true } | { ok: false; reason: string };
 export const HISTORY_FIELDS = `createdAt lastEditedAt authorAssociation author { __typename login }
   userContentEdits(first: 50) { pageInfo { hasNextPage } nodes { editedAt editor { __typename login } } }
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT, CLOSED_EVENT]) {
+    pageInfo { hasPreviousPage }
     nodes {
       __typename
       ... on LabeledEvent { createdAt actor { __typename login } label { name } }
@@ -61,7 +64,9 @@ const byTime = (a: TextEdit, b: TextEdit): number => a.at.localeCompare(b.at);
 export function textHistory(raw: Raw): TextHistory & { events: Array<TextHistory['events'][number]>; edits: TextEdit[]; renames: TextEdit[] } {
   const events: Array<TextHistory['events'][number]> = [];
   const renames: TextEdit[] = [];
-  for (const e of nodes(raw['timelineItems'])) {
+  const timeline = nodes(raw['timelineItems']);
+  const older = (raw['timelineItems'] as { pageInfo?: { hasPreviousPage?: boolean } } | null | undefined)?.pageInfo?.hasPreviousPage === true;
+  for (const e of timeline) {
     const at = String(e['createdAt'] ?? '');
     const actor = actorLogin(e['actor']) || UNNAMED;
     if (e['__typename'] === 'RenamedTitleEvent') renames.push({ at, editor: actor });
@@ -76,7 +81,7 @@ export function textHistory(raw: Raw): TextHistory & { events: Array<TextHistory
   return {
     ...(typeof raw['createdAt'] === 'string' ? { createdAt: raw['createdAt'] } : {}),
     openedBy: actorLogin(raw['author']) || UNNAMED, openedByCollaborator: isCollaborator(String(raw['authorAssociation'] ?? '')),
-    events, edits, renames, ...(missingTo !== undefined ? { editsMissingTo: missingTo } : {}),
+    events, edits, renames, ...(older ? { eventsMissingTo: String(timeline[0]?.['createdAt'] ?? '') } : {}), ...(missingTo !== undefined ? { editsMissingTo: missingTo } : {}),
   };
 }
 
@@ -131,5 +136,25 @@ export function grantStanding(text: TextHistory, account: LoopAccount | undefine
   }
   return { ok: true };
 }
+
+/** Why the loop leaves a ticket alone whose `shaped` or `auto` came off. */
+export const TAKEN_OFF = '`shaped` or `auto` came off while the ticket said what it says now, and the loop never takes them off: a person decided it, so it is left alone until its text changes or a person labels it';
+
+/**
+ * Whether `shaped` or `auto` came off a ticket that carries neither now while its body was what it is.
+ *
+ * The loop's code refuses to take either off, so a person did, whatever login GitHub gives: the operator
+ * shares the loop's. Any change to either since the last body edit says so, its going on included, since
+ * it is not there now. Where the list of changes may not reach back to that edit, it counts as taken off.
+ */
+export function takenOff(text: TextHistory): boolean {
+  const since = text.edits.at(-1)?.at ?? '';
+  return text.events.some((e) => isGrantLabel(e.label) && e.at >= since) || (text.eventsMissingTo !== undefined && text.eventsMissingTo >= since);
+}
+
+/** Whether neither label was ever on the ticket, as far back as GitHub goes. */
+export const neverLabelled = (text: TextHistory): boolean => text.eventsMissingTo === undefined && !text.events.some((e) => isGrantLabel(e.label));
+
+const isGrantLabel = (label: string): boolean => label === SHAPED_LABEL || label === AUTO_LABEL;
 
 const named = (login: string): string => (login === UNNAMED ? 'an account GitHub does not name' : login);

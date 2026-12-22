@@ -1,4 +1,4 @@
-import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { Choice, ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { Comment, Issue } from '../github.js';
@@ -10,6 +10,7 @@ import {
 } from '../policy.js';
 import type { ShapeGrants, Tier } from '../policy.js';
 import { shapePrompt, shapeReviewPrompt } from '../prompts.js';
+import { neverLabelled, TAKEN_OFF, takenOff } from '../grant.js';
 import type { TicketText } from '../grant.js';
 import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
 
@@ -49,7 +50,8 @@ function fit(text: string, max: number): string {
  * and before the labels: `shaped` accepts the proposal as it stood when it went on.
  *
  * A run can take an hour, and a person may decide the ticket meanwhile. So the ticket
- * is read again after each run, and nothing is written on one that was decided.
+ * is read again after each run, and nothing is written on one that was decided. A label
+ * a person took off is such a decision, and the loop never puts it back.
  */
 export async function planShape(ctx: PassContext): Promise<StagePlan> {
   const { rules, policy } = ctx;
@@ -70,21 +72,35 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     const proposal = ownProposal(ctx, comments);
     const fingerprint = rules.issueBodyHash(issue.body);
     const current = proposal !== undefined && shapeFingerprint(proposal, rules) === fingerprint;
-    const said = proposal ? parseShapeState(proposal) : undefined;
-    const labelled = grants !== 'none' && current && said?.state === 'shaped' ? await wasLabelled(ctx, issue.number, proposal) : true;
-    if (labelled === undefined) { skip('could not read whether the labels its review earned were ever applied; the next pass asks again'); continue; }
-    // A pass that stopped between the state line and the labels: the review is done again, as a further
-    // attempt, since the ticket and its comments may have changed.
-    const state: ShapeState | undefined = labelled ? said : { state: 'pending', shaper: said!.shaper, attempts: said!.attempts + 1, labels: [] };
-    const next: Step = labelled ? nextStep(grants, proposal, current, state) : { kind: 'review', reason: 'reviewed clean, but the pass stopped before it applied the labels' };
-    if (next.kind === 'skip') { skip(next.reason); continue; }
+    let state = proposal ? parseShapeState(proposal) : undefined;
+    let next = nextStep(grants, proposal, current, state);
+    const reviewed = grants !== 'none' && current && state?.state === 'shaped';
+    if (next.kind === 'skip' && !reviewed) { skip(next.reason); continue; }
     if (planned >= perPass) { skip(`per-pass limit of ${perPass} reached; next pass`); continue; }
-    planned++;
+    if (grants !== 'none') {
+      const history = await ctx.store.ticketText(issue.number).catch(() => undefined);
+      if (!history) {
+        (plan.unread ??= []).push(ref);
+        skip('could not read who labelled the ticket and when, so nothing starts on it; the next pass asks again');
+        continue;
+      }
+      if (takenOff(history)) { skip(TAKEN_OFF); continue; }
+      // A pass that stopped between the state line and the labels. Only a ticket neither label was ever on
+      // proves that. The review is done again, as a further attempt, since the ticket may have changed.
+      if (reviewed && neverLabelled(history)) {
+        state = { state: 'pending', shaper: state!.shaper, attempts: state!.attempts + 1, labels: [] };
+        next = { kind: 'review', reason: 'reviewed clean, but the pass stopped before it applied the labels' };
+      }
+      if (next.kind === 'skip') { skip(next.reason); continue; }
+    }
 
     // Each time a person answers the review's questions the body may stay the same, so the round
     // (questions asked so far) keeps a reshape's task id from repeating and exhausting its attempts.
     const round = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).length;
     const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}${round ? `-r${round}` : ''}`;
+    const running = next.kind === 'review' ? reviewTaskId(issue.number, fingerprint, round, state!) : taskId;
+    if (ctx.commands.lostRun(running)) { skip(waitsOnRun(running)); continue; }
+    planned++;
     const header = [rules.SHAPE_MARKER, rules.renderShapeFingerprint(fingerprint)];
     const request: ChoiceRequest = {
       stage: 'shape', subject: ref, taskId, actions: ['author-changes'],
@@ -108,7 +124,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
           if (!picked.tier) return noOption(picked);
           const shaped = await draftProposal(ctx, issue, { ...picked, tier: picked.tier }, taskId, stopLine.workType, stopLine.rung);
           if ('produced' in shaped) return shaped;
-          const now = await readAgain(ctx, issue.number);
+          const now = await readAgain(ctx, issue.number, grants);
           if ('produced' in now) return now;
           draft = fit(shaped.draft, DRAFT_CHARS);
           shapeState = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
@@ -144,6 +160,9 @@ export function nextStep(grants: ShapeGrants, proposal: LoopText<Comment> | unde
   if (state.state === 'pending') return { kind: 'review', reason: `review pending (attempt ${state.attempts + 1} of ${SHAPE_REVIEW_ATTEMPTS})` };
   return { kind: 'skip', reason: `shaped by the loop (${state.labels.join(', ')}); ${SHAPED_LABEL} since removed by a person, left alone` };
 }
+
+const reviewTaskId = (issue: number, fingerprint: string, round: number, state: ShapeState): string =>
+  `loop-shape-review-${issue}-${fingerprint.slice(0, 8)}-r${round}-a${state.attempts + 1}`;
 
 async function draftProposal(
   ctx: PassContext, issue: Issue, choice: Choice & { tier: Tier }, taskId: string, workType: string, stopLine: number,
@@ -187,7 +206,7 @@ interface Review {
 async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   const ref = `#${r.issue.number}`;
   const options = stageOptions(ctx.policy, SHAPE_REVIEW_ROWS);
-  const taskId = `loop-shape-review-${r.issue.number}-${r.fingerprint.slice(0, 8)}-r${r.round}-a${r.state.attempts + 1}`;
+  const taskId = reviewTaskId(r.issue.number, r.fingerprint, r.round, r.state);
   const base: ChoiceRequest = { stage: 'shape', subject: `${ref} review`, taskId, actions: ['author-changes'] };
   const other = options.filter((t) => familyOf(t.runtime) !== r.state.shaper);
   let picked = await chooseOption(ctx, { ...base, options: other });
@@ -223,7 +242,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     await ctx.repo.removeWorktree(dir);
   }
 
-  const now = await readAgain(ctx, r.issue.number);
+  const now = await readAgain(ctx, r.issue.number, r.grants);
   if ('produced' in now) return now;
 
   const verdict = text === undefined ? undefined : parseShapeVerdict(text);
@@ -298,11 +317,14 @@ const proposalComment = (header: string[], state: ShapeState | undefined, text: 
  * The ticket as it is after a run, or why the stage writes nothing on it: a person labelled or closed it
  * while the run worked. What they decided on was there before, so a draft posted now is one nobody read.
  */
-async function readAgain(ctx: PassContext, number: number): Promise<Issue | ActResult> {
+async function readAgain(ctx: PassContext, number: number, grants: ShapeGrants): Promise<Issue | ActResult> {
   const now = await ctx.store.issue(number);
-  if (!now) return { produced: false, summary: 'the ticket could not be read again after the run, so nothing is posted; the next pass tries again' };
+  const history = grants === 'none' ? undefined : await ctx.store.ticketText(number).catch(() => undefined);
+  if (!now || (grants !== 'none' && !history)) return { produced: false, summary: 'the ticket could not be read again after the run, so nothing is posted; the next pass tries again' };
   const label = [SHAPED_LABEL, AUTO_LABEL, HUMAN_LABEL].find((l) => now.labels.includes(l));
-  if (now.state === 'OPEN' && label === undefined) return now;
+  if (now.state === 'OPEN' && label === undefined) {
+    return history && takenOff(history) ? { produced: false, decided: true, summary: `${TAKEN_OFF}; nothing is posted` } : now;
+  }
   return { produced: false, decided: true, summary: `the ticket ${label ? `got \`${label}\`` : 'was closed'} while the run worked: it is decided, so nothing is posted` };
 }
 
@@ -317,15 +339,6 @@ function ownProposal(ctx: PassContext, comments: ReadonlyArray<LoopText<Comment>
 
 /** When a comment was last written, or NaN where GitHub does not say, which no comparison passes. */
 const writtenAt = (c: Comment): number => Date.parse(c.editedAt ?? (c.editedBy === undefined ? c.createdAt : ''));
-
-/** Whether `shaped` went on or came off since the proposal was last written; undefined when that could not be read. */
-async function wasLabelled(ctx: PassContext, number: number, proposal: LoopText<Comment>): Promise<boolean | undefined> {
-  try {
-    return (await ctx.store.ticketText(number))?.events.some((e) => e.label === SHAPED_LABEL && Date.parse(e.at) >= writtenAt(proposal));
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * The draft that `shaped` accepted, for the run that works the ticket, or nothing: then the run works

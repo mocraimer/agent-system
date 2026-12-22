@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { RUN_UNCONFIRMED } from './context.js';
 import { GRANT_AGAIN } from './grant.js';
 import type { PullRequest, Store } from './github.js';
 import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
@@ -44,7 +45,7 @@ const SHORT: Record<string, string> = {
   'review-held-unsettled': 'one reviewer waits on a run still to be settled and no other can start',
   'review-held': 'one reviewer is used up and no other can start',
 };
-const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : cause.startsWith('grant-') ? '`auto` does not cover the ticket as it is' : 'another reason');
+const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : cause.startsWith('unsettled-') ? 'waits on a run still to be settled' : cause.startsWith('grant-') ? '`auto` does not cover the ticket as it is' : 'another reason');
 
 /** What a person can do about findings the fix stage will not take further. */
 const DECIDE = 'Needs you: read the review, then push a fix, or write what you want in a comment and add `apply-comment`, or add `accept-findings` to accept what stands.';
@@ -58,7 +59,7 @@ export function causeOf(s: Situation): Cause {
     return { cause: `skipped-${stage}`, why: `The loop does not act on this pull request: ${trim(reason)}`, next: 'Nothing is needed from you unless you want the loop to take it up.' };
   }
   // A run a person has to settle is a cause of its own, so settling it rewrites the comment.
-  const unsettled = /nobody has confirmed stopped|still to be settled/.test(reason);
+  const unsettled = reason.includes(RUN_UNCONFIRMED) || /still to be settled/.test(reason);
   const settle = 'The loop tries again on a later pass. The run named above is yours to settle.';
   if (reason.endsWith(GRANT_AGAIN)) {
     // Whole, never trimmed: the end is what the person has to do. Keyed on who and when, so another change rewrites it.
@@ -121,6 +122,14 @@ export function causeOf(s: Situation): Cause {
   }
   if (/^round cap/.test(reason)) {
     return { cause: 'round-cap', why: 'The loop used all its fix rounds on this pull request.', next: DECIDE };
+  }
+  if (label === STATUS_NEEDS_HUMAN && reason.includes(RUN_UNCONFIRMED)) {
+    // Whole, for the commands in it, and keyed on the task, so a run at another head rewrites it.
+    return {
+      cause: `unsettled-${createHash('sha256').update(reason).digest('hex').slice(0, 10)}`,
+      why: `The ${stage} stage cannot start: ${reason}.`,
+      next: 'Needs you: settle that run as above, and the loop goes on.',
+    };
   }
   const key = createHash('sha256').update(`${stage}\n${normal(reason)}`).digest('hex').slice(0, 10);
   return label === STATUS_BLOCKED
