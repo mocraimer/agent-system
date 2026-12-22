@@ -3,8 +3,8 @@ import type { Choice, ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { Comment, Issue } from '../github.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, onTicket, SHAPED_LABEL } from '../labels.js';
-import { parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER } from '../markers.js';
-import type { ShapeState } from '../markers.js';
+import { carries, loopComment, parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER, shapeFingerprint, wholeBody } from '../markers.js';
+import type { LoopComment, LoopText, ShapeState } from '../markers.js';
 import {
   familyOf, GRANT_RULE_HEADING, numericLimit, resolveStopLine, rung, SHAPE_REVIEW_ROWS, shapeGrants, stageOptions, tierLabel,
 } from '../policy.js';
@@ -61,15 +61,13 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     if (grants !== 'none' && issue.labels.includes(NEEDS_HUMAN_LABEL)) { skip(`waiting on a person's answer (${NEEDS_HUMAN_LABEL})`); continue; }
     if (grants !== 'none' && issue.labels.includes(AUTO_LABEL)) { skip('carries auto — granted already'); continue; }
 
-    const comments = await ctx.comments(issue.number);
-    // Anyone can post a comment with the marker and a state line. Where the loop acts on a proposal by
-    // itself, only one it wrote counts; at `none`, one from someone with standing in the repository
-    // (a draft the operator posted by hand counts there), so an outsider's cannot pass as current.
-    const marked = comments.filter((c) => c.body.includes(rules.SHAPE_MARKER));
-    const proposal = grants === 'none' ? marked.filter((c) => c.trusted === true).pop() : marked.filter((c) => ctx.commands.wroteComment(c.id)).pop();
+    const comments = await ctx.loopComments(issue.number);
+    // The operator shares the loop's account. A draft they posted by hand counts where a person labels the
+    // ticket; where the loop acts on a proposal by itself, only one it wrote counts.
+    const proposal = comments.filter((c) => carries(c, rules.SHAPE_MARKER) && (grants === 'none' || ctx.commands.wroteComment(c.id))).pop();
     const fingerprint = rules.issueBodyHash(issue.body);
-    const current = proposal !== undefined && rules.readShapeFingerprint(proposal.body) === fingerprint;
-    const state = proposal ? parseShapeState(proposal.body) : undefined;
+    const current = proposal !== undefined && shapeFingerprint(proposal, rules) === fingerprint;
+    const state = proposal ? parseShapeState(proposal) : undefined;
     const next = nextStep(grants, proposal, current, state);
     if (next.kind === 'skip') { skip(next.reason); continue; }
     if (planned >= perPass) { skip(`per-pass limit of ${perPass} reached; next pass`); continue; }
@@ -77,9 +75,9 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
 
     // Each time a person answers the review's questions the body may stay the same, so the round
     // (questions asked so far) keeps a reshape's task id from repeating and exhausting its attempts.
-    const round = comments.filter((c) => c.body.startsWith(SHAPE_QUESTIONS_MARKER)).length;
+    const round = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).length;
     const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}${round ? `-r${round}` : ''}`;
-    const header = `${rules.SHAPE_MARKER}\n${rules.renderShapeFingerprint(fingerprint)}`;
+    const header = [rules.SHAPE_MARKER, rules.renderShapeFingerprint(fingerprint)];
     const request: ChoiceRequest = {
       stage: 'shape', subject: ref, taskId, actions: ['author-changes'],
       ...(next.kind === 'review' ? { options: stageOptions(policy, SHAPE_REVIEW_ROWS) } : {}),
@@ -94,7 +92,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
         let shapeState: ShapeState;
         let commentId: number;
         if (next.kind === 'review') {
-          draft = draftOf(proposal!.body);
+          draft = draftOf(wholeBody(proposal!));
           shapeState = state!;
           commentId = proposal!.id;
         } else {
@@ -104,7 +102,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
           if ('produced' in shaped) return shaped;
           draft = fit(shaped.draft, DRAFT_CHARS);
           shapeState = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
-          const body = grants === 'none' ? `${header}\n\n${draft}\n` : `${header}\n${renderShapeState(shapeState)}\n\n${draft}\n`;
+          const body = proposalComment(header, grants === 'none' ? undefined : shapeState, draft);
           if (proposal) {
             await ctx.store.updateComment(proposal.id, body);
             commentId = proposal.id;
@@ -127,7 +125,7 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
 type Step = { kind: 'skip'; reason: string } | { kind: 'shape' | 'review'; reason: string };
 
 /** What the stage does for one ticket, from its proposal and the state line the loop left there. */
-export function nextStep(grants: ShapeGrants, proposal: Comment | undefined, current: boolean, state: ShapeState | undefined): Step {
+export function nextStep(grants: ShapeGrants, proposal: LoopText<Comment> | undefined, current: boolean, state: ShapeState | undefined): Step {
   if (!proposal) return { kind: 'shape', reason: 'no proposal the loop wrote' };
   if (!current) return { kind: 'shape', reason: 'proposal stale' };
   if (grants === 'none') return { kind: 'skip', reason: 'proposal current' };
@@ -163,7 +161,7 @@ interface Review {
   draft: string;
   state: ShapeState;
   commentId: number;
-  header: string;
+  header: string[];
   grants: ShapeGrants;
   fingerprint: string;
   round: number;
@@ -218,7 +216,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   const verdict = text === undefined ? undefined : parseShapeVerdict(text);
   const write = async (state: ShapeState, review?: string): Promise<void> => {
     const tail = review === undefined ? '' : `${REVIEW_HEADING} — ${reviewer}, ${independent ? 'independent' : 'same family as the draft'}\n\n${fit(review, REVIEW_CHARS)}`;
-    await ctx.store.updateComment(r.commentId, `${r.header}\n${renderShapeState(state)}\n\n${r.draft}${tail}\n`);
+    await ctx.store.updateComment(r.commentId, proposalComment(r.header, state, `${r.draft}${tail}`));
   };
 
   if (!verdict) {
@@ -261,26 +259,29 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
 
 /** Post the questions first, then the label, so the label never stands without its questions. */
 async function askPerson(ctx: PassContext, number: number, blockers: string[], questions: string[], review: string | undefined): Promise<number> {
-  const body = [
-    SHAPE_QUESTIONS_MARKER,
+  const body = loopComment({ opening: [SHAPE_QUESTIONS_MARKER], text: [
     `**This ticket needs a person before the loop can shape it.** Answer below, then remove the \`${NEEDS_HUMAN_LABEL}\` label; the loop shapes it again with your answer.`,
     '',
     ...(blockers.length ? ['### Blockers', ...blockers.map((b) => `- ${b}`), ''] : []),
     ...(questions.length ? ['### Questions', ...questions.map((q) => `- ${q}`), ''] : []),
     ...(review ? ['<details><summary>The full shape review</summary>', '', fit(review, REVIEW_CHARS), '', '</details>'] : []),
-  ].join('\n');
+  ] });
   const id = await ctx.store.createComment(number, body);
   await ctx.store.addLabel(onTicket(number), NEEDS_HUMAN_LABEL);
   return id;
 }
 
-/** The draft part of a proposal comment: after the header, before any review the loop appended. */
 /** Whether only the repository's owner, members and collaborators have written on the issue. */
 async function collaboratorsOnly(ctx: PassContext, issue: number): Promise<boolean> {
   if (!await ctx.store.openedByCollaborator(issue)) return false;
   return (await ctx.store.comments(issue)).every((c) => c.trusted === true);
 }
 
+/** A proposal comment: the loop's markers, with the state line where the loop acts on it, then what the run wrote. */
+const proposalComment = (header: string[], state: ShapeState | undefined, text: string): LoopComment =>
+  loopComment({ opening: [...header, ...(state ? [renderShapeState(state)] : [])], text: `\n${text}\n` });
+
+/** The draft part of a proposal comment: after the header, before any review the loop appended. */
 function draftOf(body: string): string {
   const text = body.replace(/\r\n/g, '\n');
   const start = text.indexOf('\n\n');

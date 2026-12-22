@@ -1,5 +1,6 @@
 import type { FeedbackVerdict, Scorecard } from '../eval/scorecard.js';
-import { parseFixMarkers, parseShapeState, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
+import { carries, loopTexts, parseFixMarkers, parseShapeState, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
+import type { LoopAccount } from '../loop/markers.js';
 import type { IssueFact, PullFact, StoreSnapshot } from './snapshot.js';
 
 /**
@@ -69,6 +70,8 @@ export interface DerivationContext {
   /** Pull requests opened from a branch, open or not. */
   pullsFrom(branch: string): PullFact[];
   shapeMarker: string;
+  /** The login the loop posts as; only comments it wrote are read as the loop's. */
+  account: LoopAccount | undefined;
 }
 
 export function derivationContext(snapshot: StoreSnapshot, shapeMarker: string): DerivationContext {
@@ -77,8 +80,9 @@ export function derivationContext(snapshot: StoreSnapshot, shapeMarker: string):
   return {
     issue: (n) => issues.find((i) => i.number === n),
     pull: (n) => pulls.find((p) => p.number === n),
-    pullsFrom: (branch) => pulls.filter((p) => p.headRefName === branch),
+    pullsFrom: (branch) => pulls.filter((p) => p.sameRepo === true && p.headRefName === branch),
     shapeMarker,
+    account: snapshot.account,
   };
 }
 
@@ -116,8 +120,8 @@ function pullOf(card: Scorecard, ctx: DerivationContext): PullFact | undefined {
  * records it; the first application of each such label is the loop's, not a person's
  * judgement, so it is passed over. A person applying it again later still counts.
  */
-function grantAfter(issue: IssueFact, since: string): IssueFact['events'][number] | undefined {
-  const byLoop = new Set(issue.comments.flatMap((c) => parseShapeState(c.body)?.labels ?? []));
+function grantAfter(issue: IssueFact, since: string, account: LoopAccount | undefined): IssueFact['events'][number] | undefined {
+  const byLoop = new Set(loopTexts(issue.comments, account).flatMap((c) => parseShapeState(c)?.labels ?? []));
   return issue.events.find((e) => {
     if (e.type !== 'labeled' || (e.label !== 'shaped' && e.label !== 'auto') || e.at < since) return false;
     if (!byLoop.has(e.label)) return true;
@@ -152,7 +156,7 @@ export const DERIVATION_RULES: readonly DerivationRule[] = [
     reads: '`shaped` or `auto` applied after the proposal with no edit to the body in between: accepted.',
     derive: (card, ctx) => {
       const issue = ctx.issue(numberIn(card.loop!.item) ?? -1);
-      const grant = issue ? grantAfter(issue, card.createdAt) : undefined;
+      const grant = issue ? grantAfter(issue, card.createdAt, ctx.account) : undefined;
       if (!issue || !grant) return [];
       if (issue.edits.some((e) => e.at >= card.createdAt && e.at <= grant.at)) return [];
       return [{
@@ -168,7 +172,7 @@ export const DERIVATION_RULES: readonly DerivationRule[] = [
     reads: 'The body was edited between the proposal and the grant: rework-needed.',
     derive: (card, ctx) => {
       const issue = ctx.issue(numberIn(card.loop!.item) ?? -1);
-      const grant = issue ? grantAfter(issue, card.createdAt) : undefined;
+      const grant = issue ? grantAfter(issue, card.createdAt, ctx.account) : undefined;
       if (!issue || !grant) return [];
       const edit = issue.edits.find((e) => e.at >= card.createdAt && e.at <= grant.at);
       if (!edit) return [];
@@ -192,8 +196,8 @@ export const DERIVATION_RULES: readonly DerivationRule[] = [
         // operator's login, so the actor alone cannot tell the two apart. A loop
         // verdict close always precedes the GitHub close event with a comment
         // carrying VERDICT_CLOSE_MARKER; a person's close carries no such comment.
-        const loopVerdictClose = issue.comments.some(
-          (c) => c.body.includes(VERDICT_CLOSE_MARKER) && c.createdAt <= close.at,
+        const loopVerdictClose = loopTexts(issue.comments, ctx.account).some(
+          (c) => carries(c, VERDICT_CLOSE_MARKER) && c.createdAt <= close.at,
         );
         if (loopVerdictClose) return [];
         return [{
@@ -219,8 +223,8 @@ export const DERIVATION_RULES: readonly DerivationRule[] = [
       const head = card.loop!.head?.toLowerCase();
       if (!pr || !head) return [];
       const out: Derived[] = [];
-      for (const comment of pr.comments) {
-        const marker = parseFixMarkers(comment.body)[0];
+      for (const comment of loopTexts(pr.comments, ctx.account)) {
+        const marker = parseFixMarkers(comment)[0];
         if (!marker || !(head.startsWith(marker.from.toLowerCase()) || marker.from.toLowerCase().startsWith(head))) continue;
         const tally = tallyFindings(comment.body);
         const judged = tally.accepted + tally.rejected;

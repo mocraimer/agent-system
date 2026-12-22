@@ -1,3 +1,4 @@
+import { isClaimText, loopComment } from '../markers.js';
 import { randomUUID } from 'node:crypto';
 import { chooseOption, howToSettle, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
@@ -55,8 +56,8 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     for (const n of deps) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);
     if (open.length > 0) { skip(`dependency open (${open.map((n) => `#${n}`).join(', ')})`); continue; }
 
-    const comments = await ctx.comments(issue.number);
-    const claim = comments.filter((c) => rules.isClaim(c.body)).pop();
+    const comments = await ctx.loopComments(issue.number);
+    const claim = comments.filter((c) => isClaimText(c, rules)).pop();
     const pulls = await ctx.store.pullsFromHead(`ticket/${issue.number}`);
     const openPull = pulls.find((p) => (p.state ?? '').toUpperCase() === 'OPEN');
     const mergedPull = pulls.find((p) => (p.state ?? '').toUpperCase() === 'MERGED');
@@ -108,13 +109,12 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     const dir = worktreeDir(ctx, `sweep-${issue.number}`);
     try {
       if (claimId === undefined) {
-        claimId = await ctx.store.createComment(issue.number, [
-          rules.CLAIM_MARKER,
+        claimId = await ctx.store.createComment(issue.number, loopComment({ opening: [rules.CLAIM_MARKER], text: [
           rules.LOOP_CLAIM_LINE,
           '',
           `Claimed by the coordinator's loop in pass ${ctx.passId} to run \`run-ticket\` on this ticket. The claim is`,
           'held while this comment exists; deleting it releases the claim.',
-        ].join('\n'));
+        ] }));
         wroteClaim = true;
       }
       await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);

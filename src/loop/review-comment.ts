@@ -8,6 +8,9 @@
  * part of this layout and stays where `renderReviewMarker` puts it.
  */
 
+import { loopComment } from './markers.js';
+import type { LoopComment } from './markers.js';
+
 const OPEN = '<details>\n<summary>Full review summary</summary>\n\n';
 const CLOSE = '\n\n</details>';
 
@@ -57,10 +60,14 @@ export function reviewNext(i: NextInput): string {
 
 export function renderReviewComment(input: {
   verdict: ReviewVerdict; summary: string; next: string; marker: string; signature: string;
-}): string {
+}): LoopComment {
   const { verdict: v } = input;
   const top = `**Review of ${v.head}: ${v.findings === 0 ? 'no findings' : `${v.findings} finding${v.findings === 1 ? '' : 's'}`}** · ${v.independent ? 'independent' : 'not independent'} · ${v.reviewer}`;
-  return `${top}\n\n${OPEN}${neutralise(input.summary)}${CLOSE}\n\n**Next:** ${input.next}\n\n${input.marker}\n${input.signature}\n`;
+  return loopComment({
+    text: `${top}\n\n${OPEN}${neutralise(input.summary)}${CLOSE}\n\n**Next:** ${input.next}`,
+    closing: [input.marker],
+    signature: input.signature,
+  });
 }
 
 /**

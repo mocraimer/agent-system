@@ -11,7 +11,10 @@ import type { Repo } from './git.js';
 import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from './github.js';
 import { assertApplicable, assertRemovable, assertSubject } from './labels.js';
 import type { LabelSubject } from './labels.js';
-import { useMarkerPrefix } from './markers.js';
+import {
+  LOOP_SIGNATURE, loopAccountNamed, loopText, renderAcceptedMarker, renderAppliedMarker, renderFixMarker, renderReviewAgainMarker, renderReviewMarker, useMarkerPrefix,
+} from './markers.js';
+import type { LoopAccount, LoopText } from './markers.js';
 import type { QueueRules } from './queues.js';
 import type { LoopCommands, RetainedReview, ReviewedState } from './types.js';
 
@@ -155,6 +158,9 @@ export function commitAt(oid: string, committedDate: string, message = 'feat: x\
   return { oid, message, committedDate };
 }
 
+/** The login the fixture loop posts as. */
+export const LOOP_ACCOUNT = loopAccountNamed('operator');
+
 /** An in-memory store that records every write. */
 export class FakeStore implements Store {
   readonly repo = 'example-org/larkspur';
@@ -166,8 +172,6 @@ export class FakeStore implements Store {
   /** The reviews submitted on each pull request; `reviewsError` makes the read fail instead. */
   pullReviewsBy = new Map<number, PullReview[]>();
   reviewsError?: string;
-  /** The login the store writes as. */
-  login = 'operator';
   commitsBy = new Map<number, PullCommit[]>();
   /** The heads force-pushes took off each pull request, oldest first. */
   replacedHeadsBy = new Map<number, string[]>();
@@ -181,15 +185,19 @@ export class FakeStore implements Store {
   branchHeads = new Map<string, string>();
   runs: Array<WorkflowRun & { workflow: string; branch: string }> = [];
   writes: Write[] = [];
+  /** The login the loop posts as; every comment and issue the store writes is authored by it. */
+  account = LOOP_ACCOUNT;
+  /** When set, resolving the loop's account fails with this message. */
+  accountError?: string;
   private nextId = 1000;
 
   addIssue(issue: Partial<Issue> & { number: number }): Issue {
-    const full: Issue = { title: `issue ${issue.number}`, state: 'OPEN', updatedAt: 't', labels: [], assignees: [], body: '', ...issue };
+    const full: Issue = { title: `issue ${issue.number}`, state: 'OPEN', updatedAt: 't', labels: [], assignees: [], body: '', author: 'operator', ...issue };
     this.issues.push(full);
     return full;
   }
   addPull(pr: Partial<PullRequest> & { number: number; headRefOid: string }, commitMessage = 'feat: x\n\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>'): PullRequest {
-    const full: PullRequest = { title: `pr ${pr.number}`, headRefName: `ticket/${pr.number}`, baseRefName: 'dev', isDraft: false, body: '', author: 'someone', labels: [], state: 'OPEN', ...pr };
+    const full: PullRequest = { title: `pr ${pr.number}`, headRefName: `ticket/${pr.number}`, sameRepo: true, baseRefName: 'dev', isDraft: false, body: '', author: 'someone', labels: [], state: 'OPEN', ...pr };
     this.pulls.push(full);
     this.commitsBy.set(pr.number, [{ oid: pr.headRefOid, message: commitMessage }]);
     return full;
@@ -200,6 +208,7 @@ export class FakeStore implements Store {
     return c;
   }
 
+  viewerLogin(): Promise<LoopAccount> { return this.accountError ? Promise.reject(new Error(this.accountError)) : Promise.resolve(this.account); }
   listOpenIssues(): Promise<Issue[]> { return Promise.resolve(this.issues.filter((i) => i.state === 'OPEN')); }
   issue(n: number): Promise<Issue | undefined> { return Promise.resolve(this.issues.find((i) => i.number === n)); }
   issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> {
@@ -221,17 +230,20 @@ export class FakeStore implements Store {
   pullReviews(n: number): Promise<PullReview[]> {
     return this.reviewsError ? Promise.reject(new Error(this.reviewsError)) : Promise.resolve([...(this.pullReviewsBy.get(n) ?? [])]);
   }
-  viewerLogin(): Promise<string> { return Promise.resolve(this.login); }
   listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN')); }
-  pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve([...this.pulls, ...this.closedPulls].filter((p) => p.headRefName === branch)); }
+  pull(n: number): Promise<PullRequest> {
+    const found = [...this.pulls, ...this.closedPulls].find((p) => p.number === n);
+    return found ? Promise.resolve(found) : Promise.reject(new Error(`no fixture pull request #${n}`));
+  }
+  pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve([...this.pulls, ...this.closedPulls].filter((p) => p.sameRepo && p.headRefName === branch)); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
     this.mergedSince.push(since);
-    return Promise.resolve(this.closedPulls.filter((p) => p.state === 'MERGED' && p.baseRefName === base && (!head || p.headRefName === head)
+    return Promise.resolve(this.closedPulls.filter((p) => p.state === 'MERGED' && p.baseRefName === base && (!head || (p.sameRepo && p.headRefName === head))
       && (!since || Date.parse(p.mergedAt ?? '') >= Date.parse(since.slice(0, 10)))));
   }
   /** The `since` each mergedPulls call asked for. */
   mergedSince: Array<string | undefined> = [];
-  openPulls(base: string, head: string): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN' && p.baseRefName === base && p.headRefName === head)); }
+  openPulls(base: string, head: string): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN' && p.baseRefName === base && p.sameRepo && p.headRefName === head)); }
   pullCommits(n: number): Promise<PullCommit[]> { return Promise.resolve(this.commitsBy.get(n) ?? []); }
   replacedPullHeads(n: number): Promise<string[]> {
     return this.historyError ? Promise.reject(new Error(this.historyError)) : Promise.resolve([...(this.replacedHeadsBy.get(n) ?? [])]);
@@ -245,7 +257,7 @@ export class FakeStore implements Store {
 
   createComment(n: number, body: string): Promise<number> {
     this.writes.push({ kind: 'comment', target: n, body });
-    return Promise.resolve(this.addComment(n, body).id);
+    return Promise.resolve(this.addComment(n, body, this.account).id);
   }
   updateComment(id: number, body: string): Promise<void> {
     this.writes.push({ kind: 'update-comment', target: id, body });
@@ -260,7 +272,7 @@ export class FakeStore implements Store {
   createIssue(input: { title: string; body: string; labels: string[] }): Promise<number> {
     const number = this.nextId++;
     this.writes.push({ kind: 'issue', target: number, body: input.body });
-    this.addIssue({ number, title: input.title, body: input.body, labels: input.labels });
+    this.addIssue({ number, title: input.title, body: input.body, labels: input.labels, author: this.account });
     return Promise.resolve(number);
   }
   updateIssueBody(n: number, body: string): Promise<void> {
@@ -272,7 +284,7 @@ export class FakeStore implements Store {
   createPull(input: { base: string; head: string; title: string; body: string }): Promise<number> {
     const number = this.nextId++;
     this.writes.push({ kind: 'pull', target: number, body: input.body });
-    this.pulls.push({ number, title: input.title, headRefName: input.head, headRefOid: SHA(input.head), baseRefName: input.base, isDraft: false, body: input.body, author: 'operator', labels: [], state: 'OPEN' });
+    this.pulls.push({ number, title: input.title, headRefName: input.head, sameRepo: true, headRefOid: SHA(input.head), baseRefName: input.base, isDraft: false, body: input.body, author: 'operator', labels: [], state: 'OPEN' });
     return Promise.resolve(number);
   }
   updatePullBody(n: number, body: string): Promise<void> { this.writes.push({ kind: 'update-pull', target: n, body }); return Promise.resolve(); }
@@ -339,7 +351,7 @@ export function fixtureRules(): QueueRules {
     SHAPE_MARKER: '<!-- fixture-shape -->',
     shapeable: (issues) => issues.filter((i) => !labels(i).includes('shaped') && !labels(i).includes('effort') && i.assignees.length === 0 && !labels(i).includes('question') && !labels(i).includes('escalated')),
     issueBodyHash: hash,
-    readShapeFingerprint: (b) => /fixture-fp:([0-9a-f]{64})/.exec(b)?.[1] ?? null,
+    readShapeFingerprint: (b) => /<!-- fixture-fp:([0-9a-f]{64}) -->/.exec(b)?.[1] ?? null,
     renderShapeFingerprint: (h) => `<!-- fixture-fp:${h} -->`,
     MARKER: '<!-- fixture-assessment -->',
     CLAIM_MARKER: '<!-- fixture-claim -->',
@@ -357,7 +369,7 @@ export function fixtureRules(): QueueRules {
     decide: ({ issues, effortLabel, priorComment, devHead }) => {
       const cands = issues.filter((i) => labels(i).includes(effortLabel) && !labels(i).includes('effort') && !labels(i).includes('auto'));
       const fp = hash(`${devHead}${cands.map((c) => c.number).join(',')}`);
-      const before = /fixture-afp:([0-9a-f]{64})/.exec(priorComment ?? '')?.[1];
+      const before = /<!-- fixture-afp:([0-9a-f]{64}) -->/.exec(priorComment ?? '')?.[1];
       const tracking = issues.find((i) => labels(i).includes('effort') && labels(i).includes(effortLabel))!;
       return { shouldRun: before !== fp, reason: before === fp ? 'unchanged' : 'moved', fingerprint: fp, trackingNumber: tracking.number, candidateNumbers: cands.map((c) => c.number) };
     },
@@ -531,3 +543,21 @@ export function outputFileIn(prompt: string): string | undefined {
 
 /** The operator floor the fixture repository runs under: its integration pull requests target `dev`. */
 export const FIXTURE_FLOOR = { prBases: { 'example-org/larkspur': 'dev' }, readOnlyProjects: [] };
+
+/** A body as text the loop's account wrote, for testing a marker reader on its own. */
+export function loopBody(body: string): LoopText {
+  return loopText({ body, author: LOOP_ACCOUNT }, LOOP_ACCOUNT)!;
+}
+
+/** Comments as text the loop's account wrote, for testing a marker reader on its own. */
+export function ownTexts<T extends { body: string }>(items: ReadonlyArray<T> | undefined): Array<LoopText<T>> {
+  return [...(items ?? [])].map((item) => loopText({ ...item, author: LOOP_ACCOUNT }, LOOP_ACCOUNT)!);
+}
+
+/** The last lines of a comment the loop posted: the marker, right above the loop's signature, where alone it counts. */
+const signed = <A>(render: (input: A) => string) => (input: A): string => `${render(input)}\n— fixture, ${LOOP_SIGNATURE} in pass p`;
+export const signedReviewMarker = signed(renderReviewMarker);
+export const signedFixMarker = signed(renderFixMarker);
+export const signedAppliedMarker = signed(renderAppliedMarker);
+export const signedAcceptedMarker = signed(renderAcceptedMarker);
+export const signedReviewAgainMarker = signed(renderReviewAgainMarker);

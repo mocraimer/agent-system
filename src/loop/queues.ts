@@ -5,6 +5,7 @@ import { stateRoot } from '../core/store.js';
 import { defaultQueueRules } from './default-queue-rules.js';
 import type { Repo } from './git.js';
 import type { Issue } from './github.js';
+import type { LoopWords } from './markers.js';
 
 /**
  * The rules that decide which tickets need shaping, which await a verdict, which
@@ -20,20 +21,22 @@ export interface QueueRules {
   SHAPE_MARKER: string;
   shapeable(issues: Issue[], effortLabel: string | null): Issue[];
   issueBodyHash(body: string): string;
-  readShapeFingerprint(commentBody: string): string | null;
+  /** Given the marker lines that open the loop's proposal comment. */
+  readShapeFingerprint(comment: LoopWords): string | null;
   renderShapeFingerprint(hex: string): string;
 
   MARKER: string;
   CLAIM_MARKER: string;
   LOOP_CLAIM_LINE: string;
   ALL_EFFORTS: symbol;
-  isClaim(commentBody: string): boolean;
+  /** Given what the loop's comment says in its own words: quoted lines, code and copied markers are gone. */
+  isClaim(comment: LoopWords): boolean;
   trackingIssue(issues: Issue[], effortLabel: string): Issue;
   dependsOn(body: string): number[];
   candidates(issues: Issue[], effortLabel: string | symbol): Issue[];
   eligible(issues: Issue[], effortLabel: string | symbol, dependencyStates: Record<number, string>, claimed: number[]): Issue[];
   decide(input: {
-    issues: Issue[]; effortLabel: string; dependencyStates: Record<number, string>; devHead: string; priorComment: string | null;
+    issues: Issue[]; effortLabel: string; dependencyStates: Record<number, string>; devHead: string; priorComment: LoopWords | null;
   }): { shouldRun: boolean; reason: string; fingerprint: string; trackingNumber: number; candidateNumbers: number[] };
   renderFingerprint(hex: string): string;
 }

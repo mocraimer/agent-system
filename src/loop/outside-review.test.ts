@@ -1,7 +1,8 @@
+import { signedReviewAgainMarker } from './testkit.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeFloor } from '../core/floor.js';
-import { FIXTURE_FLOOR } from './testkit.js';
+import { FIXTURE_FLOOR, LOOP_ACCOUNT, ownTexts } from './testkit.js';
 import { saveRun } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { sandbox } from '../core/testkit.js';
@@ -10,7 +11,7 @@ import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import { ReadOnlyStore } from './github.js';
 import { onPull, ONE_SHOT_LABELS, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN, STATUS_WORKING } from './labels.js';
 import {
-  LOOP_SIGNATURE, newestReview, newestReviewRestart, operatorComment, renderReviewAgainMarker, writtenByLoop,
+  LOOP_SIGNATURE, newestReview, newestReviewRestart, operatorComment, writtenByLoop,
 } from './markers.js';
 import { coordinatorCommands, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
@@ -101,7 +102,7 @@ describe('a review of a pull request the loop did not open ends', () => {
     s.clock.now = T0 + 31 * MIN;
     const one = await s.pass();
     assert.equal(s.review(one).decision, 'dispatch');
-    assert.equal(newestReview(s.store.commentsBy.get(s.number) ?? [])?.sha, first, 'review 1 is recorded at the first head');
+    assert.equal(newestReview(ownTexts(s.store.commentsBy.get(s.number) ?? []))?.sha, first, 'review 1 is recorded at the first head');
     s.clock.now += MIN;
     const second = s.push();
 
@@ -110,7 +111,7 @@ describe('a review of a pull request the loop did not open ends', () => {
     s.clock.now += 21 * MIN;
     const two = await s.pass();
     assert.match(s.review(two).result ?? '', /PR changed during review/, 'review 2 was overtaken by a push');
-    assert.equal(newestReview(s.store.commentsBy.get(s.number) ?? [])?.sha, first, 'and left no record');
+    assert.equal(newestReview(ownTexts(s.store.commentsBy.get(s.number) ?? []))?.sha, first, 'and left no record');
     assert.equal(s.commands.ran.length, 2, 'but it ran');
 
     s.clock.now += 31 * MIN;
@@ -119,7 +120,7 @@ describe('a review of a pull request the loop did not open ends', () => {
     assert.equal(s.commands.ran.length, 3);
     const third = s.head();
     assert.notEqual(third, second);
-    assert.equal(newestReview(s.store.commentsBy.get(s.number) ?? [])?.sha, third);
+    assert.equal(newestReview(ownTexts(s.store.commentsBy.get(s.number) ?? []))?.sha, third);
 
     // The author pushes once more, after the third review.
     s.clock.now += MIN;
@@ -270,12 +271,12 @@ describe('a person brings a stopped pull request back with review-again', () => 
     await s.store.addLabels(s.number, [REVIEW_AGAIN_LABEL]);
 
     const restart = await s.pass();
-    const marker = newestReviewRestart(s.store.commentsBy.get(s.number) ?? []);
+    const marker = newestReviewRestart(ownTexts(s.store.commentsBy.get(s.number) ?? []));
     assert.deepEqual(marker, { head: stoppedAt, counted: 3 }, 'the restart names the head and how many were counted before it');
     const note = s.store.commentsBy.get(s.number)!.find((c) => /larkspur-loop-review-again/.test(c.body))!;
     assert.ok(note.body.includes(stoppedAt.slice(0, 8)));
-    assert.ok(writtenByLoop(note.body), 'the loop reads its own note as its own');
-    assert.equal(operatorComment(s.store.commentsBy.get(s.number) ?? [])?.id === note.id, false);
+    assert.ok(writtenByLoop({ body: note.body, author: 'operator' }, LOOP_ACCOUNT), 'the loop reads its own note as its own');
+    assert.equal(operatorComment(s.store.commentsBy.get(s.number) ?? [], 'operator', LOOP_ACCOUNT)?.id === note.id, false);
     assert.ok(note.body.includes(LOOP_SIGNATURE));
     assert.ok(!s.store.pulls[0]!.labels.includes(REVIEW_AGAIN_LABEL), 'the label is taken back');
     assert.ok(!s.store.pulls[0]!.labels.includes(STATUS_NEEDS_HUMAN), 'and loop:needs-human no longer applies');
@@ -303,7 +304,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     s.clock.now += 5 * MIN;
     await s.store.addLabels(s.number, [REVIEW_AGAIN_LABEL]);
     const report = await s.pass();
-    assert.ok(newestReviewRestart(s.store.commentsBy.get(s.number) ?? []), 'the count restarted');
+    assert.ok(newestReviewRestart(ownTexts(s.store.commentsBy.get(s.number) ?? [])), 'the count restarted');
     assert.equal(s.review(report).decision, 'skip');
     assert.match(s.review(report).reason, /is 5 min old/);
     assert.equal(s.commands.ran.length, 3);
@@ -319,7 +320,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     const report = await s.pass({ dryRun: true }, { store: new ReadOnlyStore(s.store) as never });
     assert.equal(s.store.writes.length, writes);
     assert.ok(s.store.pulls[0]!.labels.includes(REVIEW_AGAIN_LABEL));
-    assert.equal(newestReviewRestart(s.store.commentsBy.get(s.number) ?? []), undefined);
+    assert.equal(newestReviewRestart(ownTexts(s.store.commentsBy.get(s.number) ?? [])), undefined);
     assert.match(s.review(report).reason, /review-again is on it, and the next real pass restarts the count/);
   });
 
@@ -343,7 +344,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     const notes = s.store.writes.filter((w) => w.kind === 'comment' && w.target === 701);
     assert.equal(notes.length, 1, 'the operator is told, where the label used to vanish without a word');
     assert.match(notes[0]!.body ?? '', /no review limit applies/);
-    assert.ok(writtenByLoop(notes[0]!.body ?? ''), 'and the loop reads that note as its own');
+    assert.ok(writtenByLoop({ body: notes[0]!.body ?? '', author: 'operator' }, LOOP_ACCOUNT), 'and the loop reads that note as its own');
     assert.ok(lines.some((l) => /review-again: PR #701 is a pull request the loop opened/.test(l)));
     await s.pass({ dryRun: false, stages: ['shape'] });
     assert.equal(s.store.writes.filter((w) => w.kind === 'comment' && w.target === 701).length, 1, 'a later pass says nothing more');
@@ -359,7 +360,7 @@ describe('a person brings a stopped pull request back with review-again', () => 
     const notes = s.store.commentsBy.get(s.number)!.filter((c) => /larkspur-loop-declined label=review-again/.test(c.body));
     assert.equal(notes.length, 1, 'answered once, though the label came back');
     assert.match(notes[0]!.body, /targets `main`, and this loop reviews only pull requests against `dev`/);
-    assert.ok(writtenByLoop(notes[0]!.body));
+    assert.ok(writtenByLoop({ body: notes[0]!.body, author: 'operator' }, LOOP_ACCOUNT));
     assert.ok(!s.store.pulls[0]!.labels.includes(REVIEW_AGAIN_LABEL), 'the label no longer sits on it for good');
   });
 
@@ -386,11 +387,11 @@ describe('a person brings a stopped pull request back with review-again', () => 
 
   it('reads only a restart marker of the exact form', () => {
     const head = SHA('h');
-    assert.deepEqual(newestReviewRestart([{ body: `x\n${renderReviewAgainMarker({ head, counted: 3 })}` }]), { head, counted: 3 });
-    assert.equal(newestReviewRestart([{ body: '<!-- larkspur-loop-review-again head=zz counted=3 -->' }, { body: 'review-again' }]), undefined);
-    assert.deepEqual(newestReviewRestart([
-      { body: renderReviewAgainMarker({ head, counted: 3 }) }, { body: 'x' }, { body: renderReviewAgainMarker({ head: SHA('later'), counted: 6 }) },
-    ]), { head: SHA('later'), counted: 6 });
+    assert.deepEqual(newestReviewRestart(ownTexts([{ body: `x\n${signedReviewAgainMarker({ head, counted: 3 })}` }])), { head, counted: 3 });
+    assert.equal(newestReviewRestart(ownTexts([{ body: '<!-- larkspur-loop-review-again head=zz counted=3 -->' }, { body: 'review-again' }])), undefined);
+    assert.deepEqual(newestReviewRestart(ownTexts([
+      { body: signedReviewAgainMarker({ head, counted: 3 }) }, { body: 'x' }, { body: signedReviewAgainMarker({ head: SHA('later'), counted: 6 }) },
+    ])), { head: SHA('later'), counted: 6 });
   });
 });
 
@@ -508,7 +509,7 @@ describe('a description edit is a review too', () => {
     s.clock.now = T0 + 31 * MIN;
     const first = await s.pass();
     assert.equal(s.review(first).decision, 'dispatch');
-    assert.equal(newestReview(s.store.commentsBy.get(s.number) ?? [])?.independent, false, 'only the author\'s own family could run');
+    assert.equal(newestReview(ownTexts(s.store.commentsBy.get(s.number) ?? []))?.independent, false, 'only the author\'s own family could run');
     assert.equal(s.commands.reviewsRun(SLUG, s.number).length, 1);
 
     // The independent tier becomes reachable; the redo is at the limit (1/1) and still runs.
@@ -517,7 +518,7 @@ describe('a description edit is a review too', () => {
     const redo = await s.pass();
     assert.equal(s.review(redo).decision, 'dispatch', 'redone by the independent tier');
     assert.equal(s.commands.dispatched.at(-1)?.runtime, 'pi-local');
-    assert.equal(newestReview(s.store.commentsBy.get(s.number) ?? [])?.independent, true);
+    assert.equal(newestReview(ownTexts(s.store.commentsBy.get(s.number) ?? []))?.independent, true);
     assert.equal(s.commands.ran.length, 2);
     assert.equal(s.commands.reviewsRun(SLUG, s.number).length, 1, 'still one review of that head and description');
 

@@ -18,10 +18,10 @@ import type { Sandbox } from '../core/testkit.js';
 import type { RuntimeId } from '../core/authority.js';
 import { coordinatorFacts } from '../console/service.js';
 import { STATUS_BLOCKED, STATUS_NEEDS_HUMAN } from './labels.js';
-import { newestReview, parsePrStatus, renderReviewMarker } from './markers.js';
+import { loopTexts, newestReview, parsePrStatus } from './markers.js';
 import { coordinatorCommands, runPass } from './pass.js';
 import type { PassReport } from './supervisor.js';
-import { commitAt, completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, replied, runToken, SHA } from './testkit.js';
+import { commitAt, completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, LOOP_ACCOUNT, replied, runToken, SHA, signedReviewMarker } from './testkit.js';
 import type { LoopCommands } from './types.js';
 
 // A run the loop was running when it was killed stays recorded as `running`, and its time limit died
@@ -37,12 +37,15 @@ const alive = () => ({ ...thisMachine(), pid: process.pid });
 const beforeReboot = () => ({ host: hostname(), pid: process.pid, boot: '22222222-2222-4222-8222-222222222222' });
 const noBootId = !existsSync('/proc/sys/kernel/random/boot_id') && 'this host has no boot id';
 
+/** The loop's own comments on the pull request. */
+const own = (store: FakeStore) => loopTexts(store.commentsBy.get(20) ?? [], LOOP_ACCOUNT);
+
 let box: Sandbox;
 beforeEach(() => { box = sandbox(); writeFloor(FIXTURE_FLOOR); });
 afterEach(() => box.cleanup());
 
 /** A review pull request whose passes each run as a freshly started loop would. */
-function setup(maxAttempts: number, author: 'claude' | 'gpt' = 'claude') {
+function setup(maxAttempts: number, author: 'claude' | 'gpt' = 'claude', stopLine = 3) {
   for (const runtime of ['pi-local', 'claude-local'] as const) {
     createGrant(OPERATOR, { repos: [REPO], workClasses: ['loop-review', 'loop-sweep'], triggerSources: [`agentsys-loop:${REPO}`],
       actions: ['review', 'author-changes', 'push-branch', 'open-pr'], runtimes: [runtime], profiles: ['default'],
@@ -57,10 +60,10 @@ function setup(maxAttempts: number, author: 'claude' | 'gpt' = 'claude') {
   const over: Partial<LoopCommands> = {
     readiness: () => Promise.resolve(undefined), admissionPreview: (r, id, estimate) => fake.admissionPreview(r, id, estimate), dispatch: (i) => fake.dispatch(i),
   };
-  const pass = (stages?: ['review'] | ['sweep']) => runPass({ store, commands: { ...coordinatorCommands(), ...over }, repo: new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 3 |'] })), rules: fixtureRules() },
+  const pass = (stages?: ['review'] | ['sweep']) => runPass({ store, commands: { ...coordinatorCommands(), ...over }, repo: new FakeRepo(fixtureStoreConfig({ typeRows: [`| \`type:bug\` | ${stopLine} |`] })), rules: fixtureRules() },
     { dryRun: false, ...(stages ? { stages } : {}) });
   const item = (r: PassReport) => r.stages.find((s) => s.stage === 'review')!.items.find((i) => i.ref === 'PR #20')!;
-  const visible = (): string => (store.commentsBy.get(20) ?? []).filter((c) => parsePrStatus(c.body)).at(-1)?.body.split('<details>')[0]!.trim() ?? '';
+  const visible = (): string => own(store).filter((c) => parsePrStatus(c)).at(-1)?.body.split('<details>')[0]!.trim() ?? '';
   const label = () => store.pulls[0]!.labels.filter((l) => l.startsWith('loop:'));
   const opened = () => store.issues.filter((i) => i.title.startsWith('[loop]')).map((i) => i.title);
   return { store, fake, pass, item, visible, label, opened };
@@ -103,7 +106,7 @@ describe('a review the loop was killed during waits for a person, not for itself
     }
     assert.equal(getRun('run_killed')!.status, 'running', 'nothing claims the run stopped');
     assert.equal(t.fake.dispatched.length, 0);
-    assert.equal((t.store.commentsBy.get(20) ?? []).filter((m) => parsePrStatus(m.body)).length, 1);
+    assert.equal(own(t.store).filter((m) => parsePrStatus(m)).length, 1);
     c.diagnostic(`killed loop\n${t.visible()}`);
   });
 
@@ -113,7 +116,7 @@ describe('a review the loop was killed during waits for a person, not for itself
     resolvePi('run_killed');
     await t.pass();
     assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
-    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
+    assert.equal(newestReview(own(t.store))?.findings, 0);
   });
 
   it('names the command on the last attempt too, and only the used attempts once it is settled', async (c) => {
@@ -146,7 +149,7 @@ describe('a review the loop was killed during waits for a person, not for itself
   it('says it beside a same-family review as well', async () => {
     const t = setup(2);
     put('run_killed', 1, { dispatchOwner: gone() });
-    t.store.addComment(20, renderReviewMarker({ sha: HEAD, findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest: createHash('sha256').update('').digest('hex') }));
+    t.store.addComment(20, signedReviewMarker({ sha: HEAD, findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest: createHash('sha256').update('').digest('hex') }));
     t.fake.refuse.add('pi-local');
     await t.pass();
     assert.deepEqual(t.label(), [STATUS_BLOCKED]);
@@ -202,7 +205,7 @@ describe('a review the loop was killed during waits for a person, not for itself
     assert.equal(listReservations().find((r) => r.id === 'res_run_claude')!.state, 'released');
     assert.doesNotMatch(t.label().join(), new RegExp(STATUS_NEEDS_HUMAN));
     assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
-    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
+    assert.equal(newestReview(own(t.store))?.findings, 0);
   });
 
   it('leaves a run an older build claimed as it was: its number in use still counts as its dispatcher', async () => {
@@ -232,7 +235,7 @@ describe('a review the loop was killed during waits for a person, not for itself
     await t.pass();
     assert.notEqual(getRun('run_claude')!.status, 'running');
     assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
-    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
+    assert.equal(newestReview(own(t.store))?.findings, 0);
   });
 });
 

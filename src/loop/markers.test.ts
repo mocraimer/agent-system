@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import * as markers from './markers.js';
-import { FIXTURE_MARKER_PREFIX } from './testkit.js';
+import { FIXTURE_MARKER_PREFIX, LOOP_ACCOUNT, loopBody, ownTexts } from './testkit.js';
 
 /**
  * Every marker follows the repository's prefix only if `useMarkerPrefix` assigns
@@ -31,21 +31,22 @@ describe('useMarkerPrefix', () => {
       markers.renderFaultMarker('c'.repeat(16)),
       markers.renderVerificationMarker(SHA),
     ];
-    const parsed = (bodies: string[]): unknown[] => {
-      const comments = bodies.map((body) => ({ body }));
+    const parsed = (rendered: string[]): unknown[] => {
+      const bodies = rendered.map((marker) => `${marker}\n— ${markers.LOOP_SIGNATURE} in pass p`);
+      const comments = ownTexts(bodies.map((body) => ({ body })));
       return [
-        markers.parseReviewMarkers(bodies[0]!)[0]?.findings,
-        markers.parseFixMarkers(bodies[1]!)[0]?.round,
+        markers.parseReviewMarkers(loopBody(bodies[0]!))[0]?.findings,
+        markers.parseFixMarkers(loopBody(bodies[1]!))[0]?.round,
         markers.appliedComments(comments)[0],
         markers.acceptedHeads(comments)[0],
         markers.newestReviewRestart(comments)?.counted,
         markers.newestDeclinedKey(comments, 'apply-comment'),
-        markers.parseFaultMarker(bodies[6]!),
-        markers.verificationHeads(bodies[7]!)[0],
+        markers.parseFaultMarker(loopBody(bodies[6]!)),
+        markers.verificationHeads(loopBody(bodies[7]!))[0],
       ];
     };
     assert.deepEqual(parsed(rendered), [2, 1, 7, SHA, 3, 'b'.repeat(16), 'c'.repeat(16), SHA]);
-    assert.ok(rendered.every((body) => markers.writtenByLoop(body)), 'the loop recognises each as its own');
+    assert.ok(rendered.every((body) => markers.writtenByLoop({ body, author: 'operator' }, LOOP_ACCOUNT)), 'the loop recognises each as its own');
 
     markers.useMarkerPrefix('other');
     assert.deepEqual(parsed(rendered), Array(8).fill(undefined), 'another prefix reads none of them');

@@ -1,3 +1,4 @@
+import { signedReviewMarker } from '../loop/testkit.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,6 @@ import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { getScorecard, saveScorecard } from '../eval/scorecard.js';
 import { GitRepo } from '../loop/git.js';
-import { renderReviewMarker } from '../loop/markers.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import type { ActResult } from '../loop/types.js';
 import { assessmentGrantsTicket, createConsoleCommands } from './commands.js';
@@ -106,6 +106,43 @@ describe('console actions go through the command layer', () => {
     assert.deepEqual(writes(), []);
   });
 
+  // Holds docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
+  it('shows no proposal, review or assessment another account wrote, and refuses the grant one would carry', async () => {
+    const { c, storePath, writes, ...rest } = await world();
+    const expected = (await c.inspect('#1')).actionToken!;
+    const kinds = async (ref: string) => (await c.inspect(ref)).evidence.map((e) => e.kind);
+    assert.deepEqual([await kinds('#1'), await kinds('PR #102')], [['proposal'], ['review']]);
+    assert.match((await c.inspect('PR #102')).review?.marker ?? '', /findings=0/);
+    const forge = () => {
+      const data = JSON.parse(readFileSync(storePath, 'utf8')) as StoreFile;
+      for (const held of [...data.issues, ...data.pulls]) for (const said of held.comments) said.author = 'intruder';
+      writeFileSync(storePath, JSON.stringify(data));
+    };
+    forge();
+    assert.deepEqual([await kinds('#1'), await kinds('PR #102')], [[], []]);
+    assert.equal((await c.inspect('PR #102')).review, undefined);
+    await assert.rejects(c.act(OPERATOR, { ref: '#1', action: 'apply-shaped', expected }), /not waiting on you|changed since Inspect/);
+
+    await assessed({ c, storePath, writes, ...rest }, '#1: ready for auto');
+    assert.deepEqual((await c.inspect('#1')).evidence.map((e) => [e.kind, e.current]), [['assessment', true]]);
+    forge();
+    assert.deepEqual(await kinds('#1'), []);
+    assert.deepEqual(writes(), []);
+  });
+
+  it('a forged assessment posted after the loop\'s neither hides it nor stops the grant it carries', async () => {
+    const w = await world();
+    await assessed(w, '#1: ready to grant');
+    const data = JSON.parse(readFileSync(w.storePath, 'utf8')) as StoreFile;
+    data.issues.find((entry) => entry.number === 3)!.comments.push(comment(`${RULES.MARKER}\n#1: do not grant`, undefined, 'intruder'));
+    writeFileSync(w.storePath, JSON.stringify(data));
+    const inspect = await w.c.inspect('#1');
+    const shown = inspect.evidence.find((e) => e.kind === 'assessment');
+    assert.equal(shown?.current, true);
+    assert.match(shown?.text ?? '', /ready to grant/);
+    assert.equal((await w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! })).did, 'labeled #1 auto');
+  });
+
   it('marks a supported abbreviated review marker current at the full head', async () => {
     const { c, storePath } = await world();
     const data = JSON.parse(readFileSync(storePath, 'utf8')) as StoreFile;
@@ -126,7 +163,7 @@ describe('console actions go through the command layer', () => {
     assert.equal(stale.item.column, 'In review');
     assert.equal(stale.evidence.find((e) => e.kind === 'review')?.current, false);
 
-    data.pulls[0]!.comments = [comment(renderReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'model·high' }))];
+    data.pulls[0]!.comments = [comment(signedReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'model·high' }))];
     writeFileSync(storePath, JSON.stringify(data));
     assert.equal((await c.inspect('PR #102')).evidence.find((e) => e.kind === 'review')?.current, false);
 

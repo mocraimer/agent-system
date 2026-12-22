@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import type { PullRequest, Store } from './github.js';
 import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
 import type { Situation } from './labels.js';
-import { LOOP_SIGNATURE, parsePrStatus, writtenByLoop, renderPrStatusChange, renderPrStatusState } from './markers.js';
-import type { PrStatusChange } from './markers.js';
+import { LOOP_SIGNATURE, loopComment, loopTexts, parsePrStatus, writtenByLoop, renderPrStatusChange, renderPrStatusState } from './markers.js';
+import type { LoopAccount, LoopComment, PrStatusChange } from './markers.js';
 import type { StagePlan } from './types.js';
 
 /**
@@ -134,9 +134,9 @@ const name = (label: string): string => label.replace(/^loop:/, '');
 
 export interface StatusView { label: string; stage: string; cause: Cause; since: string; changes: PrStatusChange[] }
 
-export function renderStatusComment(v: StatusView, passId: string): string {
+export function renderStatusComment(v: StatusView, passId: string): LoopComment {
   const shown = v.changes.slice(-RECENT).reverse();
-  return [
+  const text = [
     `**Loop status: ${ICON[v.label] ?? ''} ${WORD[v.label] ?? name(v.label)}** (since ${when(v.since)})`,
     '',
     `**Why:** ${v.cause.why}`,
@@ -148,12 +148,12 @@ export function renderStatusComment(v: StatusView, passId: string): string {
     ...shown.map((c) => `- ${when(c.at)}: ${c.from === 'none' ? 'first seen' : name(c.from)} → ${name(c.to)}${c.stage === 'none' ? '' : ` (${c.stage}: ${shortOf(c.cause)})`}`),
     '',
     '</details>',
-    '',
-    renderPrStatusState({ label: v.label, stage: v.stage, cause: v.cause.cause, since: v.since }),
-    ...v.changes.slice(-RECENT).map(renderPrStatusChange),
-    `— ${LOOP_SIGNATURE} in pass ${passId}`,
-    '',
-  ].join('\n');
+  ];
+  return loopComment({
+    text,
+    closing: [renderPrStatusState({ label: v.label, stage: v.stage, cause: v.cause.cause, since: v.since }), ...v.changes.slice(-RECENT).map(renderPrStatusChange)],
+    signature: `${LOOP_SIGNATURE} in pass ${passId}`,
+  });
 }
 
 /**
@@ -170,6 +170,8 @@ export async function syncStatusComments(
   plans: readonly StagePlan[],
   at: Date,
   passId: string,
+  /** The login the loop posts as: a status comment anyone else wrote is neither read nor edited. */
+  account: LoopAccount,
 ): Promise<string[]> {
   const found = situationsByPull(plans);
   const now = at.toISOString();
@@ -182,8 +184,8 @@ export async function syncStatusComments(
     const cause = sit ? causeOf(sit) : NO_OPINION;
     try {
       const comments = await store.comments(pr.number);
-      const existing = comments.filter((c) => writtenByLoop(c.body) && parsePrStatus(c.body)).at(-1);
-      const held = existing ? parsePrStatus(existing.body) : undefined;
+      const existing = loopTexts(comments, account).filter((c) => writtenByLoop(c, account) && parsePrStatus(c)).at(-1);
+      const held = existing ? parsePrStatus(existing) : undefined;
       if (!held) {
         if (!sit || !WRITTEN_FOR.includes(label)) continue;
         const change = { at: now, from: 'none', to: label, stage, cause: cause.cause };

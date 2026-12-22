@@ -6,6 +6,7 @@ import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js'
 import type { Repo } from './git.js';
 import type { Comment, Issue, PullCommit, PullRequest, Store } from './github.js';
 import type { StatusLabel } from './labels.js';
+import type { LoopAccount, LoopText } from './markers.js';
 import type { LoopPolicy, ResolvedStopLine, Rung } from './policy.js';
 import type { QueueRules } from './queues.js';
 import type { BlockCause } from './causes.js';
@@ -135,6 +136,8 @@ export interface OperatorAsk {
   comment?: number;
   /** Set where the reason cannot change, so the label is taken back with the answer rather than left standing. */
   final?: boolean;
+  /** Why the label itself carries nothing out, answered even where the item goes on to do other work. */
+  declined?: string;
 }
 
 export interface Item {
@@ -249,10 +252,15 @@ export interface PassContext {
   stateDir: string;
   /** Memoised reads, so two stages asking about the same item cost one call. */
   comments(number: number): Promise<Comment[]>;
+  /** The comments the loop's account wrote, the only ones whose markers the loop reads. */
+  loopComments(number: number): Promise<Array<LoopText<Comment>>>;
   commits(number: number): Promise<PullCommit[]>;
   issue(number: number): Promise<Issue | undefined>;
-  /** The account the loop writes as, read once per pass. */
-  viewerLogin(): Promise<string>;
+  /**
+   * The account the loop writes as, read once per pass. Only text it wrote counts as the loop's:
+   * a marker, signature or claim from any other account is never read.
+   */
+  viewerLogin(): Promise<LoopAccount>;
   /** Whether a runtime can start for this kind of entry. */
   readiness(runtime: RuntimeId, entry: RuntimeProbe['entry']): Promise<Outcome | undefined>;
   /** Every readiness answer this pass has had, in the order it came; no outcome means ready. */

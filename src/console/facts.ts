@@ -1,7 +1,8 @@
 import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import type { Scorecard } from '../eval/scorecard.js';
-import { findingsAcceptedAt, fixRounds, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
+import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopTexts, markerAt, newestReview, parseFaultMarker, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER, shapeFingerprint, ticketOf } from '../loop/markers.js';
+import type { LoopWords } from '../loop/markers.js';
 import { ACCEPT_FINDINGS_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { resolveStopLine } from '../loop/policy.js';
@@ -87,8 +88,8 @@ export interface CoordinatorFacts {
 export interface StoreRules {
   SHAPE_MARKER: string;
   issueBodyHash(body: string): string;
-  readShapeFingerprint(commentBody: string): string | null;
-  isClaim(commentBody: string): boolean;
+  readShapeFingerprint(comment: LoopWords): string | null;
+  isClaim(comment: LoopWords): boolean;
 }
 
 export interface Board {
@@ -149,7 +150,9 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
     column: 'Needs you' as const, waitsFor, action, because, ...(actionTarget ? { actionTarget } : {}),
   });
 
-  if (parseFaultMarker(issue.body) !== undefined) {
+  const account = input.read.snapshot?.account;
+  const own = loopText(issue, account);
+  if (own && parseFaultMarker(own) !== undefined) {
     return needs('a person to read the fault and close it', 'dismiss-fault', `the loop's fault issue: ${issue.title}`);
   }
   if (labels.includes(TRACKING_LABEL)) return { column: 'not in play', because: `tracking issue (label \`${TRACKING_LABEL}\`)` };
@@ -165,11 +168,12 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
   }
   if (labels.includes('HUMAN')) return { column: 'not in play', because: 'label HUMAN: left to a person, outside the loop' };
 
-  const claim = issue.comments.filter((c) => rules.isClaim(c.body)).pop();
+  const comments = loopTexts(issue.comments, account);
+  const claim = comments.filter((c) => isClaimText(c, rules)).pop();
   if (claim) {
-    const open = openPulls.find((p) => p.headRefName === `ticket/${issue.number}`);
+    const open = openPulls.find((p) => ticketOf(p) === issue.number);
     if (open) return { column: 'not in play', because: `claimed; its pull request #${open.number} is on the board` };
-    const merged = closedPulls.find((p) => p.headRefName === `ticket/${issue.number}` && p.state === 'MERGED');
+    const merged = closedPulls.find((p) => ticketOf(p) === issue.number && p.state === 'MERGED');
     if (merged) {
       return needs('closing: its pull request merged', 'close-completed', `claimed; pull request #${merged.number} merged${merged.mergedBy ? ` by ${merged.mergedBy}` : ''}${merged.mergedAt ? ` ${merged.mergedAt}` : ''}`);
     }
@@ -177,7 +181,7 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
   }
 
   if (labels.includes(NEEDS_HUMAN_LABEL)) {
-    const asked = issue.comments.filter((c) => c.body.startsWith(SHAPE_QUESTIONS_MARKER)).pop();
+    const asked = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).pop();
     return needs(`answers to the shape review's questions, then \`${NEEDS_HUMAN_LABEL}\` removed`, 'open', asked ? `questions in comment ${asked.id}, ${asked.createdAt}` : `carries ${NEEDS_HUMAN_LABEL}`);
   }
   const inEffort = labels.some((l) => l.startsWith('effort:'));
@@ -189,9 +193,9 @@ function placeIssue(issue: IssueFact, input: BoardInput, openPulls: PullFact[], 
     // No assessment covers a ticket in no effort, so the console has none to grant on; the shape review is the evidence.
     return needs('a decision on `auto`, on GitHub', 'open', `${by}; in no effort — the shape review in its proposal is the evidence`);
   }
-  const proposal = issue.comments.filter((c) => c.body.includes(rules.SHAPE_MARKER)).pop();
-  if (proposal && rules.readShapeFingerprint(proposal.body) === rules.issueBodyHash(issue.body)) {
-    const state = parseShapeState(proposal.body);
+  const proposal = comments.filter((c) => carries(c, rules.SHAPE_MARKER)).pop();
+  if (proposal && shapeFingerprint(proposal, rules) === rules.issueBodyHash(issue.body)) {
+    const state = parseShapeState(proposal);
     if (state?.state === 'pending') return { column: 'not in play', because: `proposal comment ${proposal.id} awaits its shape review (${state.attempts} without a verdict); queued for the shape stage` };
     if (state?.state === 'needs-human') return { column: 'not in play', because: `answered: \`${NEEDS_HUMAN_LABEL}\` removed; queued for the shape stage to reshape` };
     return needs('`shaped`, or closing as not planned', 'apply-shaped', `proposal comment ${proposal.id} matches the current body`);
@@ -205,9 +209,9 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
   if (pr.isDraft) return { column: 'not in play', because: 'draft' };
   const releaseBranch = input.policy.protocol.releaseBranch.value;
   if (pr.baseRefName === releaseBranch) return { column: 'not in play', because: `into ${releaseBranch}: only a person merges it, on GitHub` };
-  const ticket = /^ticket\/(\d+)$/.exec(pr.headRefName);
+  const ticket = ticketOf(pr);
   // Closed ticket labels still govern its open pull request.
-  const issue = ticket ? [...(input.read.snapshot?.issues ?? []), ...(input.read.snapshot?.referencedIssues ?? [])].find((i) => i.number === Number(ticket[1])) : undefined;
+  const issue = ticket !== undefined ? [...(input.read.snapshot?.issues ?? []), ...(input.read.snapshot?.referencedIssues ?? [])].find((i) => i.number === ticket) : undefined;
   if ([...(pr.labels ?? []), ...(issue?.labels ?? [])].includes(HUMAN_LABEL)) {
     return { column: 'Needs you', waitsFor: 'the operator; the HUMAN hold keeps this outside the loop', action: 'open', because: 'carries HUMAN; no automated fix or merge is offered' };
   }
@@ -217,7 +221,8 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
   const running = input.coordinator.runsInFlight.find((r) => !r.lost && tasksFor('pull', pr.number).test(r.taskId));
   if (running) return { column: 'Working', because: `run ${running.runId} (${running.taskId}) in flight on ${running.runtime} since ${running.startedAt}` };
 
-  const review = newestReview(pr.comments);
+  const comments = loopTexts(pr.comments, input.read.snapshot?.account);
+  const review = newestReview(comments);
   // Queued for a review, unless the loop says it cannot give one: its label is then the only sign of it here.
   const awaitsReview = (because: string): ReturnType<typeof placePull> => ((pr.labels ?? []).includes(STATUS_NEEDS_HUMAN)
     && (ticket || !(pr.labels ?? []).includes(REVIEW_AGAIN_LABEL))
@@ -243,13 +248,13 @@ function placePull(pr: PullFact, input: BoardInput, fixCap: number | undefined):
     }
     return awaitsReview(review ? `review pending: the newest review is at ${review.sha.slice(0, 8)}, the head is ${short}` : `review pending: never reviewed (head ${short})`);
   }
-  const accepted = findingsAcceptedAt(pr.comments, head);
+  const accepted = findingsAcceptedAt(comments, head);
   const marker = `findings=${review.findings} independent=${review.independent ? 'yes' : 'no'} sha=${review.sha.slice(0, 8)}${accepted ? '; findings accepted by the operator for this head' : ''}`;
   if (review.findings > 0 && !accepted && (pr.labels ?? []).includes(ACCEPT_FINDINGS_LABEL)) {
     return { column: 'In review', because: `${marker}; acceptance instruction has not been pinned to this head by the loop` };
   }
   if (review.findings > 0 && !accepted) {
-    const rounds = fixRounds(pr.comments);
+    const rounds = fixRounds(comments);
     const roundCount = Math.max(rounds.length, attested?.round ?? 0);
     const last = rounds[rounds.length - 1];
     if (!ticket) return { column: 'Needs you', waitsFor: 'its author to fix the findings', action: 'open', because: `${marker}; not a pull request the loop opened` };
@@ -317,8 +322,8 @@ export function buildBoard(input: BoardInput): Board {
     }
     for (const pr of [...snapshot.pulls].sort((a, b) => a.number - b.number)) {
       const ref = `PR #${pr.number}`;
-      const ticket = /^ticket\/(\d+)$/.exec(pr.headRefName)?.[1];
-      const cards = [...cardsFor(coordinator.scorecards, ref), ...(ticket ? cardsFor(coordinator.scorecards, `#${ticket}`).filter((id) => id.startsWith('card_loop-sweep-')) : [])];
+      const ticket = ticketOf(pr);
+      const cards = [...cardsFor(coordinator.scorecards, ref), ...(ticket !== undefined ? cardsFor(coordinator.scorecards, `#${ticket}`).filter((id) => id.startsWith('card_loop-sweep-')) : [])];
       items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...withLostRun(input, 'pull', pr.number, placePull(pr, input, Number.isInteger(fixCap) ? fixCap : undefined)), cards, url: `${base}/pull/${pr.number}` });
     }
   }

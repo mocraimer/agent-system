@@ -11,6 +11,7 @@ import { saveRun } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import type { Sandbox } from '../core/testkit.js';
 import { GitRepo } from '../loop/git.js';
+import { renderFaultMarker } from '../loop/markers.js';
 import { promptDigest } from '../loop/prompts.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import { createConsoleCommands } from './commands.js';
@@ -68,5 +69,26 @@ describe('Freeze as case from Inspect', () => {
     assert.match(frozen.pins['attemptOutputDigest']!, /^[a-f0-9]{64}$/);
     await assert.rejects(c.freezeCase(OPERATOR, { ref: 'PR #659', kind: 'refusal-or-pending', expected: 'pending', words: 'x', runId: 'run_other' }), /not a recorded attempt/);
     await assert.rejects(c.freezeCase({ kind: 'agent', id: 'run_x' }, { ref: 'PR #659', kind: 'approved-repair', expected: 'completed', words: 'x' }), /cannot issue or change authority/);
+  });
+
+  // Holds docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
+  it('pins no review marker and no fault fingerprint another account wrote', async () => {
+    const pinsWhenWrittenBy = async (author: string) => {
+      const root = mkdtempSync(join(dir, 'by-'));
+      const { path } = fixtureTargetRepo(root, fixtureStoreConfig());
+      const head = SHA(`head-659 ${author}`);
+      const storePath = join(root, 'store.json');
+      writeStoreFile(storePath, snapshot({
+        issues: [issue(7, { body: renderFaultMarker('a'.repeat(64)), author })],
+        referencedPulls: [pull(659, { headRefOid: head, state: 'MERGED', mergedAt: '2026-09-17T18:23:13Z', mergedBy: 'octocat', comments: [{ ...review(head, 0), author }] })],
+      }));
+      const store = new FileStore(storePath);
+      const repo = new GitRepo(path);
+      const c = createConsoleCommands({ target: await consoleTarget(repo, store), store, git: repo, coordinator: createCoordinatorCommands(), mergeStage: () => Promise.reject(new Error('unused')) });
+      const freeze = async (ref: string) => (await c.freezeCase(OPERATOR, { ref, kind: 'approved-repair', expected: 'completed', words: 'x' })).pins;
+      return ['reviewMarker' in await freeze('PR #659'), 'faultFingerprint' in await freeze('#7')];
+    };
+    assert.deepEqual(await pinsWhenWrittenBy('octocat'), [true, true]);
+    assert.deepEqual(await pinsWhenWrittenBy('intruder'), [false, false]);
   });
 });

@@ -16,6 +16,7 @@
 | 2026-11-17 | [agent-system runs its full ticket flow on its own repository, through the same three gates](20261117-agent-system-runs-its-own-ticket-flow.md) | Accepted; amended by [20261221-the-loop-shapes-and-grants-tickets-itself](20261221-the-loop-shapes-and-grants-tickets-itself.md) for its `shaped` and `auto` gates, which the loop now applies itself; the merge stays the owner's | Ticket loop |
 | 2026-12-21 | [Pull request situations the owner did not name take the label of whoever must act](20261221-labels-for-situations-the-owner-did-not-name.md) | Accepted | Ticket loop |
 | 2026-12-21 | [A pull request the loop will not advance says whether it needs a person or waits for a merge](20261221-needs-human-and-ready-replace-stopped.md) | Accepted | Ticket loop |
+| 2026-12-21 | [Only text the loop's own GitHub account wrote is read as the loop's](20261221-only-the-loops-account-speaks-for-the-loop.md) | Accepted | Ticket loop |
 | 2026-12-21 | [A review's result is the run's own line, found anywhere in its reply, now or later](20261221-review-result-is-the-runs-own-line.md) | Accepted | Ticket loop |
 | 2026-12-21 | [The shape stage reviews its proposal and labels the ticket itself, where the store opts in](20261221-the-loop-shapes-and-grants-tickets-itself.md) | Accepted | Ticket loop |
 | 2026-12-21 | [A stopped Pi run whose prompt was never acknowledged ends final, on the same stop proof as a completed run](20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md) | Accepted | Run evidence |

@@ -16,14 +16,13 @@ import { saveScorecard } from '../eval/scorecard.js';
 import { causeKey, refusalCauses } from './causes.js';
 import type { BlockCause } from './causes.js';
 import { GitRepo } from './git.js';
-import { renderReviewMarker } from './markers.js';
 import { loopDir, readState, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import { REVIEW_AGAIN_LABEL } from './labels.js';
 import type { PassReport } from './supervisor.js';
 import { promptDigest } from './prompts.js';
 import { classify, faultFingerprint, faultTitle, renderStatus, stageReport } from './supervisor.js';
-import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, outputFileIn, replied, runToken, SHA } from './testkit.js';
+import { completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, outputFileIn, replied, runToken, SHA, signedReviewMarker } from './testkit.js';
 import { noOption } from './context.js';
 
 // Ticket #12: a stall names its cause, and a wait with a known end raises no alarm.
@@ -98,7 +97,7 @@ describe('a wait with a known end (ticket #12, points 1 and 2)', () => {
   it('a same-family review waiting for an independent tier whose window resets ahead waits too', async () => {
     const { store, commands, d } = setup();
     const head = SHA('stall');
-    const { id } = store.addComment(20, renderReviewMarker({ sha: head, findings: 0, independent: false, reviewer: 'model-same', bodyDigest: EMPTY_BODY }));
+    const { id } = store.addComment(20, signedReviewMarker({ sha: head, findings: 0, independent: false, reviewer: 'model-same', bodyDigest: EMPTY_BODY }));
     commands.loops.push({ taskId: 'earlier', record: { wrote: `comment ${id}` } });
     commands.admission.set('pi-local', { reason: WEEKLY_REFUSAL, windows: [verdict('weekly', { hoursToReset: 117.7 })] });
     for (let pass = 1; pass <= 3; pass++) {
@@ -114,7 +113,7 @@ describe('a wait with a known end (ticket #12, points 1 and 2)', () => {
     const { store, commands, d } = setup();
     d.repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 5 |'] }));
     const head = SHA('stall');
-    const { id } = store.addComment(20, renderReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'model-other-1', bodyDigest: EMPTY_BODY }));
+    const { id } = store.addComment(20, signedReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'model-other-1', bodyDigest: EMPTY_BODY }));
     commands.loops.push({ taskId: 'earlier', record: { wrote: `comment ${id}` } });
     commands.deniedActions.add('merge-dev');
     commands.denySummary = () => NO_GRANT;
@@ -606,7 +605,7 @@ const WORLDS: Record<string, () => World> = {
   fix: () => {
     const { store, commands, d } = setup();
     const head = SHA('stall');
-    store.addComment(20, `1. [high] wrong\n${renderReviewMarker({ sha: head, findings: 1, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY })}`);
+    store.addComment(20, `1. [high] wrong\n${signedReviewMarker({ sha: head, findings: 1, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY })}`);
     d.repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 4 |'] }), { 'origin/ticket/20': head });
     return { store, commands, deps: () => d };
   },
@@ -637,7 +636,7 @@ const WORLDS: Record<string, () => World> = {
   merge: () => {
     const { store, commands, d } = setup();
     d.repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 5 |'] }));
-    store.addComment(20, renderReviewMarker({ sha: SHA('stall'), findings: 0, independent: true, reviewer: 'model-other-1', bodyDigest: EMPTY_BODY }));
+    store.addComment(20, signedReviewMarker({ sha: SHA('stall'), findings: 0, independent: true, reviewer: 'model-other-1', bodyDigest: EMPTY_BODY }));
     return { store, commands, deps: () => d };
   },
   improve: () => { const { store, commands, at } = improveSetup(); return { store, commands, deps: () => at(0) }; },
@@ -994,8 +993,8 @@ describe('a pull request that waits for a person, or whose lost review is recove
     box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
     const { store, commands, d } = setupReview();
     keep(commands, store);
-    const live = store.pullsFromHead.bind(store);
-    store.pullsFromHead = async (head) => (await live(head)).map((p) => ({ ...p, body: 'edited since it was planned' }));
+    const live = store.pull.bind(store);
+    store.pull = async (n) => ({ ...await live(n), body: 'edited since it was planned' });
     for (let i = 0; i < 2; i++) await runPass(d, { ...FULL, stages: ['review'] });
     assert.deepEqual(everOpened(store, 'review').map((t) => t.split('— ')[1]), ['the pull request changed before its retained review was recorded']);
   });

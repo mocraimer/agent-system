@@ -67,6 +67,26 @@ export function telegramFromEnv(env: Record<string, string | undefined>, fetchIm
   };
 }
 
+/** Send one message, and say in the log what became of it. Returns whether it went out. */
+export async function deliver(messenger: Messenger | { skipped: string }, text: string, log: (line: string) => void): Promise<boolean> {
+  if ('skipped' in messenger) {
+    log(`notification skipped: ${messenger.skipped}`);
+    return false;
+  }
+  try {
+    await messenger.send(text);
+    log(`notify: sent — ${text.split('\n')[0]}`);
+    return true;
+  } catch (err) {
+    log(`notify: the message was not sent: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+/** The one failure a pass cannot report on GitHub: it does not know which account's words are its own. */
+export const ACCOUNT_OUTAGE = 'the loop could not read which GitHub account it posts as, so it does no work until it can. '
+  + 'Run `gh auth status` as the user that runs the loop; the reason is in the pass log.';
+
 /** The message: what needs the operator and where the loop's status lives. */
 export function renderMessage(repo: string, reason: string, tracking: number | undefined): string {
   return [

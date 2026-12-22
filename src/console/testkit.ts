@@ -1,10 +1,11 @@
+import { signedReviewMarker } from '../loop/testkit.js';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Scorecard } from '../eval/scorecard.js';
 import type { LoopRecord } from '../eval/scorecard.js';
-import { renderReviewMarker } from '../loop/markers.js';
+import { loopAccountNamed, } from '../loop/markers.js';
 import type { PassReport } from '../loop/supervisor.js';
 import { fixtureRules, SHA } from '../loop/testkit.js';
 import type { CoordinatorFacts } from './facts.js';
@@ -20,7 +21,7 @@ export function issue(n: number, over: Partial<IssueFact> = {}): IssueFact {
 
 export function pull(n: number, over: Partial<PullFact> = {}): PullFact {
   return {
-    number: n, title: `pr ${n}`, headRefName: `ticket/${n - 100}`, headRefOid: SHA(`head-${n}`), baseRefName: 'dev', isDraft: false,
+    number: n, title: `pr ${n}`, headRefName: `ticket/${n - 100}`, sameRepo: true, headRefOid: SHA(`head-${n}`), baseRefName: 'dev', isDraft: false,
     state: 'OPEN', checks: 'success', mergeable: 'MERGEABLE', headMessage: 'feat: x', comments: [], ...over,
   };
 }
@@ -40,12 +41,15 @@ export function claim() {
 }
 
 export function review(head: string, findings: number, independent = true, body = '') {
-  return comment(`review text\n\n${renderReviewMarker({ sha: head, findings, independent, reviewer: 'model·high',
+  return comment(`review text\n\n${signedReviewMarker({ sha: head, findings, independent, reviewer: 'model·high',
     bodyDigest: createHash('sha256').update(body).digest('hex') })}`);
 }
 
+/** The login the fixture console reads and the fixture loop posts as. */
+export const ACCOUNT = loopAccountNamed('octocat');
+
 export function snapshot(over: Partial<StoreSnapshot> = {}): StoreSnapshot {
-  return { repo: 'example-org/larkspur', takenAt: '2026-09-18T12:00:00Z', issues: [], pulls: [], referencedIssues: [], referencedPulls: [], ...over };
+  return { repo: 'example-org/larkspur', takenAt: '2026-09-18T12:00:00Z', account: ACCOUNT, issues: [], pulls: [], referencedIssues: [], referencedPulls: [], ...over };
 }
 
 export function card(id: string, loop: LoopRecord, over: Partial<Scorecard> = {}): Scorecard {
@@ -74,7 +78,7 @@ export const FIXTURE_QUEUE_MODULES: Record<string, string> = {
 const names = (i) => i.labels.map((l) => (typeof l === 'string' ? l : l.name));
 export const SHAPE_MARKER = '<!-- fixture-shape -->';
 export const issueBodyHash = (body) => createHash('sha256').update(String(body ?? '').trim()).digest('hex');
-export const readShapeFingerprint = (b) => /fixture-fp:([0-9a-f]{64})/.exec(b)?.[1] ?? null;
+export const readShapeFingerprint = (b) => /<!-- fixture-fp:([0-9a-f]{64}) -->/.exec(b)?.[1] ?? null;
 export const renderShapeFingerprint = (h) => \`<!-- fixture-fp:\${h} -->\`;
 export const shapeable = (issues) => issues.filter((i) => !names(i).includes('shaped') && !names(i).includes('effort') && i.assignees.length === 0 && !names(i).includes('question') && !names(i).includes('escalated'));
 `,
@@ -97,7 +101,7 @@ export const eligible = (issues) => issues;
 export function decide({ issues, effortLabel, priorComment, devHead }) {
   const cands = candidates(issues, effortLabel);
   const fp = hash(devHead + cands.map((c) => c.number).join(','));
-  const before = /fixture-afp:([0-9a-f]{64})/.exec(priorComment ?? '')?.[1];
+  const before = /<!-- fixture-afp:([0-9a-f]{64}) -->/.exec(priorComment ?? '')?.[1];
   const tracking = trackingIssue(issues, effortLabel);
   return { shouldRun: before !== fp, reason: before === fp ? 'unchanged' : 'moved', fingerprint: fp, trackingNumber: tracking.number, candidateNumbers: cands.map((c) => c.number) };
 }

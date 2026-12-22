@@ -1,3 +1,4 @@
+import { carries, loopComment, loopWords } from '../markers.js';
 import { chooseOption, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
@@ -63,10 +64,10 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
     for (const n of new Set(candidates.flatMap((i) => rules.dependsOn(i.body)))) {
       dependencyStates[n] = await ctx.store.issueState(n);
     }
-    const comments = await ctx.comments(tracking.number);
-    const prior = comments.filter((c) => c.body.includes(rules.MARKER)).pop();
+    const comments = await ctx.loopComments(tracking.number);
+    const prior = comments.filter((c) => carries(c, rules.MARKER)).pop();
     const decision = rules.decide({
-      issues: ctx.issues, effortLabel: effort, dependencyStates, devHead: ctx.baseSha, priorComment: prior?.body ?? null,
+      issues: ctx.issues, effortLabel: effort, dependencyStates, devHead: ctx.baseSha, priorComment: prior ? loopWords(prior) : null,
     });
     if (!decision.shouldRun) {
       plan.items.push({ ref, decision: { kind: 'skip', reason: `assessment current — ${decision.reason}` } });
@@ -74,7 +75,7 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
     }
 
     const post = async (text: string): Promise<number> => {
-      const body = `${rules.MARKER}\n${rules.renderFingerprint(decision.fingerprint)}\n\n${text}\n`;
+      const body = loopComment({ opening: [rules.MARKER, rules.renderFingerprint(decision.fingerprint)], text: `\n${text}\n` });
       if (prior) {
         await ctx.store.updateComment(prior.id, body);
         return prior.id;

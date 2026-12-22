@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { runGh } from '../loop/github.js';
+import { actorLogin, runGh, WRITER_FIELDS, writers } from '../loop/github.js';
 import type { Comment } from '../loop/github.js';
+import { loopAccountNamed } from '../loop/markers.js';
+import type { LoopAccount } from '../loop/markers.js';
 
 /**
  * What the console knows about the target store, read from GitHub in one go.
@@ -38,6 +40,10 @@ export interface IssueFact {
   labels: string[];
   assignees: string[];
   body: string;
+  /** The login that opened the issue; absent where the read did not say, which no reader trusts. */
+  author?: string;
+  /** Who last edited the body; absent when nobody has. */
+  editedBy?: string;
   createdAt?: string;
   updatedAt?: string;
   /** Label changes, oldest first. */
@@ -54,6 +60,8 @@ export interface PullFact {
   number: number;
   title: string;
   headRefName: string;
+  /** True when the head branch is in this repository; absent from a snapshot saved before it was read, where the pull request counts as a fork's. */
+  sameRepo?: boolean;
   headRefOid: string;
   baseRefName: string;
   /** Current PR description, needed to bind operator-attested repairs to what was reviewed. */
@@ -79,6 +87,11 @@ export interface PullFact {
 export interface StoreSnapshot {
   repo: string;
   takenAt: string;
+  /**
+   * The login the read was made as, which is the account the loop posts as. Only text it wrote
+   * counts as the loop's; absent from a snapshot saved before it was recorded, where none does.
+   */
+  account?: LoopAccount;
   /** Open issues. */
   issues: IssueFact[];
   /** Open pull requests. */
@@ -97,6 +110,7 @@ export interface SnapshotSource {
 
 const ISSUE_FIELDS = `
   number title body state createdAt updatedAt
+  author { __typename login }
   labels(first: 50) { nodes { name } }
   assignees(first: 10) { nodes { login } }
   timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT]) {
@@ -107,22 +121,22 @@ const ISSUE_FIELDS = `
       ... on ClosedEvent { createdAt actor { login } stateReason }
     }
   }
-  userContentEdits(last: 30) { nodes { editedAt editor { login } } }
-  comments(last: 60) { nodes { databaseId body author { login } createdAt } }`;
+  userContentEdits(last: 30) { nodes { editedAt editor { __typename login } } }
+  comments(last: 60) { nodes { databaseId body createdAt ${WRITER_FIELDS} } }`;
 
 const PULL_FIELDS = `
-  number title body headRefName headRefOid baseRefName baseRefOid isDraft state mergedAt mergeable createdAt updatedAt
+  number title body headRefName isCrossRepository headRefOid baseRefName baseRefOid isDraft state mergedAt mergeable createdAt updatedAt
   labels(first: 50) { nodes { name } }
   mergedBy { login }
   commits(last: 1) { nodes { commit { message statusCheckRollup { state } } } }
-  comments(last: 60) { nodes { databaseId body author { login } createdAt } }`;
+  comments(last: 60) { nodes { databaseId body createdAt ${WRITER_FIELDS} } }`;
 
 type Raw = Record<string, unknown>;
 const nodes = (v: unknown): Raw[] => (((v as { nodes?: unknown[] } | null)?.nodes ?? []) as Raw[]).filter((n) => n !== null);
-const login = (v: unknown): string => String((v as { login?: string } | null)?.login ?? 'ghost');
+const login = (v: unknown): string => actorLogin(v) || 'ghost';
 
 function toComments(v: unknown): Comment[] {
-  return nodes(v).map((c) => ({ id: Number(c['databaseId']), body: String(c['body'] ?? ''), author: login(c['author']), createdAt: String(c['createdAt'] ?? '') }));
+  return nodes(v).map((c) => ({ id: Number(c['databaseId']), body: String(c['body'] ?? ''), createdAt: String(c['createdAt'] ?? ''), author: 'ghost', ...writers(c) }));
 }
 
 export function toIssueFact(raw: Raw): IssueFact {
@@ -138,6 +152,7 @@ export function toIssueFact(raw: Raw): IssueFact {
       at,
     });
   }
+  const edits = nodes(raw['userContentEdits']).map((e) => ({ at: String(e['editedAt'] ?? ''), editor: login(e['editor']) })).sort((a, b) => a.at.localeCompare(b.at));
   return {
     number: Number(raw['number']),
     title: String(raw['title'] ?? ''),
@@ -145,11 +160,13 @@ export function toIssueFact(raw: Raw): IssueFact {
     labels: nodes(raw['labels']).map((l) => String(l['name'] ?? '')),
     assignees: nodes(raw['assignees']).map((a) => login(a)),
     body: String(raw['body'] ?? ''),
+    ...(raw['author'] ? { author: login(raw['author']) } : {}),
     ...(typeof raw['createdAt'] === 'string' ? { createdAt: raw['createdAt'] } : {}),
     ...(typeof raw['updatedAt'] === 'string' ? { updatedAt: raw['updatedAt'] } : {}),
     events,
     closes,
-    edits: nodes(raw['userContentEdits']).map((e) => ({ at: String(e['editedAt'] ?? ''), editor: login(e['editor']) })).sort((a, b) => a.at.localeCompare(b.at)),
+    edits,
+    ...(edits.length > 0 ? { editedBy: edits.at(-1)!.editor } : {}),
     comments: toComments(raw['comments']),
   };
 }
@@ -166,6 +183,7 @@ export function toPullFact(raw: Raw): PullFact {
     number: Number(raw['number']),
     title: String(raw['title'] ?? ''),
     headRefName: String(raw['headRefName'] ?? ''),
+    sameRepo: raw['isCrossRepository'] === false,
     headRefOid: String(raw['headRefOid'] ?? ''),
     body: String(raw['body'] ?? ''),
     baseRefName: String(raw['baseRefName'] ?? ''),
@@ -200,6 +218,8 @@ export class GhSnapshotSource implements SnapshotSource {
 
   async read(referenced: { issues: number[]; pulls: number[] }): Promise<StoreSnapshot> {
     const [owner, name] = this.repo.split('/') as [string, string];
+    const viewer = await this.gql('query { viewer { login } }', {});
+    const account = (viewer['viewer'] as { login?: unknown } | undefined)?.login;
     const issues = await this.paged('issues', ISSUE_FIELDS, owner, name);
     const pulls = await this.paged('pullRequests', PULL_FIELDS, owner, name);
     const openIssues = new Set(issues.map((i) => Number(i['number'])));
@@ -247,6 +267,7 @@ export class GhSnapshotSource implements SnapshotSource {
     return {
       repo: this.repo,
       takenAt: this.now().toISOString(),
+      ...(typeof account === 'string' && account !== '' ? { account: loopAccountNamed(account) } : {}),
       issues: issues.map(toIssueFact),
       pulls: pulls.map(toPullFact),
       referencedIssues: refIssues,

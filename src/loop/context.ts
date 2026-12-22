@@ -9,7 +9,7 @@ import type { LoopRecord } from '../eval/scorecard.js';
 import type { PullRequest } from './github.js';
 import type { Family, ResolvedStopLine, Tier } from './policy.js';
 import { familyOf, resolveStopLine, stageOptions, tierLabel } from './policy.js';
-import { loopName } from './markers.js';
+import { loopName, ticketOf } from './markers.js';
 import { promptDigest } from './prompts.js';
 import type { PromptStage } from './prompts.js';
 import { rankOptions, renderChoice, weeklyRoom } from './ranking.js';
@@ -21,16 +21,11 @@ import type { BlockCause, MissingGrant } from './causes.js';
 // The whole label vocabulary is declared in one place; re-exported here so the
 // stages that already read HUMAN through this module keep their import.
 export { HUMAN_LABEL } from './labels.js';
+export { ticketOf };
 
 /** A filesystem-safe name for the target repository. */
 export function slugDir(slug: string): string {
   return slug.replace(/[^A-Za-z0-9._-]+/g, '_');
-}
-
-/** The ticket a pull request was opened for, from its `ticket/<n>` branch. */
-export function ticketOf(pr: Pick<PullRequest, 'headRefName'>): number | undefined {
-  const m = /^ticket\/(\d+)$/.exec(pr.headRefName);
-  return m ? Number(m[1]) : undefined;
 }
 
 /**

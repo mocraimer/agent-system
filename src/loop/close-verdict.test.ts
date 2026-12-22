@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeFloor } from '../core/floor.js';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
-import { VERDICT_CLOSE_MARKER } from './markers.js';
+import { loopWords, VERDICT_CLOSE_MARKER } from './markers.js';
 import { runPass } from './pass.js';
 import { parseCloseVerdicts } from './stages/close.js';
-import { FIXTURE_FLOOR, completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn, SHA } from './testkit.js';
+import { FIXTURE_FLOOR, LOOP_ACCOUNT, loopBody, completed, FakeCommands, FakeRepo, FakeStore, fixtureRules, fixtureStoreConfig, outputFileIn, SHA } from './testkit.js';
 import type { DispatchTaskInput } from '../commands.js';
 import type { DispatchCommandResult } from '../commands.js';
 import type { DerivedVerdict } from '../console/verdicts.js';
@@ -393,7 +393,7 @@ describe('verdict close: AC-4.4 — a loop verdict close does not count as the o
       number: 42, title: 'test', state: 'CLOSED', labels: [], assignees: [], body: '', comments,
       events: [], closes: [{ actor: 'operator', at: opts.closedAt, reason: 'NOT_PLANNED' }], edits: [],
     };
-    return { repo: 'example-org/larkspur', takenAt: opts.closedAt, issues: [], pulls: [], referencedIssues: [issue], referencedPulls: [] };
+    return { repo: 'example-org/larkspur', takenAt: opts.closedAt, account: LOOP_ACCOUNT, issues: [], pulls: [], referencedIssues: [issue], referencedPulls: [] };
   }
 
   function buildCard(issueNumber: number, createdAt: string): Scorecard {
@@ -439,7 +439,7 @@ describe('parseCloseVerdicts', () => {
       'CLOSE_VERDICT: ticket=#43 kind=already-done',
       'CLOSE_VERDICT: ticket=#44 kind=no-longer-true',
     ].join('\n');
-    assert.deepEqual(parseCloseVerdicts(body), [
+    assert.deepEqual(parseCloseVerdicts(loopWords(loopBody(body))), [
       { ticket: 42, kind: 'duplicate', dup: 37 },
       { ticket: 43, kind: 'already-done' },
       { ticket: 44, kind: 'no-longer-true' },
@@ -447,7 +447,7 @@ describe('parseCloseVerdicts', () => {
   });
 
   it('returns an empty array when there are no CLOSE_VERDICT lines', () => {
-    assert.deepEqual(parseCloseVerdicts('No machine-readable lines here.'), []);
+    assert.deepEqual(parseCloseVerdicts(loopWords(loopBody('No machine-readable lines here.'))), []);
   });
 
   it('ignores malformed lines without silently corrupting the parse', () => {
@@ -457,14 +457,14 @@ describe('parseCloseVerdicts', () => {
       'CLOSE_VERDICT: ticket=#43 kind=unknown-kind',
       'CLOSE_VERDICT: ticket=#44 kind=already-done',
     ].join('\n');
-    const result = parseCloseVerdicts(body);
+    const result = parseCloseVerdicts(loopWords(loopBody(body)));
     assert.equal(result.length, 2, 'only the two valid lines are parsed');
     assert.equal(result[0]!.ticket, 42);
     assert.equal(result[1]!.ticket, 44);
   });
 
   it('a duplicate kind without dup= has no dup field', () => {
-    const result = parseCloseVerdicts('CLOSE_VERDICT: ticket=#10 kind=duplicate');
+    const result = parseCloseVerdicts(loopWords(loopBody('CLOSE_VERDICT: ticket=#10 kind=duplicate')));
     assert.equal(result.length, 1);
     assert.equal(result[0]!.kind, 'duplicate');
     assert.equal(result[0]!.dup, undefined, 'no dup field when dup= is absent');

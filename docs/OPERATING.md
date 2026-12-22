@@ -1145,13 +1145,13 @@ These 16 named exports are required:
 | `SHAPE_MARKER` | Hidden comment marker for shape proposals |
 | `shapeable` | Which issues need a shape proposal |
 | `issueBodyHash` | Digest of an issue body for fingerprinting |
-| `readShapeFingerprint` | Read the fingerprint from a shape comment |
+| `readShapeFingerprint` | Read the fingerprint from the marker lines that open a shape comment |
 | `renderShapeFingerprint` | Render the fingerprint into a shape comment |
 | `MARKER` | Hidden comment marker for assessment comments |
 | `CLAIM_MARKER` | Hidden comment marker for claim comments |
 | `LOOP_CLAIM_LINE` | Claim line the loop writes in a claim comment |
 | `ALL_EFFORTS` | Symbol meaning "every effort" |
-| `isClaim` | Whether a comment body is a claim |
+| `isClaim` | Whether a comment is a claim, given its text without quoted lines and code |
 | `trackingIssue` | The tracking issue for an effort |
 | `dependsOn` | Issue numbers this issue depends on |
 | `candidates` | Issues that are candidates for a given effort |
@@ -1230,6 +1230,25 @@ A pass reads the store once, then takes each stage in order. For every item it
 decides *dispatch*, *skip* with a reason, or *blocked* with a reason, and in a real
 pass acts on what it decided.
 
+**Whose comments the loop believes.** The loop keeps its records on GitHub as hidden markers in its own
+comments and issues. Before a pass reads any of them it asks GitHub which account `gh` posts as, and from
+then on a marker, signature or claim counts only where that account wrote it and was the last to edit it.
+The same text from anyone else changes nothing: it is not a review, does not hold a ticket, and is never
+edited or deleted. Nor does a marker the loop's own comment only quotes: one counts in the first lines of a
+comment or right above the loop's signature. So do not edit the loop's comments from another account.
+
+If GitHub does not name the account, the pass runs no stage, writes nothing to GitHub, and records a `loop
+account` fault with the reason in the pass log. It sends you one Telegram message per outage, and the next
+pass asks again. `gh api user --jq .login` shows you the same answer. It must be a user account: that call
+does not answer for a GitHub App's installation token or the one GitHub Actions gives a workflow, so the loop cannot run
+under either.
+
+If you move the loop to another login, it no longer recognises the old one's comments, so it reviews open
+pull requests again and does not see their claims. For the same reason, two installations that post under
+different logins do not see each other's claims and can work the same ticket. The console follows the same
+rules. See
+[the decision](adr/20261221-only-the-loops-account-speaks-for-the-loop.md).
+
 | Stage | Moves work to | What it does |
 |---|---|---|
 | shape | proposal, or granted where the store opts in | Drafts a shape and its Manifest (`figure-out`, then `define`) for an unshaped ticket whose proposal is missing or stale, and posts it as the proposal comment with the body's fingerprint. With the Loop limits row `shape grants` missing or `none`, that is all: it applies no label. Where the row is `shaped` or `auto`, a model of the other family reviews the proposal and the loop labels the ticket; see [When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself). |
@@ -1257,8 +1276,9 @@ verify stage does nothing.
 
 ### Pull requests the loop did not open
 
-A pull request whose head branch is not `ticket/<n>` is an *outside* one: someone or something else
-works on it, and may push after every review. The merge stage leaves it to its author. So does the fix stage, unless its author asks with an `apply-comment` label (see [Operator labels](#operator-labels)).
+A pull request whose head branch is not `ticket/<n>` in the repository itself is an *outside* one: someone
+or something else works on it. A fork's pull request is always outside, whatever its branch is called. Its
+author may push after every review. The merge stage leaves it to its author. So does the fix stage, unless its author asks with an `apply-comment` label (see [Operator labels](#operator-labels)).
 The review stage holds it to two limits. A review of a head that is about to change costs a model run
 and leaves findings on a head its author is about to replace.
 
@@ -1379,6 +1399,8 @@ answers and takes no label off. This section does not cover the console, which s
 #### apply-comment
 
 The loop hands the fix run your newest comment that the loop did not write, in place of the review.
+On a pull request the loop opened, "you" is whoever applied the label. Where GitHub does not say who that
+was, it is the account the loop posts as. A comment by anyone else is never carried out.
 It does this whether or not a review has findings, and it ignores the round cap and the no-progress
 check, because your comment is new information. Each comment is used once: the loop's reply carries a
 marker naming it, and the label can come back without the same comment being carried out twice. A quote
@@ -1402,9 +1424,9 @@ What you see on the pull request:
 |---|---|---|
 | Carried out | The fix run's reply, ending with the marker that names your comment. | Taken back. |
 | The pull request is a draft, carries `HUMAN`, sits below the fix stage's stop-line, or the loop could not read who applied the label | One comment saying which. | Left on. The loop looks again every pass and carries your comment out after the cause clears. |
-| No comment of yours is waiting: the newest one is the loop's, or was already carried out | One comment saying so. | Left on. Write a new comment and the loop carries it out on its next pass. |
+| No comment of yours is waiting: you wrote none, or your newest was already carried out | One comment saying so, naming whose comments count here, and whose newer comment was passed over and why. You get it beside a fix run for a review's findings too. | Left on. Write a new comment and the loop carries it out on its next pass. |
 | The run could not start (no subscription room, no reachable tier) or did not finish | One comment with what happened. | Left on. The loop tries again every pass. |
-| It is against another base, or someone other than the author applied the label on a pull request the loop did not open | One comment saying so, naming who applied the label. | Taken back. |
+| It is against another base, it comes from a fork, or someone other than the author applied the label on a pull request the loop did not open | One comment saying which. | Taken back. |
 
 The loop posts one comment for each situation. It writes another only when the reason changes or you write
 a new comment, so the label sitting on a draft for a day gives one comment, not one every 15 minutes.
@@ -1659,7 +1681,7 @@ proposal: sample below N for every knob*, naming N.
 
 ### Being pulled in
 
-The loop pulls you in on two transitions only: the Needs-you set going from empty
+On GitHub, the loop pulls you in on two transitions only: the Needs-you set going from empty
 to non-empty, and a fault it has not reported before. On either, the status comment
 on the status-home tracking issue mentions your GitHub login, and one Telegram
 message names what is waiting and links that issue. An item that stays waiting, one
@@ -1668,6 +1690,11 @@ that clears, and a fault seen again send nothing. The message uses the Bot API's
 environment; sending does not compete with a gateway polling the same bot. Without
 the token the pass logs `notification skipped: no token` (or `no chat id` without the chat id) and the mention still
 fires; a failed send is logged and the pass goes on.
+
+One more thing sends a Telegram message: a pass that cannot learn which GitHub account the loop posts as.
+That pass can write nothing on GitHub, so the message is the only word of it. You get one per outage, sent
+again on the next pass when the send failed, and another only after a pass has read the account since.
+Without the token, only the pass log says so.
 
 ---
 

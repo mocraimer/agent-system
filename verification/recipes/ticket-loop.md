@@ -26,7 +26,10 @@ pull request status comment (one editable comment that says why a pull request i
 or is ready, and changes only when the situation does) and the review record comment's layout, which fix and merge
 still read; a runtime that cannot start raising one fault issue with its error line, taking no dispatch,
 stalling no stage, asked once in every pass while its issue is open, and used again on the first pass after its
-repair; arming for each repository through the built CLI with `systemctl` stubbed (a second
+repair; at every place a pass decides from a marker, a signature or a claim, that the same text by
+another account decides nothing, nor does a marker the loop only quotes or one in a comment another
+account edited; that a fork's pull request is an outside one whatever its branch is called; that a pass
+which cannot learn its own account runs no stage, writes nothing and messages the operator once; arming for each repository through the built CLI with `systemctl` stubbed (a second
 repository leaves the first running, a loop an older build armed keeps running until its repository is
 armed again, a refused step says what is in place); `scripts/deploy.sh --restart` on a scratch checkout
 (every armed loop restarted, one with a model run in flight left alone, rollback by restoring the

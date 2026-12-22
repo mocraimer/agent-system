@@ -1,3 +1,4 @@
+import { signedReviewMarker } from './testkit.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -6,7 +7,6 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeFloor } from '../core/floor.js';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
-import { renderReviewMarker } from './markers.js';
 import { runPass } from './pass.js';
 import { familyOf, parseStoreConfig, resolveStopLine, reviewTiersFor, SHAPE_REVIEW_ROWS, shapeGrants, stageOptions } from './policy.js';
 import { improveSettings } from './stages/improve.js';
@@ -78,7 +78,7 @@ describe('a pass over agent-system with main as both the base and the release br
     store.addIssue({ number: 2, labels: ['shaped', 'auto', 'type:bug', 'effort:failure-handling'] });
     const head = SHA('head-2');
     store.addPull({ number: 3, headRefOid: head, headRefName: 'ticket/2', baseRefName: 'main' });
-    store.addComment(3, `Reviewed, nothing at medium or above.\n${renderReviewMarker({
+    store.addComment(3, `Reviewed, nothing at medium or above.\n${signedReviewMarker({
       sha: head, findings: 0, independent: true, reviewer: 'gpt-6.1-sol·max', bodyDigest: createHash('sha256').update('').digest('hex'),
     })}`);
     return store;
@@ -104,7 +104,7 @@ describe('a pass over agent-system with main as both the base and the release br
     // A release pull request from main into main cannot exist. The stage says so and stays quiet.
     const store = reviewedTicket();
     store.closedPulls.push({
-      number: 700, title: 'merged', headRefName: 'ticket/2', headRefOid: SHA('m700'), baseRefName: 'main', isDraft: false, body: '', author: 'p', labels: [],
+      number: 700, title: 'merged', headRefName: 'ticket/2', sameRepo: true, headRefOid: SHA('m700'), baseRefName: 'main', isDraft: false, body: '', author: 'p', labels: [],
       state: 'MERGED', mergedAt: '2026-11-16T10:00:00Z', mergeCommit: SHA('merge700'),
     });
     // CI is green on main, so the release rule is satisfied: the stage has nothing left to stop it but its own check.
@@ -146,7 +146,7 @@ describe('a pass over agent-system with main as both the base and the release br
     store.addIssue({ number: 2, labels: ['shaped', 'auto', 'type:bug', 'effort:failure-handling'] });
     const head = SHA('head-2');
     store.addPull({ number: 3, headRefOid: head, headRefName: 'ticket/2', baseRefName: 'dev' });
-    store.addComment(3, renderReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update('').digest('hex') }));
+    store.addComment(3, signedReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update('').digest('hex') }));
     const { report } = await pass(store, config(5));
     assert.equal(stageOf(report, 'merge')?.items.some((i) => i.decision === 'dispatch'), true, 'with a dev base the loop does reach the merge');
   });

@@ -1,3 +1,4 @@
+import { signedReviewMarker } from './testkit.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeFloor } from '../core/floor.js';
@@ -6,7 +7,7 @@ import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import type { SnapshotSource, StoreSnapshot } from '../console/snapshot.js';
 import { issue, snapshot } from '../console/testkit.js';
-import { STATUS_MARKER, renderReviewMarker } from './markers.js';
+import { STATUS_MARKER, } from './markers.js';
 import type { Messenger } from './notify.js';
 import { renderMessage, telegramFromEnv, transition } from './notify.js';
 import { runPass } from './pass.js';
@@ -63,7 +64,7 @@ describe('one mention and one message per transition, none otherwise', () => {
     await step(snapshot(), () => {
       w.store.addIssue({ number: 77, labels: ['type:bug'] });
       w.store.addPull({ number: 77, headRefOid: SHA('real-head') });
-      w.store.addComment(77, `review\n\n${renderReviewMarker({ sha: SHA('never-on-the-pr'), findings: 0, independent: true, reviewer: 'm·e' })}`);
+      w.store.addComment(77, `review\n\n${signedReviewMarker({ sha: SHA('never-on-the-pr'), findings: 0, independent: true, reviewer: 'm·e' })}`);
     });
     assert.deepEqual(mentions, [false, false, true, false, false, true]);
     assert.deepEqual(sends, [0, 0, 1, 1, 1, 2]);
@@ -75,7 +76,7 @@ describe('one mention and one message per transition, none otherwise', () => {
     const w = world();
     w.store.addIssue({ number: 77, labels: ['type:bug'] });
     w.store.addPull({ number: 77, headRefOid: SHA('real-head') });
-    w.store.addComment(77, `review\n\n${renderReviewMarker({ sha: SHA('never-on-the-pr'), findings: 0, independent: true, reviewer: 'm·e' })}`);
+    w.store.addComment(77, `review\n\n${signedReviewMarker({ sha: SHA('never-on-the-pr'), findings: 0, independent: true, reviewer: 'm·e' })}`);
     await w.pass();
     assert.equal(w.outbox.sent.length, 1);
     const faultIssue = w.store.issues.find((i) => i.title.startsWith('[loop]'))!;
@@ -116,6 +117,42 @@ describe('one mention and one message per transition, none otherwise', () => {
     const w = world();
     w.snapshots.current = waiting;
     await runPass({ repo: new FakeRepo(), store: w.store, commands: new FakeCommands(), rules: fixtureRules(), notify: { snapshots: w.snapshots, mention: 'octocat', messenger: w.outbox } }, { dryRun: true, stages: ['review'] });
+    assert.equal(w.outbox.sent.length, 0);
+  });
+});
+
+describe('the account the loop posts as cannot be read', () => {
+  const dark = (w: ReturnType<typeof world>, error?: string): void => { if (error) w.store.accountError = error; else delete w.store.accountError; };
+
+  it('sends one message per outage, though the pass can write nothing on GitHub, and again for the next outage', async () => {
+    const w = world();
+    const sends: number[] = [];
+    for (const error of [undefined, 'gh: HTTP 401', 'gh: HTTP 401', 'gh: HTTP 502', undefined, 'gh: HTTP 401']) {
+      dark(w, error);
+      await w.pass();
+      sends.push(w.outbox.sent.length);
+    }
+    assert.deepEqual(sends, [0, 1, 1, 1, 1, 2]);
+    assert.match(w.outbox.sent[0]!, /^example-org\/larkspur: the loop could not read which GitHub account it posts as, so it does no work until it can.*gh auth status/);
+    assert.doesNotMatch(w.outbox.sent[0]!, /401/, 'the error stays in the log');
+  });
+
+  it('tries again on the next pass when the message did not go out', async () => {
+    const w = world();
+    dark(w, 'gh: HTTP 401');
+    await w.pass({ send: () => Promise.reject(new Error('Telegram answered 502')) });
+    assert.ok(w.lines.includes('notify: the message was not sent: Telegram answered 502'));
+    await w.pass();
+    await w.pass();
+    assert.equal(w.outbox.sent.length, 1);
+  });
+
+  it('says in the log that there is nowhere to send it, and a dry run sends nothing', async () => {
+    const w = world();
+    dark(w, 'gh: HTTP 401');
+    await w.pass(telegramFromEnv({}));
+    assert.ok(w.lines.includes('notification skipped: no token'));
+    await runPass({ repo: new FakeRepo(), store: w.store, commands: new FakeCommands(), rules: fixtureRules(), notify: { snapshots: w.snapshots, messenger: w.outbox } }, { dryRun: true, stages: ['review'] });
     assert.equal(w.outbox.sent.length, 0);
   });
 });

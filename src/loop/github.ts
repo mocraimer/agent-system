@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { assertApplicable, assertRemovable, assertSubject, labelDefinition } from './labels.js';
 import type { LabelSubject } from './labels.js';
+import { loopAccountNamed } from './markers.js';
+import type { LoopAccount, LoopComment } from './markers.js';
 
 /**
  * The ticket store and pull requests, as the loop sees them.
@@ -23,6 +25,8 @@ export interface Issue {
   labels: string[];
   assignees: string[];
   body: string;
+  /** The login that opened the issue; absent where the store did not say, which no reader trusts. */
+  author?: string;
 }
 
 export interface Comment {
@@ -30,6 +34,8 @@ export interface Comment {
   body: string;
   author: string;
   createdAt: string;
+  /** Who last edited it: absent when nobody has, empty where GitHub does not name them. The author stays the first one. */
+  editedBy?: string;
   /**
    * Whether the author is the repository's owner, a member of its organisation, or a collaborator
    * (GitHub's `author_association`). Absent where the store cannot tell, which counts as not trusted.
@@ -44,6 +50,9 @@ export function isCollaborator(association: string): boolean {
 
 export interface ReviewThreadComment {
   body: string;
+  /** The login that wrote it; absent where GitHub no longer names one, which no reader trusts. */
+  author?: string;
+  editedBy?: string;
   commitId?: string;
 }
 
@@ -64,6 +73,11 @@ export interface PullRequest {
   number: number;
   title: string;
   headRefName: string;
+  /**
+   * True when the head branch is in this repository, which only an account with push access can make.
+   * A fork names its branches as it likes, so this is false for one, and wherever GitHub did not say.
+   */
+  sameRepo: boolean;
   headRefOid: string;
   baseRefName: string;
   isDraft: boolean;
@@ -97,6 +111,10 @@ export interface WorkflowRun {
 
 export interface StoreReader {
   readonly repo: string;
+  /**
+   * The login the loop reads and writes as. Only text this account wrote counts as the loop's;
+   * throws when it cannot be resolved, so a caller can tell that from an answer.
+   */
   listOpenIssues(): Promise<Issue[]>;
   issue(number: number): Promise<Issue | undefined>;
   issueState(number: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'>;
@@ -115,8 +133,11 @@ export interface StoreReader {
   /** Every review submitted on a pull request, oldest first, or an error. */
   pullReviews(number: number): Promise<PullReview[]>;
   /** The login the store writes as: the account the loop's own comments and reviews come from. */
-  viewerLogin(): Promise<string>;
+  viewerLogin(): Promise<LoopAccount>;
   listOpenPulls(): Promise<PullRequest[]>;
+  /** One pull request as it is now, or an error. */
+  pull(number: number): Promise<PullRequest>;
+  /** The pull requests from this repository's own branch of that name. A fork's branch of the same name is another branch. */
   pullsFromHead(branch: string): Promise<PullRequest[]>;
   /**
    * Pull requests merged into `base`, optionally from one `head`, optionally only
@@ -137,11 +158,15 @@ export interface StoreReader {
 }
 
 export interface StoreWriter {
-  createComment(number: number, body: string): Promise<number>;
-  updateComment(id: number, body: string): Promise<void>;
+  /**
+   * Comment and issue bodies are put together by `loopComment`, which makes any marker copied into
+   * their text harmless. A pull request body is a plain string: the loop reads no marker from one.
+   */
+  createComment(number: number, body: LoopComment): Promise<number>;
+  updateComment(id: number, body: LoopComment): Promise<void>;
   deleteComment(id: number): Promise<void>;
-  createIssue(input: { title: string; body: string; labels: string[] }): Promise<number>;
-  updateIssueBody(number: number, body: string): Promise<void>;
+  createIssue(input: { title: string; body: LoopComment; labels: string[] }): Promise<number>;
+  updateIssueBody(number: number, body: LoopComment): Promise<void>;
   createPull(input: { base: string; head: string; title: string; body: string }): Promise<number>;
   updatePullBody(number: number, body: string): Promise<void>;
   /**
@@ -187,6 +212,9 @@ export function runGh(args: string[], input?: string): Promise<string> {
       if (code === 0) resolve(out);
       else reject(new Error(`gh ${args.slice(0, 3).join(' ')} exited ${code}: ${err.trim().slice(0, 500)}`));
     });
+    // A gh that ends before reading its input breaks the pipe. Its exit code says what went wrong;
+    // without a listener the broken pipe would end the whole loop instead.
+    proc.stdin.on('error', () => {});
     proc.stdin.end(input ?? '');
   });
 }
@@ -209,6 +237,7 @@ function toIssue(raw: Record<string, unknown>): Issue {
     labels: labelNames(raw['labels']),
     assignees: logins(raw['assignees']),
     body: String(raw['body'] ?? ''),
+    ...(typeof (raw['author'] as { login?: unknown } | null)?.login === 'string' ? { author: (raw['author'] as { login: string }).login } : {}),
   };
 }
 
@@ -217,6 +246,7 @@ function toPull(raw: Record<string, unknown>): PullRequest {
     number: Number(raw['number']),
     title: String(raw['title'] ?? ''),
     headRefName: String(raw['headRefName'] ?? ''),
+    sameRepo: raw['isCrossRepository'] === false,
     headRefOid: String(raw['headRefOid'] ?? ''),
     baseRefName: String(raw['baseRefName'] ?? ''),
     isDraft: raw['isDraft'] === true,
@@ -229,7 +259,22 @@ function toPull(raw: Record<string, unknown>): PullRequest {
   };
 }
 
-const PULL_FIELDS = 'number,title,headRefName,headRefOid,baseRefName,isDraft,body,author,labels,state,mergedAt,mergeCommit';
+/** Who wrote a comment and who last edited it, as GraphQL gives them. */
+export const WRITER_FIELDS = 'author { __typename login } editor { __typename login } lastEditedAt';
+
+/** An actor's login. GraphQL leaves off an app's `[bot]`, without which it reads as the account of the same name. */
+export function actorLogin(actor: unknown): string {
+  const { __typename: type, login } = (actor ?? {}) as { __typename?: unknown; login?: unknown };
+  return typeof login !== 'string' || login === '' ? '' : type === 'Bot' && !login.endsWith('[bot]') ? `${login}[bot]` : login;
+}
+
+export function writers(raw: Record<string, unknown>): { author?: string; editedBy?: string } {
+  const author = actorLogin(raw['author']);
+  return { ...(author ? { author } : {}), ...(raw['lastEditedAt'] ? { editedBy: actorLogin(raw['editor']) } : {}) };
+}
+
+const ISSUE_FIELDS = 'number,title,state,updatedAt,createdAt,labels,assignees,body,author';
+const PULL_FIELDS = 'number,title,headRefName,isCrossRepository,headRefOid,baseRefName,isDraft,body,author,labels,state,mergedAt,mergeCommit';
 
 /** `gh api --paginate --jq` emits one JSON value per line; read them as a stream. */
 const jsonLines = (text: string): unknown[] => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l) as unknown);
@@ -241,7 +286,7 @@ export class GhStore implements Store {
     const LIMIT = 1000;
     const raw = JSON.parse(await runGh([
       'issue', 'list', '--repo', this.repo, '--state', 'open', '--limit', String(LIMIT),
-      '--json', 'number,title,state,updatedAt,createdAt,labels,assignees,body',
+      '--json', ISSUE_FIELDS,
     ])) as Array<Record<string, unknown>>;
     // `gh` truncates at the limit without saying so; a full page is not a whole backlog.
     if (raw.length >= LIMIT) throw new Error(`Read ${raw.length} open issues, the --limit; part of the store may be invisible.`);
@@ -251,7 +296,7 @@ export class GhStore implements Store {
   async issue(number: number): Promise<Issue | undefined> {
     try {
       return toIssue(JSON.parse(await runGh([
-        'issue', 'view', String(number), '--repo', this.repo, '--json', 'number,title,state,updatedAt,createdAt,labels,assignees,body',
+        'issue', 'view', String(number), '--repo', this.repo, '--json', ISSUE_FIELDS,
       ])) as Record<string, unknown>);
     } catch {
       return undefined;
@@ -270,15 +315,19 @@ export class GhStore implements Store {
   }
 
   async comments(number: number): Promise<Comment[]> {
+    const [owner, name] = this.repo.split('/', 2);
+    // GraphQL, because REST names only a comment's first author and never who edited it. One call a page of 100.
+    const page = `comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt authorAssociation ${WRITER_FIELDS}}}`;
     const out = await runGh([
-      'api', `repos/${this.repo}/issues/${number}/comments`, '--paginate',
-      '--jq', '.[] | {id, body, author: .user.login, createdAt: .created_at, association: .author_association}',
+      'api', 'graphql', '--paginate', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`,
+      '-f', `query=query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){issueOrPullRequest(number:$number){... on Issue{${page}}... on PullRequest{${page}}}}}`,
+      '--jq', '.data.repository.issueOrPullRequest.comments.nodes[]',
     ]);
     return jsonLines(out).map((c) => {
       const r = c as Record<string, unknown>;
       return {
-        id: Number(r['id']), body: String(r['body'] ?? ''), author: String(r['author'] ?? ''), createdAt: String(r['createdAt'] ?? ''),
-        trusted: isCollaborator(String(r['association'] ?? '')),
+        id: Number(r['databaseId']), body: String(r['body'] ?? ''), createdAt: String(r['createdAt'] ?? ''), author: '', ...writers(r),
+        trusted: isCollaborator(String(r['authorAssociation'] ?? '')),
       };
     });
   }
@@ -306,16 +355,16 @@ export class GhStore implements Store {
     });
   }
 
-  async viewerLogin(): Promise<string> {
+  async viewerLogin(): Promise<LoopAccount> {
     const login = (await runGh(['api', 'user', '--jq', '.login'])).trim();
     if (login === '') throw new Error('GitHub named no login for the account the loop writes as');
-    return login;
+    return loopAccountNamed(login);
   }
 
   async reviewThreads(number: number): Promise<ReviewThread[]> {
     const [owner, name] = this.repo.split('/', 2);
     if (!owner || !name) throw new Error(`Repository slug "${this.repo}" is not owner/name, so review threads cannot be read.`);
-    const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}nodes{isResolved comments(first:100){pageInfo{hasNextPage}nodes{body commit{oid}}}}}}}}`;
+    const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}nodes{isResolved comments(first:100){pageInfo{hasNextPage}nodes{body ${WRITER_FIELDS} commit{oid}}}}}}}}`;
     const raw = JSON.parse(await runGh([
       'api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`,
     ])) as {
@@ -328,7 +377,7 @@ export class GhStore implements Store {
                 isResolved?: boolean;
                 comments?: {
                   pageInfo?: { hasNextPage?: boolean };
-                  nodes?: Array<{ body?: string; commit?: { oid?: string } | null }>;
+                  nodes?: Array<{ body?: string; commit?: { oid?: string } | null } & Record<string, unknown>>;
                 };
               }>;
             };
@@ -345,9 +394,14 @@ export class GhStore implements Store {
       resolved: thread.isResolved === true,
       comments: (thread.comments?.nodes ?? []).map((comment) => ({
         body: comment.body ?? '',
+        ...writers(comment),
         ...(comment.commit?.oid ? { commitId: comment.commit.oid } : {}),
       })),
     }));
+  }
+
+  async pull(number: number): Promise<PullRequest> {
+    return toPull(JSON.parse(await runGh(['pr', 'view', String(number), '--repo', this.repo, '--json', PULL_FIELDS])) as Record<string, unknown>);
   }
 
   async listOpenPulls(): Promise<PullRequest[]> {
@@ -357,11 +411,18 @@ export class GhStore implements Store {
     return raw.map(toPull);
   }
 
-  async pullsFromHead(branch: string): Promise<PullRequest[]> {
+  /** `--head` matches the branch name in any fork too, so forks are dropped here, and a full page may hide the one asked about. */
+  private async fromOwnHead(head: string, filters: string[]): Promise<PullRequest[]> {
+    const LIMIT = 1000;
     const raw = JSON.parse(await runGh([
-      'pr', 'list', '--repo', this.repo, '--head', branch, '--state', 'all', '--limit', '20', '--json', PULL_FIELDS,
+      'pr', 'list', '--repo', this.repo, '--head', head, ...filters, '--limit', String(LIMIT), '--json', PULL_FIELDS,
     ])) as Array<Record<string, unknown>>;
-    return raw.map(toPull);
+    if (raw.length >= LIMIT) throw new Error(`Read ${raw.length} pull requests from branches named ${head}, the --limit; this repository's own may be invisible.`);
+    return raw.map(toPull).filter((p) => p.sameRepo);
+  }
+
+  pullsFromHead(branch: string): Promise<PullRequest[]> {
+    return this.fromOwnHead(branch, ['--state', 'all']);
   }
 
   async mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
@@ -374,14 +435,11 @@ export class GhStore implements Store {
     // `gh` truncates at the limit without saying so, and a merged pull request the
     // loop cannot see would put its ticket back into the work queues.
     if (raw.length >= LIMIT) throw new Error(`Read ${raw.length} merged pull requests into ${base}, the --limit; some are invisible. Narrow the window or paginate.`);
-    return raw.map(toPull);
+    return raw.map(toPull).filter((p) => !head || p.sameRepo);
   }
 
-  async openPulls(base: string, head: string): Promise<PullRequest[]> {
-    const raw = JSON.parse(await runGh([
-      'pr', 'list', '--repo', this.repo, '--base', base, '--head', head, '--state', 'open', '--limit', '20', '--json', PULL_FIELDS,
-    ])) as Array<Record<string, unknown>>;
-    return raw.map(toPull);
+  openPulls(base: string, head: string): Promise<PullRequest[]> {
+    return this.fromOwnHead(head, ['--base', base, '--state', 'open']);
   }
 
   async pullCommits(number: number): Promise<PullCommit[]> {
@@ -454,13 +512,13 @@ export class GhStore implements Store {
     return jsonLines(out) as Array<{ name: string; conclusion: string | null }>;
   }
 
-  async createComment(number: number, body: string): Promise<number> {
+  async createComment(number: number, body: LoopComment): Promise<number> {
     const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/issues/${number}/comments`, '--input', '-', '--jq', '.id'],
       JSON.stringify({ body: publishable(body) }));
     return Number(out.trim());
   }
 
-  async updateComment(id: number, body: string): Promise<void> {
+  async updateComment(id: number, body: LoopComment): Promise<void> {
     await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/issues/comments/${id}`, '--input', '-', '--jq', '.id'], JSON.stringify({ body: publishable(body) }));
   }
 
@@ -468,13 +526,13 @@ export class GhStore implements Store {
     await runGh(['api', '-X', 'DELETE', `repos/${this.repo}/issues/comments/${id}`]);
   }
 
-  async createIssue(input: { title: string; body: string; labels: string[] }): Promise<number> {
+  async createIssue(input: { title: string; body: LoopComment; labels: string[] }): Promise<number> {
     const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/issues`, '--input', '-', '--jq', '.number'],
       JSON.stringify({ ...input, title: publishable(input.title), body: publishable(input.body) }));
     return Number(out.trim());
   }
 
-  async updateIssueBody(number: number, body: string): Promise<void> {
+  async updateIssueBody(number: number, body: LoopComment): Promise<void> {
     await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/issues/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }));
   }
 
@@ -543,8 +601,10 @@ export class GhStore implements Store {
 
   async mergePull(number: number, expectedHead: string, bases: { into: string; never: string }): Promise<void> {
     // Read from GitHub, not taken from the caller: whatever the stage believed,
-    // a pull request into the release branch is never merged from here.
-    const base = (await runGh(['pr', 'view', String(number), '--repo', this.repo, '--json', 'baseRefName', '--jq', '.baseRefName'])).trim();
+    // a pull request into the release branch, or from a fork, is never merged from here.
+    const live = JSON.parse(await runGh(['pr', 'view', String(number), '--repo', this.repo, '--json', 'baseRefName,isCrossRepository'])) as { baseRefName?: string; isCrossRepository?: boolean };
+    const base = live.baseRefName ?? '';
+    if (live.isCrossRepository !== false) throw new Error(`Refusing to merge PR #${number}: its branch is in a fork, or GitHub did not say, and only a person merges those.`);
     if (base === bases.never) throw new Error(`Refusing to merge PR #${number}: its base is ${base}, the release branch, which only a person merges into.`);
     if (base !== bases.into) throw new Error(`Refusing to merge PR #${number}: its base is ${base}, not ${bases.into}.`);
     // `--match-head-commit` makes GitHub refuse if anything was pushed after the
@@ -587,8 +647,9 @@ export class ReadOnlyStore implements Store {
   labelActor(n: number, label: string): Promise<string | undefined> { return this.inner.labelActor(n, label); }
   reviewThreads(n: number): Promise<ReviewThread[]> { return this.inner.reviewThreads(n); }
   pullReviews(n: number): Promise<PullReview[]> { return this.inner.pullReviews(n); }
-  viewerLogin(): Promise<string> { return this.inner.viewerLogin(); }
+  viewerLogin(): Promise<LoopAccount> { return this.inner.viewerLogin(); }
   listOpenPulls(): Promise<PullRequest[]> { return this.inner.listOpenPulls(); }
+  pull(n: number): Promise<PullRequest> { return this.inner.pull(n); }
   pullsFromHead(b: string): Promise<PullRequest[]> { return this.inner.pullsFromHead(b); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> { return this.inner.mergedPulls(base, head, since); }
   openPulls(base: string, head: string): Promise<PullRequest[]> { return this.inner.openPulls(base, head); }

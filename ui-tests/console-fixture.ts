@@ -65,7 +65,7 @@ export function populatedStore(): StoreSnapshot {
     issue(640, { title: 'Launch: the reading list, collections and the extension', labels: ['effort', 'effort:backlog'] }),
     issue(652, { title: 'Escalated: run-ticket could not reproduce the failing sync test', labels: ['escalated', 'shaped', 'auto', 'effort:backlog'], events: [{ type: 'labeled', label: 'escalated', actor: OPERATOR, at: '2026-09-17T09:12:00Z' }] }),
     issue(660, { title: 'Hand-held migration of the sync queue', labels: ['shaped'], assignees: ['someone-else'] }),
-    issue(690, { title: '[loop] sweep stalled: sweep stage', body: `${renderFaultMarker('ab'.repeat(16))}\nThe sweep stage waited two passes.` }),
+    issue(690, { author: 'octocat', title: '[loop] sweep stalled: sweep stage', body: `${renderFaultMarker('ab'.repeat(16))}\nThe sweep stage waited two passes.` }),
     issue(671, { title: 'Collections: drag an article between two collections' }),
   );
   const head = SHA('head-701');

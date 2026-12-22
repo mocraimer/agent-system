@@ -6,13 +6,15 @@ import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import {
-  appliedComments, findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, markerAt, newestReview, operatorComment, parseFixMarkers, parseReviewMarkers,
-  renderAppliedMarker, renderFixMarker, reviewMatchesBody,
+  appliedComments, carries, findingsAcceptedAt, fixRounds, LOOP_SIGNATURE, loopComment, loopTexts, markerAt, newestReview, operatorComment, parseFixMarkers,
+  parseReviewMarkers,
+  renderAppliedMarker, renderFixMarker, reviewMatchesBody, saysNothing, writtenByLoop,
 } from '../markers.js';
 import { numericLimit, rung, stageOptions } from '../policy.js';
 import { fixPrompt } from '../prompts.js';
 import { tallyFindings } from '../../console/verdicts.js';
 import type { Comment, PullRequest } from '../github.js';
+import type { LoopAccount, LoopText } from '../markers.js';
 import { reviewSummary } from '../review-comment.js';
 import type { Item, OperatorAsk, PassContext, StagePlan } from '../types.js';
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
@@ -56,8 +58,10 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
       return;
     }
     const comments = await ctx.comments(pr.number);
-    const newest = newestReview(comments);
-    const reviewComment = [...comments].reverse().find((c) => parseReviewMarkers(c.body).length > 0);
+    const account = await ctx.viewerLogin();
+    const own = loopTexts(comments, account);
+    const newest = newestReview(own);
+    const reviewComment = [...own].reverse().find((c) => parseReviewMarkers(c).length > 0);
     const head = pr.headRefOid;
     const attested = ctx.commands.attestedDescription(ctx.slug, pr.number, head);
 
@@ -81,25 +85,26 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         return;
       }
     }
-    const instruction = asked ? unconsumedInstruction(comments, outside ? pr.author : undefined) : undefined;
+    // Whose comment instructs: on a pull request the loop did not open, its author's (checked above);
+    // on one it opened, whoever applied the label, since only an account with label rights can.
+    const applier = asked && !outside ? await labelApplier(ctx, pr) : undefined;
+    const by = applier ?? (outside ? pr.author : account);
+    const instruction = asked ? unconsumedInstruction(comments, own, by, account) : undefined;
+    // The label is on, but there is nothing it carries out. Say so, naming whose comments count: the
+    // label stays, and silence here reads exactly like a loop that has not run.
+    const nothing = asked && !instruction ? whyNothing(comments, by, { outside, unnamed: applier === undefined }, account) : undefined;
+    const ask = (): OperatorAsk => ({ ...asking(instruction), ...(nothing ? { declined: nothing } : {}) });
     // A person who accepted the findings standing at this head has answered them;
     // the fix stage has nothing left to do about them.
-    const accepted = findingsAcceptedAt(comments, head);
+    const accepted = findingsAcceptedAt(own, head);
     const acceptancePending = (pr.labels ?? []).includes(ACCEPT_FINDINGS_LABEL) && !accepted;
     const reviewed = Boolean(newest) && markerAt(newest, head) && newest!.findings > 0 && !accepted;
-    // The label is on, but there is nothing of theirs left to carry out. Say so: the label stays,
-    // and silence here reads exactly like a loop that has not run.
     const nothingWaiting = async (): Promise<void> => {
       plan.items.push({
         ref: `PR #${pr.number}`,
         stopLine: await stopLineOfPull(ctx, pr),
-        ask: asking(),
-        decision: {
-          kind: 'skip',
-          reason: `apply-comment: nothing of yours is waiting — the newest comment ${outside ? `of the pull request's author (${pr.author})` : 'here'} is `
-            + 'either the loop\'s own or one already carried out. Write a new comment and the loop carries it out on its next pass; the label is still on.',
-          owner: STATUS_SKIPPED,
-        },
+        ask: ask(),
+        decision: { kind: 'skip', reason: nothing!, owner: STATUS_SKIPPED },
       });
     };
     // A pull request the loop did not open is answered this way even when a review is stale or has
@@ -107,7 +112,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     if (!instruction && asked && outside) { await nothingWaiting(); return; }
     if (!instruction && newest && markerAt(newest, head) && !reviewMatchesBody(newest, pr.body, true)) {
       plan.items.push({
-        ref: `PR #${pr.number}`, stopLine: await stopLineOfPull(ctx, pr), ...(asked ? { ask: asking() } : {}),
+        ref: `PR #${pr.number}`, stopLine: await stopLineOfPull(ctx, pr), ...(asked ? { ask: ask() } : {}),
         decision: { kind: 'skip', reason: 'the review does not cover the current PR description; re-review before fixing', owner: STATUS_NEEDS_HUMAN },
       });
       return;
@@ -115,7 +120,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     if (!instruction && asked && !reviewed) { await nothingWaiting(); return; }
     if (acceptancePending && !instruction) {
       plan.items.push({
-        ref: `PR #${pr.number}`, ...(asked ? { ask: asking() } : {}),
+        ref: `PR #${pr.number}`, ...(asked ? { ask: ask() } : {}),
         decision: { kind: 'skip', reason: 'accept-findings instruction awaits a marker pinned to the current head; no fix is sent', owner: STATUS_SKIPPED },
       });
       return;
@@ -126,7 +131,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     const stopLine = await stopLineOfPull(ctx, pr);
     const skip = (reason: string, owner?: StatusLabel): void => {
       plan.items.push({
-        ref, stopLine, ...(asked ? { ask: asking(instruction) } : {}),
+        ref, stopLine, ...(asked ? { ask: ask() } : {}),
         decision: { kind: 'skip', reason, ...(owner ? { owner } : {}) },
       });
     };
@@ -135,7 +140,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     if (outside && !instruction) { skip(`${describe(newest, instruction)}; not a pull request the loop opened — its author fixes it`, STATUS_SKIPPED); return; }
     if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`, STATUS_READY); return; }
 
-    const rounds = fixRounds(comments);
+    const rounds = fixRounds(own);
     const roundCount = Math.max(rounds.length, attested?.round ?? 0);
     const last = rounds[rounds.length - 1];
     // Both guards below stop the loop looping on its own output. An operator
@@ -147,8 +152,8 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         // A round that answered without code is followed by a re-review of the same
         // head. Until that runs there is nothing to judge; once it has, findings still
         // standing mean the answer did not settle them, and looping would not either.
-        const answeredAt = comments.findLastIndex((c) => parseFixMarkers(c.body).some((m) => m.round === last.round));
-        const reviewedAt = comments.findLastIndex((c) => parseReviewMarkers(c.body).length > 0);
+        const answeredAt = own.findLastIndex((c) => parseFixMarkers(c).some((m) => m.round === last.round));
+        const reviewedAt = own.findLastIndex((c) => parseReviewMarkers(c).length > 0);
         if (answeredAt > reviewedAt) { skip(`round ${last.round} answered at ${short(head)} without a code change; waiting for its re-review`); return; }
         skip(`no progress: round ${last.round} left the head at ${short(head)} and the re-review still has findings=${newest?.findings ?? 0}; left for a person`, STATUS_NEEDS_HUMAN);
         return;
@@ -171,8 +176,8 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     if (ticketNumber !== undefined) {
       const ticketIssue = ctx.issues.find((i) => i.number === ticketNumber) ?? await ctx.issue(ticketNumber);
       if (ticketIssue) {
-        const ticketComments = await ctx.comments(ticketNumber);
-        const proposal = ticketComments.find((c) => c.body.includes(ctx.rules.SHAPE_MARKER));
+        const ticketComments = await ctx.loopComments(ticketNumber);
+        const proposal = ticketComments.find((c) => carries(c, ctx.rules.SHAPE_MARKER));
         scope = proposal?.body ?? ticketIssue.body;
       }
     }
@@ -182,7 +187,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     const item: Item = {
       ref,
       stopLine,
-      ...(instruction ? { ask: asking(instruction) } : {}),
+      ...(asked ? { ask: ask() } : {}),
       decision: { kind: 'dispatch', detail: `${describe(newest, instruction)} at ${short(head)}; round ${round}/${cap} on ${optionsLabel(stageOptions(ctx.policy, 'fix'))}` },
       act: async () => {
         const picked = await chooseOption(ctx, request);
@@ -194,8 +199,8 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         try {
           const checkedOut = await ctx.repo.revParse(`origin/${pr.headRefName}`);
           if (checkedOut !== head) return { produced: false, summary: `the branch moved to ${short(checkedOut)} since the review; the next pass reviews it` };
-          const current = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
-          if (!current || current.headRefOid !== head) return { produced: false, summary: 'The PR changed before the fix started; read it again before dispatching.' };
+          const current = await ctx.store.pull(pr.number);
+          if (current.state !== 'OPEN' || current.headRefOid !== head) return { produced: false, summary: 'The PR changed before the fix started; read it again before dispatching.' };
           if (!instruction && !reviewMatchesBody(newest, current.body, true)) {
             return { produced: false, summary: 'The PR description changed since the review; re-review before fixing.' };
           }
@@ -260,8 +265,11 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
                 ...unproven('the last commit pushed does not carry the fix run\'s trailer', 'Inspect the branch and retained attempt before attributing the changed head.') };
             }
           }
-          const consumed = instruction ? `\n${renderAppliedMarker({ comment: instruction.id, head })}` : '';
-          const commentId = await ctx.store.createComment(pr.number, `${reply}\n\n${renderFixMarker({ round, from: head, to: newHead })}${consumed}\n— fix round ${round}/${cap}${answered ? ', answered without a code change' : ''}, ${LOOP_SIGNATURE} in pass ${ctx.passId}\n`);
+          const commentId = await ctx.store.createComment(pr.number, loopComment({
+            text: reply!,
+            closing: [renderFixMarker({ round, from: head, to: newHead }), ...(instruction ? [renderAppliedMarker({ comment: instruction.id, head })] : [])],
+            signature: `fix round ${round}/${cap}${answered ? ', answered without a code change' : ''}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
+          }));
           // Taken back once carried out, so the label is a single instruction
           // rather than a standing one the next pass would obey again.
           if (instruction) await ctx.store.removeLabel(onPull(pr.number), APPLY_COMMENT_LABEL);
@@ -286,12 +294,28 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
 }
 
 /**
+ * Who applied `apply-comment` to a pull request the loop opened: the account whose comment is the
+ * instruction. Undefined where that cannot be read, and then the operator's counts, who posts as the
+ * loop's account, so a comment from anyone else never becomes an instruction by default.
+ */
+async function labelApplier(ctx: PassContext, pr: PullRequest): Promise<string | undefined> {
+  try {
+    return await ctx.store.labelActor(pr.number, APPLY_COMMENT_LABEL);
+  } catch (err) {
+    ctx.log(`fix: PR #${pr.number} apply-comment: could not read who applied the label, so only the operator's comments count: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+
+/**
  * Why the loop will not act on an `apply-comment` label on a pull request it did not open, or
  * undefined when the label was applied by that pull request's author.
  *
  * Fails closed: a label whose applier cannot be read is not acted on, though the reason can pass.
  */
 async function outsideRefusal(ctx: PassContext, pr: PullRequest): Promise<{ reason: string; final: boolean } | undefined> {
+  // The loop fixes by pushing to a branch of this repository, and a fork's branch is not one.
+  if (!pr.sameRepo) return { reason: 'apply-comment: this pull request\'s branch is in a fork, and the loop pushes only to branches of this repository, so its author makes the change', final: true };
   let actor: string | undefined;
   try {
     actor = await ctx.store.labelActor(pr.number, APPLY_COMMENT_LABEL);
@@ -323,12 +347,37 @@ const asking = (instruction?: { id: number }): OperatorAsk => ({ label: APPLY_CO
 /** The operator's newest comment, unless a fix run has already been given it. */
 function unconsumedInstruction(
   comments: ReadonlyArray<Comment>,
-  /** On a pull request the loop did not open, only its author's comments count. */
-  by?: string,
+  own: ReadonlyArray<LoopText<Comment>>,
+  /** Whose comments count: the operator's on a pull request the loop opened, its author's on one it did not. */
+  by: string,
+  account: LoopAccount,
 ): Comment | undefined {
-  const comment = operatorComment(comments, by);
+  const comment = operatorComment(comments, by, account);
   if (!comment) return undefined;
-  return appliedComments(comments).includes(comment.id) ? undefined : comment;
+  return appliedComments(own).includes(comment.id) ? undefined : comment;
+}
+
+/**
+ * Why an `apply-comment` label carries out nothing: whose comments it carries out here, what became of
+ * theirs, and whose newer comment was passed over. It names logins and no comment, so that the answer
+ * is the same one until the situation changes.
+ */
+function whyNothing(
+  comments: ReadonlyArray<Comment>, by: string, on: { outside: boolean; unnamed: boolean }, account: LoopAccount,
+): string {
+  const theirs = operatorComment(comments, by, account);
+  const passedOver = comments.slice(theirs ? comments.indexOf(theirs) + 1 : 0)
+    .findLast((c) => c.author !== '' && !c.author.endsWith('[bot]') && c.author.toLowerCase() !== by.toLowerCase() && !writtenByLoop(c, account) && !saysNothing(c.body))?.author;
+  const rule = on.outside
+    ? `The loop did not open this pull request, so it carries out only comments by its author, ${by}.`
+    : `On a pull request it opened, the loop carries out the newest comment by whoever applied the label, which is ${by}${on.unnamed ? ' (GitHub did not say who applied it, so this is the account the loop posts as)' : ''}.`;
+  const state = theirs
+    ? `${by}'s newest comment was already carried out.`
+    : `No comment here is ${by}'s own; the loop's comments, and any that another account edited, do not count.`;
+  const other = passedOver === undefined ? ''
+    : on.outside ? ` The newer comment by ${passedOver} was not carried out, because ${passedOver} did not open the pull request.`
+      : ` The newer comment by ${passedOver} was not carried out, because ${passedOver} did not apply the label; ${passedOver} can apply it to have that comment carried out.`;
+  return `apply-comment: nothing of yours is waiting. ${rule} ${state}${other} A new comment by ${by} is carried out on the next pass`;
 }
 
 /** What this fix run is answering, for the reason a person reads. */

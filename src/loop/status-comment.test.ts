@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { situationsByPull, STATUS_BLOCKED, STATUS_SKIPPED, STATUS_NEEDS_HUMAN, STATUS_WORKING } from './labels.js';
 import { parsePrStatus } from './markers.js';
 import { causeOf, syncStatusComments } from './status-comment.js';
-import { FakeStore, SHA } from './testkit.js';
+import { FakeStore, LOOP_ACCOUNT, loopBody, SHA } from './testkit.js';
 import type { Decision, StageName, StagePlan } from './types.js';
 
 const plan = (stage: StageName, items: Array<{ ref: string; decision: Decision }>): StagePlan =>
@@ -23,7 +23,7 @@ function setup(...numbers: number[]): FakeStore {
   for (const n of numbers) store.addPull({ number: n, headRefOid: SHA(`h${n}`) });
   return store;
 }
-const statusComments = (store: FakeStore, n: number) => (store.commentsBy.get(n) ?? []).filter((c) => parsePrStatus(c.body));
+const statusComments = (store: FakeStore, n: number) => (store.commentsBy.get(n) ?? []).filter((c) => parsePrStatus(loopBody(c.body)));
 
 // These tests hold docs/adr/20261106-pull-request-status-is-one-editable-comment.md: one comment edited in
 // place, silent after the first write, and only for a pull request that needs a person or is refused.
@@ -85,7 +85,7 @@ describe('the status comment on a pull request', () => {
   it('is written once when a pull request is first blocked, and shows the answer in one look', async () => {
     const store = setup(928);
     const plans = [plan('review', [{ ref: 'PR #928', decision: blocked(NO_TIER(6, 161.5)) }])];
-    await syncStatusComments(store, store.pulls, 'dev', plans, AT(11), 'pass_1');
+    await syncStatusComments(store, store.pulls, 'dev', plans, AT(11), 'pass_1', LOOP_ACCOUNT);
     const [c] = statusComments(store, 928);
     assert.equal(statusComments(store, 928).length, 1);
     const visible = c!.body.split('<details>')[0]!;
@@ -101,7 +101,7 @@ describe('the status comment on a pull request', () => {
 
   it('says who must act and how when a pull request needs a person at a review limit', async () => {
     const store = setup(7);
-    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #7', decision: needsHuman(REVIEW_LIMIT) }])], AT(0), 'p');
+    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #7', decision: needsHuman(REVIEW_LIMIT) }])], AT(0), 'p', LOOP_ACCOUNT);
     const body = statusComments(store, 7)[0]!.body;
     assert.match(body, /Loop status: 🟡 needs a person/);
     assert.match(body, /\*\*Next:\*\* Needs you: add the `review-again` label to allow more reviews, or review it yourself\./);
@@ -113,21 +113,21 @@ describe('the status comment on a pull request', () => {
       { ref: 'PR #1', decision: { kind: 'dispatch', detail: 'would review' } },
       { ref: 'PR #2', decision: { kind: 'skip', reason: 'carries HUMAN — not store-defined, left for the operator', owner: STATUS_SKIPPED } },
     ])];
-    await syncStatusComments(store, store.pulls, 'dev', plans, AT(0), 'p');
+    await syncStatusComments(store, store.pulls, 'dev', plans, AT(0), 'p', LOOP_ACCOUNT);
     assert.deepEqual(store.writes, []);
   });
 
   it('writes nothing for a pull request against another base', async () => {
     const store = new FakeStore();
     store.addPull({ number: 4, headRefOid: SHA('x'), baseRefName: 'main' });
-    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #4', decision: blocked('tier unavailable: x') }])], AT(0), 'p');
+    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #4', decision: blocked('tier unavailable: x') }])], AT(0), 'p', LOOP_ACCOUNT);
     assert.deepEqual(store.writes, []);
   });
 
   it('leaves the comment alone when only the numbers moved, and keeps one comment', async () => {
     const store = setup(928);
     const at = (pct: number, hours: number, minute: number) =>
-      syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #928', decision: blocked(NO_TIER(pct, hours)) }])], AT(minute), `pass_${minute}`);
+      syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #928', decision: blocked(NO_TIER(pct, hours)) }])], AT(minute), `pass_${minute}`, LOOP_ACCOUNT);
     await at(6, 161.5, 0);
     await at(12, 159.8, 15);
     await at(13, 150, 30);
@@ -138,7 +138,7 @@ describe('the status comment on a pull request', () => {
   it('edits the same comment when the label, the stage or the kind of reason changes', async () => {
     const store = setup(928);
     const run = (stage: StageName, d: Decision, minute: number) =>
-      syncStatusComments(store, store.pulls, 'dev', [plan(stage, [{ ref: 'PR #928', decision: d }])], AT(minute), `pass_${minute}`);
+      syncStatusComments(store, store.pulls, 'dev', [plan(stage, [{ ref: 'PR #928', decision: d }])], AT(minute), `pass_${minute}`, LOOP_ACCOUNT);
     await run('review', blocked(NO_TIER(6, 160)), 0);
     await run('review', needsHuman(REVIEW_LIMIT), 15);       // label and cause change
     await run('fix', needsHuman('round cap reached (3/3); left for a person'), 30); // stage and cause change
@@ -161,9 +161,9 @@ describe('the status comment on a pull request', () => {
     const store = setup(1);
     for (let i = 0; i < 8; i++) {
       const d: Decision = i % 2 === 0 ? blocked(NO_TIER(1, 1)) : needsHuman(REVIEW_LIMIT);
-      await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #1', decision: d }])], AT(i), `p${i}`);
+      await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #1', decision: d }])], AT(i), `p${i}`, LOOP_ACCOUNT);
     }
-    const parsed = parsePrStatus(statusComments(store, 1)[0]!.body)!;
+    const parsed = parsePrStatus(loopBody(statusComments(store, 1)[0]!.body))!;
     assert.deepEqual(parsed.changes.map((c) => c.at), [3, 4, 5, 6, 7].map((m) => AT(m).toISOString()), 'the five newest, not the first five');
     assert.equal(statusComments(store, 1)[0]!.body.split('\n').filter((l) => l.startsWith('- 2026')).length, 5);
   });
@@ -172,21 +172,21 @@ describe('the status comment on a pull request', () => {
     const store = new FakeStore();
     store.addPull({ number: 928, headRefOid: SHA('a'), labels: [STATUS_BLOCKED] });
     const blockedPlan = [plan('review', [{ ref: 'PR #928', decision: blocked(NO_TIER(6, 160)) }])];
-    await syncStatusComments(store, store.pulls, 'dev', blockedPlan, AT(0), 'p');
+    await syncStatusComments(store, store.pulls, 'dev', blockedPlan, AT(0), 'p', LOOP_ACCOUNT);
     assert.equal(statusComments(store, 928).length, 1, 'a PR already blocked before the rollout is explained');
-    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #928', decision: { kind: 'skip', reason: 'draft', owner: STATUS_SKIPPED } }])], AT(15), 'p2');
+    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #928', decision: { kind: 'skip', reason: 'draft', owner: STATUS_SKIPPED } }])], AT(15), 'p2', LOOP_ACCOUNT);
     assert.match(statusComments(store, 928)[0]!.body, /Loop status: ⚪ skipped/);
     // no stage speaks for it at all
-    await syncStatusComments(store, store.pulls, 'dev', [plan('fix', [])], AT(30), 'p3');
+    await syncStatusComments(store, store.pulls, 'dev', [plan('fix', [])], AT(30), 'p3', LOOP_ACCOUNT);
     assert.match(statusComments(store, 928)[0]!.body, /No stage had a plan for this pull request/);
   });
 
   it('edits the newest when two status comments somehow exist', async () => {
     const store = setup(1);
     const plans = (d: Decision) => [plan('review', [{ ref: 'PR #1', decision: d }])];
-    await syncStatusComments(store, store.pulls, 'dev', plans(blocked(NO_TIER(1, 1))), AT(0), 'p');
-    const dup = store.addComment(1, statusComments(store, 1)[0]!.body, 'loop');
-    await syncStatusComments(store, store.pulls, 'dev', plans(needsHuman(REVIEW_LIMIT)), AT(15), 'p2');
+    await syncStatusComments(store, store.pulls, 'dev', plans(blocked(NO_TIER(1, 1))), AT(0), 'p', LOOP_ACCOUNT);
+    const dup = store.addComment(1, statusComments(store, 1)[0]!.body, 'operator');
+    await syncStatusComments(store, store.pulls, 'dev', plans(needsHuman(REVIEW_LIMIT)), AT(15), 'p2', LOOP_ACCOUNT);
     const edited = store.writes.find((w) => w.kind === 'update-comment');
     assert.equal(edited?.target, dup.id);
   });
@@ -194,17 +194,17 @@ describe('the status comment on a pull request', () => {
   it('is skipped by the checks that tell the loop\'s comments from a person\'s', async () => {
     const { writtenByLoop } = await import('./markers.js');
     const store = setup(1);
-    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #1', decision: blocked(NO_TIER(1, 1)) }])], AT(0), 'p');
-    assert.equal(writtenByLoop(statusComments(store, 1)[0]!.body), true);
+    await syncStatusComments(store, store.pulls, 'dev', [plan('review', [{ ref: 'PR #1', decision: blocked(NO_TIER(1, 1)) }])], AT(0), 'p', LOOP_ACCOUNT);
+    assert.equal(writtenByLoop({ body: statusComments(store, 1)[0]!.body, author: 'operator' }, LOOP_ACCOUNT), true);
   });
 
   it('does not mistake a quote-reply of the comment for the comment', async () => {
     const store = setup(1);
     const plans = (d: Decision) => [plan('review', [{ ref: 'PR #1', decision: d }])];
-    await syncStatusComments(store, store.pulls, 'dev', plans(blocked(NO_TIER(1, 1))), AT(0), 'p');
+    await syncStatusComments(store, store.pulls, 'dev', plans(blocked(NO_TIER(1, 1))), AT(0), 'p', LOOP_ACCOUNT);
     const original = statusComments(store, 1)[0]!;
     const reply = store.addComment(1, `${original.body.split('\n').map((l) => `> ${l}`).join('\n')}\n\nWhy is this blocked on quota?`, 'a-person');
-    await syncStatusComments(store, store.pulls, 'dev', plans(needsHuman(REVIEW_LIMIT)), AT(15), 'p2');
+    await syncStatusComments(store, store.pulls, 'dev', plans(needsHuman(REVIEW_LIMIT)), AT(15), 'p2', LOOP_ACCOUNT);
     assert.equal(store.writes.find((w) => w.kind === 'update-comment')?.target, original.id);
     assert.match(reply.body, /Why is this blocked on quota\?/, 'the person\'s reply is untouched');
   });
@@ -225,7 +225,7 @@ describe('the status comment on a pull request', () => {
     store.addPull({ number: 1, headRefOid: SHA('a') });
     store.addPull({ number: 2, headRefOid: SHA('b') });
     const plans = [plan('review', [{ ref: 'PR #1', decision: blocked('tier unavailable: x') }, { ref: 'PR #2', decision: blocked('tier unavailable: x') }])];
-    const lines = await syncStatusComments(store, store.pulls, 'dev', plans, AT(0), 'p');
+    const lines = await syncStatusComments(store, store.pulls, 'dev', plans, AT(0), 'p', LOOP_ACCOUNT);
     assert.ok(lines.some((l) => /PR #1 not written: HTTP 403/.test(l)));
     assert.equal(statusComments(store, 2).length, 1);
   });

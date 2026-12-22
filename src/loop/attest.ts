@@ -9,7 +9,7 @@ import { withLockAsync } from '../core/store.js';
 import { getScorecard, saveScorecard } from '../eval/scorecard.js';
 import type { LoopRecord } from '../eval/scorecard.js';
 import type { PullRequest, Store } from './github.js';
-import { parseReviewMarkers } from './markers.js';
+import { loopTexts, parseReviewMarkers } from './markers.js';
 
 export class AttestationError extends Error {
   override readonly name = 'AttestationError';
@@ -110,7 +110,7 @@ export async function attestDelivery(actor: Actor, store: Store, input: Attestat
     const pr = currentPull(pulls, input, branch, base);
     const bodyDigest = kind === 'description' ? digest(pr.body) : undefined;
     const reviewedAtAttestation = kind === 'description'
-      ? [...await store.comments(pr.number)].reverse().find((c) => parseReviewMarkers(c.body).length > 0)?.id
+      ? [...loopTexts(await store.comments(pr.number), await store.viewerLogin())].reverse().find((c) => parseReviewMarkers(c).length > 0)?.id
       : undefined;
     if (kind === 'description' && (bodyDigest !== input.bodyDigest?.toLowerCase() || bodyDigest === run.loop.descriptionBeforeDigest?.toLowerCase())) {
       throw new AttestationError('PR description digest is stale or unchanged from the dispatch baseline.');
