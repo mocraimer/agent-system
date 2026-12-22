@@ -55,53 +55,55 @@ The UI does not expose `init` or configuration writes. It derives the configured
 operator from trusted startup state; the browser cannot select an operator or pass
 `--as`.
 
-## How the console reads
+## The views
 
-The server starts reading when it starts. A page or a request is answered at once
-from what was last read, while a new read runs behind it; the line under the
-navigation says how old the read is and whether another is running, and the page
-repaints when it ends. A repaint keeps the selection, focus, scroll position and
-what has been typed.
+The header holds the views — **Map**, Time, Improve, **More** — the count of what
+waits for you with the oldest wait, and a light/dark switch. Time and Improve are
+disabled until they are built. The count opens the pile holding the oldest item.
 
-- **Right after a start** the board comes from the saved snapshot, first without
-  the local runs and scorecards, then with them. It says it is saved and how old
-  it is, and derives no verdict from it, until a read of this process succeeds.
-- **Acting** does not rely on what the server holds. An action (inbox or board)
-  sends the decision token of what was on screen; the server reads again,
-  re-derives the token and refuses on any difference. A frozen case has no token:
-  it is pinned from a new read. A policy proposal has none either: it is written
-  on the base branch as fetched at that moment. Each is refused when what it
-  needs cannot be read.
-- **While the screen moves** a repaint nobody asked for never swaps the open
-  decision: one that leaves the queue stays, marked no longer waiting, without
-  buttons, until another is picked. A saved board offers no decision. When the
-  server cannot be reached the line reads "Not connected; this screen is not
-  updating", and recovers by itself.
-- **A failed read** keeps the last good board, marks it stale with the error and
-  disables decisions, as below.
-- **Records** are kept in memory and only changed files are read again. A quiet
-  check looks at the two record directories and the runs still running.
-- **GitHub** is asked for the open issues and pull requests in full, and for the
-  closed items the records name in full only when their `updatedAt` moved since
-  the last good snapshot. A query that meets a 502, 503, 504 or a dropped
-  connection is asked once more; a write never is.
-- **A call that does not answer** is stopped, after 60 s for `gh` and 30 s for
-  `git`, and counts as a failed read. Later reads wait for no hung call.
-- **An assessment** behind an `apply-auto` grant is still checked against GitHub
-  live, so that item's evidence arrives after the rest of the screen. Checks made
-  together share those reads.
+### Map
 
-For a program, `/api/console/view`, `/steer` and `/inspect` carry `freshness`
-and take `refresh=wait` (answer from a read begun after the request) or
-`refresh=none` (read nothing). `/api/console/live` returns the freshness alone.
-`agentsys console --repo <path> --print` waits for a read before it prints.
+The home. One line per project across the nine stages, in pass order; past the
+stop-line buffer the line is dashed. A flag is what waits for you at a stage: the
+ask, how many and the oldest wait; higher means longer. A capsule on a station is a
+run, filled by how much of the usual time it has used. Hollow circles are the
+queue, a barrier is blocked, a red hatch on the track is a stall. The line's head
+carries the last passes, the loop, the freshness of the store read, fault notices
+and runs no stage claims. The rail shows each subscription window with its limit;
+the band below shows the last three hours of runs. **What the marks mean** draws
+every mark. A station opens its queue, blocked items and Pause or Resume. On a
+narrow screen each line runs top to bottom.
 
-## The workspace views
+The page decides nothing about what a mark means: it draws what `GET /api/live`
+says (`src/console/live.ts`), and polls it every 2 seconds while visible and every
+15 when hidden.
 
-The header separates the current operator state from loop activity, with the last
-pass time and the Inbox count. **Needs you**, **Blocked**, and **Unknown** are not
-an idle, empty queue. The decision workspace is the first view. Activity keeps loop and queued work
-separate; the earlier Inbox, Steer, Inspect, and Advanced routes remain available.
+### Decide
+
+A flag opens its pile beside the map: the items by age, then the question, where the
+item is on its line, the evidence as marks, and the current proposal, assessment or
+review. The action buttons stay in one place. J and K or the arrows move through the
+pile, Esc closes; no single letter acts. After an action the next item opens with
+the focus on its title, and a held Enter acts once. **Full record** opens the item
+under More → Inspect.
+
+Every action reads the item again, sends that read's decision token through the
+authenticated command boundary, and shows a refusal beside the evidence. A missing
+proposal or assessment cannot be accepted; the safe close alternative remains
+available. A failed store read disables the actions and says why.
+
+### Run
+
+A capsule or a band opens the run: elapsed time against past runs of the same stage
+and model, activity, the last steps, the settings that ran, its files, Stop (asked
+once more in the panel) or Re-dispatch, and **Freeze as case**. A runtime that
+reports nothing until it ends is said to.
+
+### More
+
+The operator pages described below, for one project at a time, with a chooser when
+there are several. A state line separates the operator state from loop activity;
+**Needs you**, **Blocked**, and **Unknown** are not an idle, empty queue.
 
 ### Board — decisions
 
