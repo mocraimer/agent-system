@@ -46,7 +46,8 @@ export interface Repo {
    */
   snapshot(dir: string): Promise<string>;
   /**
-   * Write what changed between two snapshots to `file`, as a patch for `git apply`. The file is there only
+   * Write what changed between two snapshots to `file`, as a patch for `git apply`. It can take long and changes
+   * nothing in the clone that another run reads, so no other change waits for it. The file is there only
    * when it holds all of it. Rejects with `PatchTooLarge`, before it reads a file, when the changed ones are too large.
    */
   writePatch(dir: string, from: string, to: string, file: string): Promise<void>;
@@ -54,12 +55,12 @@ export interface Repo {
   commitMarks(dir: string): Promise<CommitMarks>;
   /**
    * Keep the commits and stashes a run made in a worktree and that no remote has, under local refs named
-   * after the run. `unsure` when there may be more that could not be told from someone else's, as when
+   * after the run. Only writing the refs takes a turn among the changes to the clone. `unsure` when there may be more that could not be told from someone else's, as when
    * `since` is not known.
    */
   keepCommits(dir: string, since: CommitMarks | undefined, name: string): Promise<{ refs: string[]; unsure: boolean }>;
   /** Move a worktree's folder to `aside`, where git no longer works in it. */
-  setAside(dir: string, aside: string): void;
+  setAside(dir: string, aside: string): Promise<void>;
 }
 
 /** `logged` is how long the log of its HEAD was; `others` is where every local branch was: a commit one of them had is not the run's. */
@@ -299,7 +300,7 @@ export class GitRepo implements Repo {
     const refs: string[] = [];
     for (const sha of tips.length > 1 ? (await this.git(['merge-base', '--independent', ...tips])).split('\n').filter(Boolean) : tips) {
       const ref = `refs/agentsys/${name}/${sha.slice(0, 12)}`;
-      await this.git(['update-ref', ref, sha]);
+      await this.change(() => this.locking(['update-ref', ref, sha]));
       refs.push(ref);
     }
     return { refs, unsure };
@@ -316,11 +317,14 @@ export class GitRepo implements Repo {
     });
   }
 
-  setAside(dir: string, aside: string): void {
-    // Git in it has to fail before a new worktree takes the folder's name, and with it the entry this file
-    // names. Pointed at nothing rather than removed: without the file, git would look in the folders above.
-    writeFileSync(join(dir, '.git'), 'gitdir: /set-aside-by-agentsys\n');
-    renameSync(dir, aside);
+  setAside(dir: string, aside: string): Promise<void> {
+    return this.change(() => {
+      // Git in it has to fail before a new worktree takes the folder's name, and with it the entry this file
+      // names. Pointed at nothing rather than removed: without the file, git would look in the folders above.
+      writeFileSync(join(dir, '.git'), 'gitdir: /set-aside-by-agentsys\n');
+      renameSync(dir, aside);
+      return Promise.resolve();
+    });
   }
 }
 

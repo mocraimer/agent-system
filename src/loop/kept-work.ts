@@ -110,6 +110,9 @@ export async function endWork(ctx: PassContext, dir: string, result?: DispatchCo
   return { changed: false, said: '' };
 }
 
+/** No run can start in a worktree: it holds commits of an earlier one that could not be kept, and a person has to look. */
+export class CommitsHeld extends Error {}
+
 /** A worktree for a run that may change files, after saving what an earlier one left unsaved in the same place. */
 export async function openWorktree(ctx: PassContext, dir: string, ref: string, branch?: string): Promise<void> {
   if (existsSync(noteOf(dir)) && existsSync(dir)) {
@@ -118,13 +121,13 @@ export async function openWorktree(ctx: PassContext, dir: string, ref: string, b
     const commitsKept = note?.tooLarge ?? (await save(ctx, dir)).commitsKept;
     if (existsSync(noteOf(dir))) {
       // Its files can be moved out of the way. Its commits cannot: git forgets them with the worktree.
-      if (!commitsKept) throw new Error(`the worktree ${basename(dir)} holds work of an earlier run that could not be saved, so no attempt replaces it; the pass log has its path and the cause`);
+      if (!commitsKept) throw new CommitsHeld(`the worktree ${basename(dir)} holds work of an earlier run that could not be saved, so no attempt replaces it; the pass log has its path and the cause`);
       const aside = `${dir}-unsaved-${Date.now()}`;
       // The run's record first: a loop killed in between moves the folder again, and names that one.
       const run = note && runsOf(ctx, note.taskId).at(-1);
       const kept = run && read<Kept>(join(run.evidenceDir!, RECORD));
       if (kept?.folder) writeJson(join(run!.evidenceDir!, RECORD), { ...kept, folder: aside } satisfies Kept);
-      ctx.repo.setAside(dir, aside);
+      await ctx.repo.setAside(dir, aside);
       ctx.log(`moved ${dir} aside to ${aside}`);
     }
   }

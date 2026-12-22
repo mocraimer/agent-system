@@ -3,7 +3,7 @@ import {
   chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, tierRequest, waitsOnRun, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
-import { closeWorktree, earlierWork, lostRunAt, openWorktree } from '../kept-work.js';
+import { closeWorktree, CommitsHeld, earlierWork, lostRunAt, openWorktree } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import {
@@ -204,7 +204,6 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         const tier = picked.tier;
         const dir = worktreeDir(ctx, `fix-${pr.number}`);
         await ctx.repo.fetch([`+refs/heads/${pr.headRefName}:refs/remotes/origin/${pr.headRefName}`]);
-        await openWorktree(ctx, dir, `origin/${pr.headRefName}`, pr.headRefName);
         try {
           const checkedOut = await ctx.repo.revParse(`origin/${pr.headRefName}`);
           if (checkedOut !== head) return { produced: false, summary: `the branch moved to ${short(checkedOut)} since the review; the next pass reviews it` };
@@ -221,6 +220,13 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           // An instruction needs no grant, but a run that was to get the ticket's text does not start without it.
           if (granted.unread && (!instruction || scope !== undefined)) return notRead(`the grant of #${ticketNumber}`);
           if (!instruction && (granted.refusal || granted.scope !== scope)) return withdrawn(`the grant of #${ticketNumber} stopped covering it${granted.refusal ? ` (${granted.refusal.reason})` : ''}`);
+          // After every check: work an earlier run left is not touched for a fix that does not start.
+          try {
+            await openWorktree(ctx, dir, `origin/${pr.headRefName}`, pr.headRefName);
+          } catch (err) {
+            if (!(err instanceof CommitsHeld)) throw err;
+            return { produced: false, decided: true, owner: STATUS_NEEDS_HUMAN, summary: err.message };
+          }
           const descriptionBeforeDigest = createHash('sha256').update(current.body).digest('hex');
           const out = outputPath(ctx, taskId);
           const earlier = earlierWork(ctx, taskId);

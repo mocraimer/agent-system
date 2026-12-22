@@ -980,8 +980,10 @@ names its path. The next attempt tries again, and so does the first attempt afte
 a run. If only the files cannot be saved, the folder is moved aside, where git no longer works, and
 `worktree.json` and the pass log say where. No patch is written when the changed files take more than 100
 MB, before and after added up; that folder is moved aside without another try. If the commits cannot be
-kept, no attempt starts until they can. While nobody has confirmed that a run stopped, nothing else starts
-on its pull request or ticket in that stage.
+kept, no attempt starts until they can: from the next pass on, a fix's pull request is at `loop:needs-human`
+with a comment that says so, and a sweep or shape reports a fault. Remove the cause the pass log gives, and
+the next pass saves them and goes on. While nobody has confirmed that a run stopped, nothing else starts on
+its pull request or ticket in that stage.
 
 These worktrees are under `/var/tmp`. The loop does not delete a folder it kept or moved aside, but the
 system may: systemd's own default removes files there after 30 days, and some distributions switch that
@@ -1540,7 +1542,7 @@ Every whole real pass leaves each open pull request against the loop's base with
 |---|---|---|
 | `loop:working` | A stage dispatched it, or has it queued. | The loop. |
 | `loop:blocked` | A stage wanted to act and was refused: quota, concurrency, authority, or no reachable tier. | The loop retries; the status comment says when it needs you. |
-| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, fix attempts used up at that head, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
+| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, fix attempts used up at that head, commits of an earlier fix that could not be kept, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
 | `loop:ready` | It is at its stop-line. The loop is done, which does not mean the change is good: below the fix stage, findings may stand. | You review and merge it. |
 | `loop:skipped` | The loop does not act on it: a draft, `HUMAN`, or another author's. | Nobody, unless you want the loop to take it. |
 

@@ -182,7 +182,7 @@ export class FakeRepo implements Repo {
   writePatch(): Promise<void> { return Promise.reject(new Error('no fixture run changes a file')); }
   commitMarks(): Promise<CommitMarks> { return Promise.resolve({ head: SHA('head'), stashes: [], logged: 0, others: [] }); }
   keepCommits(): Promise<{ refs: string[]; unsure: boolean }> { return Promise.resolve({ refs: [], unsure: false }); }
-  setAside(): void { throw new Error('no fixture run changes a file'); }
+  setAside(): Promise<void> { return Promise.reject(new Error('no fixture run changes a file')); }
 }
 
 export interface Write { kind: string; target: number; body?: string }

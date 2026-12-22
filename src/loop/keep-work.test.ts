@@ -318,6 +318,20 @@ describe('a fix run that stops before it pushes', () => {
     assertLeft(patch, t.head);
   });
 
+  it('leaves it alone for a fix that a person withdrew before it started', async () => {
+    const t = setup(() => REPLY);
+    const { dir, patch } = await killedDuring(t, { status: 'checks-failed' });
+    const read = t.store.pull.bind(t.store);
+    t.store.pull = async (n) => ({ ...await read(n), isDraft: true });
+    assert.match((await t.pass()).result!, /became a draft/);
+    assert.equal(existsSync(patch), false);
+    assert.equal(readFileSync(join(dir, 'later.txt'), 'utf8'), 'not committed\n');
+    t.store.pull = read;
+    await t.pass();
+    assert.equal(t.prompts.length, 1);
+    assertLeft(patch, t.head);
+  });
+
   it('leaves it alone while nobody has confirmed the run stopped, gives that one reason, and saves it once that is settled', async () => {
     for (const attempts of [1, 2]) {
       box.cleanup(); fixture();
@@ -521,12 +535,22 @@ describe('commits a fix run made that its last files do not show', () => {
     assert.deepEqual(HEADS(target), []);
   });
 
-  it('starts no attempt over commits it cannot keep', async () => {
+  it('starts no attempt over commits it cannot keep, and says on the pull request that it needs a person', async () => {
     const t = setup((dir, attempt) => { if (attempt === 1) { commit(dir, 'code.txt', 'two\n'); git(dir, 'checkout', '-q', '--detach', 'HEAD~1'); } return REPLY; });
     // A ref where the folder of refs belongs.
     git(target, 'update-ref', 'refs/agentsys', 'dev');
-    assert.match((await t.pass()).result!, /could not be saved/);
-    assert.match((await t.pass()).result!, /holds work of an earlier run that could not be saved, so no attempt replaces it/);
+    assert.match((await t.pass([])).result!, /could not be saved/);
+    const held = /holds work of an earlier run that could not be saved, so no attempt replaces it; the pass log has its path and the cause/;
+    assert.match((await t.pass([])).result!, held);
+    assert.deepEqual(t.store.pulls[0]!.labels, [STATUS_NEEDS_HUMAN]);
+    const written = () => t.store.writes.filter((w) => w.target === 20);
+    const said = written().at(-1)!;
+    assert.match(said.body!, /needs a person/);
+    assert.match(said.body!, held);
+    assert.ok(!said.body!.includes(dirname([...worktrees][0]!)), 'a local path in a public comment');
+    const once = written().length;
+    await t.pass([]);
+    assert.equal(written().length, once, 'said once');
     assert.equal(t.prompts.length, 1);
     assert.ok(existsSync([...worktrees][0]!));
     git(target, 'update-ref', '-d', 'refs/agentsys');

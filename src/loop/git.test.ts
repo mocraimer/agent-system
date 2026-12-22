@@ -82,6 +82,44 @@ setTimeout(() => fs.rmdirSync(lock), 15);
     assert.equal(git('-C', 'clone', 'worktree', 'list').trim().split('\n').length, 2, 'the model\'s worktree is left alone');
   });
 
+  it('have the refs and the move of a run\'s kept work among them, and do not wait for its patch', async () => {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const git = (...args: string[]): string => execFileSync(real, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
+    git('init', '-q', '-b', 'dev', 'origin');
+    git('-C', 'origin', 'commit', '-q', '--allow-empty', '-m', 'fixture');
+    git('clone', '-q', 'origin', 'clone');
+    const repo = new GitRepo(join(dir, 'clone'));
+    const worktree = join(dir, 'worktrees', 'run');
+    await repo.addWorktree(worktree, 'origin/dev');
+    const [before, marks] = [await repo.snapshot(worktree), await repo.commitMarks(worktree)];
+    writeFileSync(join(worktree, 'code.txt'), 'changed\n');
+    git('-C', worktree, 'add', '.');
+    git('-C', worktree, 'commit', '-qm', 'fix: x');
+
+    // A fetch in flight until the test lets it end, or for ten seconds.
+    const go = join(dir, 'go');
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) n=0; while [ ! -e '${go}' ] && [ $n -lt 500 ]; do sleep 0.02; n=$((n + 1)); done;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+    /** Whether `work` ends while that fetch is in flight. */
+    const besideAFetch = async (work: () => Promise<unknown>, ms: number): Promise<boolean> => {
+      rmSync(go, { force: true });
+      const fetching = repo.fetch(['dev']);
+      const mine = work();
+      const ended = await Promise.race([mine.then(() => true), new Promise<boolean>((done) => { setTimeout(() => done(false), ms).unref(); })]);
+      writeFileSync(go, '');
+      await Promise.all([fetching, mine]);
+      return ended;
+    };
+    const patch = join(dir, 'worktree.patch');
+    assert.equal(await besideAFetch(async () => repo.writePatch(worktree, before, await repo.snapshot(worktree), patch), 8000), true, 'the patch');
+    assert.match(readFileSync(patch, 'utf8'), /changed/);
+    assert.equal(await besideAFetch(() => repo.keepCommits(worktree, marks, 'run_x'), 1000), false, 'the refs');
+    assert.match(git('-C', 'clone', 'for-each-ref', 'refs/agentsys'), /refs\/agentsys\/run_x\//);
+    assert.equal(await besideAFetch(() => repo.setAside(worktree, `${worktree}-aside`), 1000), false, 'the move');
+    assert.ok(existsSync(join(dir, 'worktrees', 'run-aside', 'code.txt')));
+  });
+
   it('are tried again when another process holds one of git\'s lock files, and one failure does not stop the next', async () => {
     const git = (...args: string[]): string => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
     git('init', '-q', '-b', 'dev', 'origin');
