@@ -92,6 +92,8 @@ export async function consoleOn(page: Page, run: (f: ConsoleFixture, url: string
     await run(fixture, url);
     expect(errors).toEqual([]);
   } finally {
+    // The page goes on asking: a question a test passes on must not meet a server that has stopped.
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
     await stopConsole(child, root);
   }
 }
