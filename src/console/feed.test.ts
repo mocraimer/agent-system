@@ -51,11 +51,12 @@ const open = (options: FeedOptions): Feed => {
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 async function until<T>(read: () => T | Promise<T>, ok: (value: T) => boolean, ms = 20_000): Promise<T> {
-  const end = Date.now() + ms;
+  // The clock of a virtual machine jumps when it is set right; this one only goes on.
+  const end = performance.now() + ms;
   for (;;) {
     const value = await read();
     if (ok(value)) return value;
-    if (Date.now() > end) assert.fail(`not reached within ${ms} ms: ${JSON.stringify(value)}`);
+    if (performance.now() > end) assert.fail(`not reached within ${ms} ms: ${JSON.stringify(value)}`);
     await sleep(20);
   }
 }
