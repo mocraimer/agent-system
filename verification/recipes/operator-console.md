@@ -22,7 +22,9 @@ Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs 
 Proves: the column facts (among them, a pull request at `loop:needs-human` with no review at its head
 under Needs you), derived verdicts, inbox actions, steering proposals, freezing a case, the
 last-snapshot cache, that markers another account wrote place, show and judge nothing, and the
-server's loopback bind, one-time token and session rules.
+server's loopback bind, one-time token and session rules. Also the reading: only changed records and
+closed items are read again, a gateway error is asked once more, and the first view of a large state
+(900 runs, 700 scorecards) is answered while the store has not.
 
 ### board
 Run: `npm run --silent build && npx playwright test ui-tests/console.spec.ts`
@@ -39,6 +41,11 @@ through the command layer with a fake adapter.
 Run: `npm run --silent build && npx playwright test ui-tests/decision-workspace.spec.ts`
 Proves: the layout at 1440, 768, 390 and 320 px, keyboard use, reduced motion, response races and
 the decision panels.
+
+### saved-board
+Run: `npm run --silent build && npx playwright test ui-tests/console-saved.spec.ts`
+Proves: the page paints the saved snapshot while the store is still being read, says so, and
+updates when the read ends without losing typed text, focus or the selection.
 
 ### print-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js console --repo "$VERIFY_TARGET_REPO" --print`
