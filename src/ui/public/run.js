@@ -1,4 +1,5 @@
 /* The Run panel: one run, live or ended, against the past runs of its stage and model. */
+/* global document */
 import { api, post, projectPath } from './api.js';
 import { armed, fresh } from './arm.js';
 import { age, clock, h, initial, s, span } from './draw.js';
@@ -64,7 +65,7 @@ async function send(kind) {
 export function click(element) {
   const what = element.dataset.do;
   if (what === 'ask-stop') { open.confirm = true; open.refused = undefined; open.focusConfirm = true; }
-  else if (what === 'keep') open.confirm = false;
+  else if (what === 'keep') { open.confirm = false; open.focusStop = true; }
   else if (what === 'stop' || what === 'redispatch') return void send(what);
   else if (what === 'file') return void readFile(element.dataset);
   ctx.render();
@@ -84,6 +85,11 @@ export function afterDraw(root) {
   if (open?.focusConfirm) {
     const keep = root.querySelector('[data-do="keep"]');
     if (keep) { open.focusConfirm = false; keep.focus(); }
+  }
+  // “Stop run” takes the keyboard back once it has armed, unless the person has taken it elsewhere.
+  if (open?.focusStop) {
+    const stop = root.querySelector('[data-do="ask-stop"]:not(:disabled)');
+    if (stop) { open.focusStop = false; if (document.activeElement === document.body) stop.focus(); }
   }
 }
 
@@ -198,13 +204,14 @@ export function draw() {
   const asking = open.confirm && offered && run.canStop;
   const row = `run ${open.shown} ${asking ? 'ask' : 'row'} ${Boolean(run.canStop)} ${Boolean(run.canRedispatch)}`;
   const shut = Boolean(open.busy) || !armed(row);
-  const act = (cls, what, label) => h('button', { class: cls, type: 'button', 'data-key': what, 'data-do': what, 'data-once': true, disabled: shut }, label);
+  const act = (cls, what, label, off = shut) => h('button', { class: cls, type: 'button', 'data-key': what, 'data-do': what, 'data-once': true, disabled: off }, label);
   const buttons = [];
   if (asking) {
     buttons.push(h('p', { class: 'action-note', 'data-key': 'sure' }, 'Stop this run? It is recorded as stopped by you.'),
       // “Keep running” stands where “Stop run” was.
       h('div', { class: 'action-row', 'data-key': 'confirm', 'data-arm': row },
-        act('secondary', 'keep', 'Keep running'),
+        // It changes nothing, so it is not armed: the keyboard goes to it at once.
+        act('secondary', 'keep', 'Keep running', Boolean(open.busy)),
         act('danger', 'stop', open.busy === 'stop' ? 'Stopping…' : 'Yes, stop it')));
   } else if (offered && (run.canStop || run.canRedispatch)) {
     buttons.push(h('div', { class: 'action-row', 'data-key': 'buttons', 'data-arm': row },

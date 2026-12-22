@@ -3,7 +3,7 @@
  * right. Runs as bars, the loop's passes as a thin strip under them, and the
  * subscription windows under all of it on the same axis.
  */
-/* global window */
+/* global window, document */
 import { api } from './api.js';
 import { age, clamp, clock, h, HOUR, initial, MINUTE, s, span } from './draw.js';
 import { lineClass } from './map.js';
@@ -72,7 +72,24 @@ export function click(element) {
   // A column of many runs opens onto the hours around it.
   else if (what === 'zoom') open.zoom = { from: Number(element.dataset.at) - 4 * HOUR, to: Number(element.dataset.at) + 5 * HOUR };
   else if (what === 'unzoom') open.zoom = undefined;
+  // These take away what was pressed: the keyboard goes to what stands for it now.
+  if (what === 'zoom') open.then = { chart: element.closest('svg').dataset.group, from: Number(element.dataset.at) };
+  else if (what === 'unzoom' || what === 'clear') open.then = { button: what === 'clear' ? '[data-do="trouble"]' : '[data-do="range"][aria-pressed="true"]' };
   ctx.render();
+}
+
+export function afterDraw(root) {
+  const then = open?.then;
+  if (!then) return;
+  open.then = undefined;
+  if (then.button) return void root.querySelector(then.button)?.focus();
+  const chart = [...root.querySelectorAll('svg[data-group]')].find((svg) => svg.dataset.group === then.chart);
+  const marks = [...(chart?.querySelectorAll('[data-mark]') || [])].sort((a, b) => Number(a.dataset.from) - Number(b.dataset.from));
+  const next = marks.find((mark) => Number(mark.dataset.from) >= then.from) || marks.at(-1);
+  if (!next) return void document.querySelector('[data-do="unzoom"]')?.focus();
+  open.focus.set(then.chart, next.dataset.mark);
+  for (const mark of marks) mark.setAttribute('tabindex', mark === next ? '0' : '-1');
+  next.focus();
 }
 
 /** Arrows walk the bars of one project, so it is a single stop for the Tab key. */

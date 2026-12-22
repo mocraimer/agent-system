@@ -106,10 +106,14 @@ function when_(names, draw) {
   return [stale(names), draw(...entries.map((entry) => entry.value))];
 }
 
+/** `below` is what was asked of a row, shown under it. */
 function table(key, heads, rows) {
   return h('div', { class: 'table-scroll', 'data-key': key, tabindex: 0 }, h('table', { class: 'records' },
     h('thead', null, h('tr', null, heads.map((head) => h('th', null, head)))),
-    h('tbody', null, rows.map((row) => h('tr', { 'data-key': row.key }, row.cells.map((cell) => h('td', null, cell)))))));
+    h('tbody', null, rows.flatMap((row) => [
+      h('tr', { 'data-key': row.key }, row.cells.map((cell) => h('td', null, cell))),
+      row.below ? h('tr', { 'data-key': `${row.key}-below` }, h('td', { colspan: heads.length }, row.below)) : null,
+    ]))));
 }
 
 /* ---------------------------------------------------------------- forms */
@@ -375,8 +379,9 @@ function limits() {
 
 /* ---------------------------------------------------------------- records */
 
-async function listFiles(id) {
-  files = { id, texts: new Map() };
+/** `row` shows them under the run's row, else they follow the form that asked. */
+async function listFiles(id, row = false) {
+  files = { id, row, reveal: true, texts: new Map() };
   ctx.render();
   const at = files;
   try {
@@ -394,6 +399,12 @@ function runFiles() {
   return h('div', { class: 'run-files', 'data-key': 'files', role: 'region', 'aria-label': `Files of ${files.id}` },
     h('p', null, h('b', { class: 'mono' }, files.id), files.list.length ? '' : ': no readable file was recorded.'),
     fileList(files.list, files.texts));
+}
+
+export function afterDraw(root) {
+  if (!files?.reveal || !(files.list || files.error)) return;
+  files.reveal = false;
+  root.querySelector('[data-key="files"]')?.scrollIntoView({ block: 'nearest' });
 }
 
 function items() {
@@ -432,16 +443,18 @@ function records() {
   const feedback = () => form('feedback', [['scorecardId', 'Scorecard ID'], ['verdict', 'Verdict', { options: ['accepted', 'rework-needed', 'rejected'] }], ['reason', 'Reason']], 'Record feedback',
     async ({ scorecardId, verdict, reason }) => ({ words: 'Recorded.', value: await post(`/api/scorecards/${encodeURIComponent(scorecardId)}/feedback`, { verdict, reason }) }));
   const byId = () => form('evidence', [['runId', 'Run ID', { placeholder: 'run_…' }]], 'List evidence', async ({ runId }) => { await listFiles(runId.trim()); });
+  const filesAt = (row) => (files && files.row === row ? runFiles() : null);
   return [
     block('items', 'Items', items()),
     block('loop', 'Loop runs', loopRuns()),
     block('coordinator', 'Coordinator runs', when_(['overview'], (overview) => (overview.status.runs.length ? table('runs', ['Run', 'Task', 'Runtime', 'Status', 'Authority', 'Observed settings', 'Files'],
       overview.status.runs.map(({ run }) => ({
         key: run.id,
+        below: files?.id === run.id ? filesAt(true) : null,
         cells: [h('span', { class: 'mono' }, run.id), run.taskId, run.runtime, state(run.status), `${run.authority.type}:${run.authority.id}@v${run.authority.version}`,
           `${run.settings.observed.model}/${run.settings.observed.effort}`, h('button', { type: 'button', class: 'link', 'data-do': 'files', 'data-run-id': run.id, 'aria-label': `Files of ${run.id}` }, 'files')],
-      }))) : nothing('No run recorded.'))), runFiles()),
-    block('evidence', 'Evidence and feedback', fold('evidence', 'List a run’s files by its ID', byId), fold('feedback', 'Record feedback on a scorecard', feedback)),
+      }))) : nothing('No run recorded.')))),
+    block('evidence', 'Evidence and feedback', fold('evidence', 'List a run’s files by its ID', byId), filesAt(false), fold('feedback', 'Record feedback on a scorecard', feedback)),
   ];
 }
 
@@ -457,7 +470,7 @@ export function click(element) {
   } else if (what === 'recover') return void recover();
   else if (what === 'refresh') return void readAll();
   else if (what === 'all') allItems = true;
-  else if (what === 'files') return void listFiles(element.dataset.runId);
+  else if (what === 'files') return void listFiles(element.dataset.runId, true);
   else if (what === 'file') return void toggleFile(files.texts, element.dataset).then(() => ctx.render());
   ctx.render();
 }

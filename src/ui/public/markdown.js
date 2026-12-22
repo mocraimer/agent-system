@@ -20,23 +20,29 @@ function link(url, children) {
   return named ? anchor : [anchor, h('span', { class: 'link-host', dir: 'ltr' }, ` (${host})`)];
 }
 
+/** Plain text of a paragraph: each of its line ends is a break. */
+const broken = (text) => text.split('\n').flatMap((part, i) => (i ? [h('br'), part] : [part]));
+
 function inline(text) {
   const out = [];
   let from = 0;
   for (const m of text.matchAll(INLINE)) {
-    if (m.index > from) out.push(text.slice(from, m.index));
-    if (m[2] !== undefined) out.push(h('code', null, m[2].replace(/^ (.*) $/, '$1')));
+    if (m.index > from) out.push(...broken(text.slice(from, m.index)));
+    // A code span may run over the end of a line, which in it is a space.
+    if (m[2] !== undefined) out.push(h('code', null, m[2].replace(/\n/g, ' ').replace(/^ (.*) $/, '$1')));
     else if (m[4] !== undefined) out.push(link(m[4], inline(m[3] || m[4])));
     else if (m[5] || m[6]) out.push(link(m[5] || m[6], m[5] || m[6]));
     else if (m[7] !== undefined) out.push(h('strong', null, inline(m[7])));
     else out.push(h('em', null, inline(m[8] ?? m[9])));
     from = m.index + m[0].length;
   }
-  if (from < text.length) out.push(text.slice(from));
+  if (from < text.length) out.push(...broken(text.slice(from)));
   return out;
 }
 
-const lines = (rows) => rows.flatMap((row, i) => (i ? [h('br'), ...inline(row)] : inline(row)));
+const lines = (rows) => inline(rows.join('\n'));
+/** Four spaces or a tab: outside a paragraph and a list, the start of a line of code. */
+const INDENTED = /^(?: {4}| {0,3}\t)/;
 const FENCE = /^\s*(```+|~~~+)\s*([\w+-]*)/;
 const HEADING = /^\s{0,3}(#{1,6})\s(.*)$/;
 const ITEM = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
@@ -85,12 +91,20 @@ function list(rows, start, depth) {
 function blocks(rows, depth = 0) {
   const out = [];
   let i = 0;
+  // Indented lines after a list are more of its last item, not code.
+  let listed = false;
   while (i < rows.length) {
     const row = rows[i];
     const fence = FENCE.exec(row);
     const heading = HEADING.exec(row);
+    if (row.trim() && !/^\s/.test(row)) listed = ITEM.test(row);
     if (!row.trim()) i++;
-    else if (fence) {
+    else if (!listed && INDENTED.test(row)) {
+      const code = [];
+      for (; i < rows.length && (INDENTED.test(rows[i]) || !rows[i].trim()); i++) code.push(rows[i].replace(INDENTED, ''));
+      while (!code.at(-1).trim()) code.pop();
+      out.push(h('pre', { dir: 'ltr', tabindex: 0 }, h('code', null, code.join('\n'))));
+    } else if (fence) {
       const code = [];
       for (i++; i < rows.length && !rows[i].trim().startsWith(fence[1]); i++) code.push(rows[i]);
       i++;
@@ -106,6 +120,7 @@ function blocks(rows, depth = 0) {
       for (; i < rows.length && QUOTE.test(rows[i]); i++) quoted.push(rows[i].replace(QUOTE, ''));
       out.push(h('blockquote', { dir: 'auto' }, blocks(quoted, depth + 1)));
     } else if (ITEM.test(row)) {
+      listed = true;
       const read = list(rows, i, depth);
       out.push(read.node);
       i = read.end;
@@ -136,24 +151,78 @@ function pastFence(text, from, fence) {
   return close.test(text) ? close.lastIndex : text.length;
 }
 
-/** Past the code span these backticks open, or past them alone when nothing on the line closes it. */
-function pastSpan(text, at, ticks) {
-  const runs = /`+|\n/g;
+/** A line that goes on no code span: blank, or the start of another block. */
+const ENDS = String.raw`[ \t]*(?:>[ \t]*)*(?:\n|$|#{1,6}[ \t]|${'```'}|~~~|(?:[-*+]|\d{1,3}[.)])[ \t]|(?:[-*_][ \t]*){3,}(?:\n|$))`;
+const RUNS_PLAIN = new RegExp(String.raw`${'`'}+|\n(?=${ENDS}|[ \t]{0,3}>)`, 'g');
+const RUNS_QUOTED = new RegExp(String.raw`${'`'}+|\n(?=${ENDS})`, 'g');
+
+/**
+ * Past the code span these backticks open, or past them alone when nothing closes it.
+ * A span runs on over the lines of its paragraph; a heading and a table row are one line.
+ */
+function pastSpan(text, at, ticks, line) {
+  const opening = text.slice(line, line + 40);
+  const quoted = /^[ \t]{0,3}>/.test(opening);
+  const runs = /^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]|\|)/.test(opening) ? /`+|\n/g : new RegExp(quoted ? RUNS_QUOTED : RUNS_PLAIN);
   runs.lastIndex = at + ticks;
   for (let run = runs.exec(text); run && run[0] !== '\n'; run = runs.exec(text)) if (run[0].length === ticks) return runs.lastIndex;
   return at + ticks;
+}
+
+/** Where the lines of indented code begin and end: what stands in them is words, a comment too. */
+function indentedCode(text) {
+  const found = [];
+  let at = 0;
+  // Whether a paragraph is open, which an indented line only goes on; whether a list is, whose items are indented.
+  let open = false;
+  let listed = false;
+  let quotes = 0;
+  let fence;
+  for (const line of text.split('\n')) {
+    const marks = /^(?:[ \t]{0,3}> ?)*/.exec(line)[0];
+    const body = line.slice(marks.length);
+    const depth = marks.split('>').length - 1;
+    if (depth > quotes) open = false;
+    quotes = depth;
+    const fenced = /^[ \t]*(```|~~~)/.exec(body);
+    if (fence) {
+      if (fenced?.[1] === fence) fence = undefined;
+      open = false;
+    } else if (!body.trim()) open = false;
+    else if (!open && (listed ? /^(?: {8}|\t\t)/ : INDENTED).test(body)) found.push({ from: at, to: at + line.length });
+    else if (fenced) { fence = fenced[1]; open = false; }
+    else if (HEADING.test(body) || RULE.test(body) || (body.trimStart().startsWith('<!--') && body.trimEnd().endsWith('-->'))) open = false;
+    else {
+      if (ITEM.test(body)) listed = true;
+      else if (!open && !/^\s/.test(body)) listed = false;
+      open = true;
+    }
+    at += line.length + 1;
+  }
+  return found;
 }
 
 /** Markers are comments for the loop and folding tags carry no words of their own. In code both are words like any other, and stay. */
 function uncomment(text) {
   const out = [];
   const marks = new RegExp(MARKS);
+  const code = indentedCode(text);
+  let block = 0;
+  // Where the line of the mark begins. Marks only move on, so each line end is looked for once.
+  let line = 0;
+  let end = text.indexOf('\n');
   let kept = 0;
   // One comment that never closes means no later one does.
   let open = false;
   for (let m = marks.exec(text); m; m = marks.exec(text)) {
-    if (m[1]) marks.lastIndex = pastFence(text, marks.lastIndex, m[1]);
-    else if (m[0][0] === '`') marks.lastIndex = pastSpan(text, m.index, m[0].length);
+    while (end >= 0 && end < m.index) {
+      line = end + 1;
+      end = text.indexOf('\n', line);
+    }
+    while (block < code.length && code[block].to <= m.index) block++;
+    if (block < code.length && code[block].from <= m.index) marks.lastIndex = code[block].to;
+    else if (m[1]) marks.lastIndex = pastFence(text, marks.lastIndex, m[1]);
+    else if (m[0][0] === '`') marks.lastIndex = pastSpan(text, m.index, m[0].length, line);
     else if (m[0] !== '<!--') {
       out.push(text.slice(kept, m.index), '\n');
       kept = marks.lastIndex;
