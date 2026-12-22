@@ -211,8 +211,9 @@ describe('the loop says only what its records show', () => {
     const current = { ...held, state: 'pass' as const, startedAt: minutesAgo(3), stage: 'assess', stageAt: minutesAgo(1) };
     const planning = loop({ loop: { armed, pid: 41, lastPass, current } });
     assert.deepEqual([planning.state, planning.passStartedAt, planning.stagesNow, planning.nextPassAt], ['in-pass', minutesAgo(3), ['assess'], undefined]);
+    // With runs in flight their stages are where the work is, not the last one the record took up.
     const beside = loop({ loop: { armed, pid: 41, current }, runs: [fact(run('shape', '#1'))] });
-    assert.deepEqual(beside.stagesNow, ['shape', 'assess']);
+    assert.deepEqual(beside.stagesNow, ['shape']);
     const waiting = loop({ loop: { armed, pid: 41, lastPass, current: { ...held, state: 'waiting', nextPassAt: minutesAgo(-2) } } });
     assert.deepEqual([waiting.state, waiting.passStartedAt, waiting.stagesNow, waiting.nextPassAt], ['between', undefined, [], minutesAgo(-2)]);
   });

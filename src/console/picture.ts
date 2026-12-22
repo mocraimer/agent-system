@@ -263,7 +263,8 @@ function loopPicture(input: ProjectInput): LoopPicture {
     state,
     ...(unreadable ? { error: unreadable } : {}),
     ...(pass?.startedAt ? { passStartedAt: pass.startedAt } : {}),
-    stagesNow: STAGES.map((s) => s.name).filter((s) => s === pass?.stage || running.some((f) => stageOf(f.run) === s)),
+    // The record names the last stage taken up, while runs of earlier ones may go on for hours.
+    stagesNow: STAGES.map((s) => s.name).filter((s) => (running.length > 0 ? running.some((f) => stageOf(f.run) === s) : s === pass?.stage)),
     ...(state === 'between' && nextPassAt ? { nextPassAt } : {}),
     ...(lastPass ? { lastPass: { endedAt: lastPass.endedAt, result: lastPass.classification, because: lastPass.because } } : {}),
     ...(stalled.length > 0

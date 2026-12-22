@@ -74,7 +74,7 @@ export interface LoopPicture {
   /** With `unknown`: the file that cannot be read. No stage is then shown as paused or not paused. */
   error?: string;
   passStartedAt?: string;
-  /** Stages with a run in flight, or the one the loop's record names. Several at once is normal. */
+  /** Stages with a run in flight, several at once being normal; with none in flight, the one the loop's record names. */
   stagesNow: StageName[];
   nextPassAt?: string;
   lastPass?: { endedAt: string; result: Classification; because: string };
