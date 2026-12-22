@@ -129,6 +129,24 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
     assert.equal(chore.proposed, undefined, `PR #${result.pr} is no longer a proposal`);
   });
 
+  it('shows no proposal for a pull request from a fork, whatever its branch is called', async () => {
+    const { commands, storePath } = await consoleOver();
+    await commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 5 });
+    // The repository has a branch of that name too, so reading it by name would find a policy.
+    git(target, 'fetch', '--quiet', 'origin');
+    git(target, 'push', '--quiet', 'origin', 'origin/console/stop-line-type-chore:refs/heads/improve/x');
+    const rename = (sameRepo: boolean): void => {
+      const file = JSON.parse(readFileSync(storePath, 'utf8')) as { pulls: Array<{ headRefName: string; sameRepo: boolean }> };
+      Object.assign(file.pulls[0]!, { headRefName: 'improve/x', sameRepo });
+      writeFileSync(storePath, JSON.stringify(file));
+    };
+    const proposed = async () => (await commands.view(FRESH)).policy.stopLines.find((r) => r.key === 'type:chore')!.proposed?.branch;
+    rename(false);
+    assert.equal(await proposed(), undefined);
+    rename(true);
+    assert.equal(await proposed(), 'improve/x');
+  });
+
   it('refuses a change to what the file already says, leaving no branch', async () => {
     const { commands } = await consoleOver();
     await assert.rejects(commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 4 }), ProposalRefused);
