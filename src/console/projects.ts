@@ -59,16 +59,9 @@ export type FromWorker =
 
 const slugSafe = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
 
-/** Armed repositories and the named ones, one per repository; a named path wins over the armed one. */
+/** The named repositories, then the armed ones, one per repository; a named path wins over the armed one. */
 export async function findProjects(named: ProjectSource[], armed: () => Promise<ArmedLoop[]> = listArmed): Promise<FoundProject[]> {
   const found = new Map<string, Omit<FoundProject, 'id'>>();
-  for (const loop of await armed()) {
-    const known = loop.slug.includes('/') && loop.slug !== loop.repoPath;
-    found.set(loop.slug.toLowerCase(), {
-      repoPath: loop.repoPath, repo: known ? loop.slug : '', name: basename(loop.slug),
-      ...(known ? {} : { error: `The armed checkout ${loop.repoPath} could not be read as a GitHub repository.` }),
-    });
-  }
   for (const source of named) {
     const repoPath = resolve(source.repoPath);
     const project = { ...source, repoPath };
@@ -78,6 +71,14 @@ export async function findProjects(named: ProjectSource[], armed: () => Promise<
     } catch (err) {
       found.set(repoPath, { ...project, repo: '', name: basename(repoPath), error: err instanceof Error ? err.message : String(err) });
     }
+  }
+  for (const loop of await armed()) {
+    if (found.has(loop.slug.toLowerCase())) continue;
+    const known = loop.slug.includes('/') && loop.slug !== loop.repoPath;
+    found.set(loop.slug.toLowerCase(), {
+      repoPath: loop.repoPath, repo: known ? loop.slug : '', name: basename(loop.slug),
+      ...(known ? {} : { error: `The armed checkout ${loop.repoPath} could not be read as a GitHub repository.` }),
+    });
   }
   const ids = new Set<string>();
   return [...found.values()].map((project) => {

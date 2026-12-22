@@ -59,12 +59,12 @@ describe('the projects of one console', () => {
       { repoPath: '/armed/heron', intervalSeconds: 900, slug: 'example-org/heron', unit: 'u2', legacy: false },
     ]);
     assert.deepEqual(found.map((f) => [f.id, f.repo, f.repoPath === named.repoPath]), [
-      ['larkspur', 'example-org/larkspur', true], ['heron', 'example-org/heron', false], ['larkspur-2', 'other-org/larkspur', false],
-      [found[3]!.id, '', false],
+      ['larkspur', 'example-org/larkspur', true], ['larkspur-2', 'other-org/larkspur', false], [found[2]!.id, '', false],
+      ['heron', 'example-org/heron', false],
     ]);
-    assert.match(found[3]!.error!, /git|origin/i);
-    const [bad] = start([found[3]!]);
-    assert.equal(bad!.failure(), found[3]!.error);
+    assert.match(found[2]!.error!, /git|origin/i);
+    const [bad] = start([found[2]!]);
+    assert.equal(bad!.failure(), found[2]!.error);
     await assert.rejects(bad!.console.view(), { name: 'ProjectUnavailable' });
   });
 
