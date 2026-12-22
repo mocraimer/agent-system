@@ -11,7 +11,8 @@ import type { Outcome } from '../core/outcome.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js';
 import type { Repo } from './git.js';
-import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from './github.js';
+import { NotWritten } from './github.js';
+import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun, WriteOptions } from './github.js';
 import type { TextHistory, TicketText } from './grant.js';
 import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL } from './labels.js';
 import type { LabelSubject } from './labels.js';
@@ -231,13 +232,14 @@ export class FakeStore implements Store {
   }
 
   viewerLogin(): Promise<LoopAccount> { return this.accountError ? Promise.reject(new Error(this.accountError)) : Promise.resolve(this.account); }
-  listOpenIssues(): Promise<Issue[]> { return Promise.resolve(this.issues.filter((i) => i.state === 'OPEN')); }
-  issue(n: number): Promise<Issue | undefined> { return Promise.resolve(this.issues.find((i) => i.number === n)); }
+  // Copies, as GitHub's answers are: what a test changes later is not what a stage read before.
+  listOpenIssues(): Promise<Issue[]> { return Promise.resolve(this.issues.filter((i) => i.state === 'OPEN').map((i) => structuredClone(i))); }
+  issue(n: number): Promise<Issue | undefined> { return Promise.resolve(structuredClone(this.issues.find((i) => i.number === n))); }
   issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> {
     const found = this.issues.find((i) => i.number === n);
     return Promise.resolve(found ? (found.state === 'OPEN' ? 'OPEN' : 'CLOSED') : 'UNKNOWN');
   }
-  comments(n: number): Promise<Comment[]> { return Promise.resolve([...(this.commentsBy.get(n) ?? [])]); }
+  comments(n: number): Promise<Comment[]> { return Promise.resolve(structuredClone(this.commentsBy.get(n) ?? [])); }
   /** Issues opened by someone outside the repository; every other issue counts as a collaborator's. */
   outsiders = new Set<number>();
   openedByCollaborator(n: number): Promise<boolean> { return Promise.resolve(!this.outsiders.has(n)); }
@@ -279,10 +281,10 @@ export class FakeStore implements Store {
   pullReviews(n: number): Promise<PullReview[]> {
     return this.reviewsError ? Promise.reject(new Error(this.reviewsError)) : Promise.resolve([...(this.pullReviewsBy.get(n) ?? [])]);
   }
-  listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN')); }
+  listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN').map((p) => structuredClone(p))); }
   pull(n: number): Promise<PullRequest> {
     const found = [...this.pulls, ...this.closedPulls].find((p) => p.number === n);
-    return found ? Promise.resolve(found) : Promise.reject(new Error(`no fixture pull request #${n}`));
+    return found ? Promise.resolve(structuredClone(found)) : Promise.reject(new Error(`no fixture pull request #${n}`));
   }
   pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve([...this.pulls, ...this.closedPulls].filter((p) => p.sameRepo && p.headRefName === branch)); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
@@ -304,11 +306,13 @@ export class FakeStore implements Store {
   runsForCommit(b: string, sha: string): Promise<Array<WorkflowRun & { workflow: string }>> { return Promise.resolve(this.runs.filter((r) => r.branch === b && r.headSha === sha)); }
   runJobs(): Promise<Array<{ name: string; conclusion: string | null }>> { return Promise.resolve([]); }
 
-  createComment(n: number, body: string): Promise<number> {
+  async createComment(n: number, body: string, how?: WriteOptions): Promise<number> {
+    if (how?.still && !await how.still()) throw new NotWritten('not written');
     this.writes.push({ kind: 'comment', target: n, body });
     return Promise.resolve(this.addComment(n, body, this.account).id);
   }
-  updateComment(id: number, body: string): Promise<void> {
+  async updateComment(id: number, body: string, how?: WriteOptions): Promise<void> {
+    if (how?.still && !await how.still()) throw new NotWritten('not written');
     this.writes.push({ kind: 'update-comment', target: id, body });
     for (const list of this.commentsBy.values()) for (const c of list) if (c.id === id) Object.assign(c, { body, editedAt: new Date().toISOString() });
     return Promise.resolve();

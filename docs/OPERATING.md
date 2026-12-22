@@ -1370,7 +1370,8 @@ run in flight.
   waits for the next pass when only another loop or a hand dispatch holds the grant, when another loop
   takes the freed slot first, or when a model already ran for the item;
 - a grant whose slots are all held by runs that never settled does not make anything wait. Those are runs
-  whose process was killed, or whose outcome is unknown. The refusal names each one and what settles it.
+  whose process was killed, whose outcome is unknown, or that another host started, so that this one cannot see
+  whether they still run. A renamed machine is such a host to its own earlier runs. The refusal names each one and what settles it.
   Until then a review moves to its next reviewer, and other work is blocked. What settles a run depends on
   where it ran:
 
@@ -1383,6 +1384,13 @@ run in flight.
 - a stage that only waits for a busy grant is `waiting`, never stalled: the run that holds it is alive and will end;
 - `a run for this subject is in flight` means an earlier stage of this pass is still working that pull
   request or ticket. The next pass looks again.
+
+**Taking work back while it waits.** An item can wait an hour for its turn. When it comes, and before it claims,
+posts or starts anything, the stage reads the ticket or pull request again. It starts nothing where a person
+closed it, put `HUMAN` on it, or lowered its stop-line, and nothing on a ticket whose labels, assignees, text or
+grant changed at all. Taking `auto` off a queued ticket is therefore enough to stop it. The pass log says
+`not started:` with the reason, and the next pass plans the item as it then is. What GitHub does not answer about
+is not started either. A run that has started goes on: `agentsys status` finds it.
 
 The pass writes its results, labels and status comments after its last run has ended, in the order it
 planned them. A long run therefore delays the labels of the runs that finished before it. Reviews, fixes and
@@ -1403,7 +1411,8 @@ for GitHub's rate limit to end; what that loop was waiting to post is on disk by
 **When GitHub limits the loop's writes.** What a run produced, such as a review or a fix's reply, is tried
 again when GitHub turns it away for its rate limit: first after 2 seconds and then less often, for a little
 over an hour. So are status labels and fault issues. A shape proposal is tried again only while its ticket is
-still undecided, which the loop reads before each try. The log names each wait, what it is for and when it
+still undecided, which the loop reads before each try; while GitHub does not answer that, it waits too. If a
+person decided the ticket meanwhile, the pass log names the file that holds the draft. The log names each wait, what it is for and when it
 ends. A stop request ends the wait: the write is tried once more, and a write that first comes after the
 request is tried once. A write that acts on what the loop has just read is never tried again: a merge, a
 close, a ticket claim, `shaped` or `auto` on a ticket, a release pull request, or taking back your label. It fails at once, and the next pass
@@ -1433,6 +1442,8 @@ things changed with this feature all the same:
 - results, label answers and faults are recorded once the pass's last run has ended, not after each stage;
 - a stop request that arrives while a run is being set up keeps that run from starting;
 - a rate-limited result is tried again for up to an hour, and the pass waits for it;
+- each stage reads its ticket or pull request again right before it starts a run, and starts none on one that
+  changed;
 - a pass that cannot read one of its limits rows runs no stage. It still recovers earlier runs, and its fault
   names the row;
 - a git command that finds the clone locked by another is tried again;

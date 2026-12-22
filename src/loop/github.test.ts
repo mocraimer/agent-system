@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { PiAdapter } from '../adapters/pi.js';
-import { AT_ONCE, EVERY_PASS, GhStore, LOOP_WRITE_RETRIES_MS } from './github.js';
+import { AT_ONCE, EVERY_PASS, GhStore, LOOP_WRITE_RETRIES_MS, NotWritten } from './github.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, onPull, onTicket, STATUS_READY, STATUS_WORKING } from './labels.js';
 import { loopComment } from './markers.js';
 
@@ -561,19 +561,34 @@ console.log(now === 'ok' ? '77' : now.slice(1));
     await store.removeLabel(onPull(5), STATUS_WORKING);
   });
 
-  it('is asked about before each further try where it must not land late, and stays on disk when the answer is no', async () => {
+  it('is asked about before every try where it must not land late, and stays on disk when the answer is no', async () => {
     const store = new GhStore('owner/repo', { waitsMs: [1, 1, 1], keepIn: join(dir, 'unsent') });
-    const answers = [true, true];
+    const asks = (...answers: Array<boolean | string>) => ({ left: answers, still: () => { const a = answers.shift()!; return typeof a === 'string' ? Promise.reject(new Error(a)) : Promise.resolve(a); } });
+    const before = (): number => (existsSync(join(dir, 'calls.jsonl')) ? calls().length : 0);
+    const kept = (): number => (existsSync(join(dir, 'unsent')) ? readdirSync(join(dir, 'unsent')).length : 0);
+
     script('HTTP 429', 'HTTP 429', 'ok');
-    assert.equal(await store.createComment(5, loopComment({ text: 'a draft' }), { still: () => Promise.resolve(answers.shift()!) }), 77);
-    assert.deepEqual([calls().length, answers.length, readdirSync(join(dir, 'unsent')).length], [3, 0, 0]);
-    for (const still of [() => Promise.resolve(false), () => Promise.reject(new Error('unreadable'))]) {
-      script('HTTP 429', 'ok');
-      const before = calls().length;
-      await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), { still }), /429.*not tried again.*kept in .*unsent/s);
-      assert.equal(calls().length - before, 1);
-    }
-    assert.equal(readdirSync(join(dir, 'unsent')).length, 2);
+    const yes = asks(true, true, true);
+    assert.equal(await store.createComment(5, loopComment({ text: 'a draft' }), yes), 77);
+    assert.deepEqual([calls().length, yes.left.length, kept()], [3, 0, 0]);
+
+    // A change ends it: at once with nothing written or kept, or after a wait with the text on disk and named.
+    let at = before();
+    await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), asks(false)), (e: Error) => e instanceof NotWritten && e.kept === undefined);
+    assert.deepEqual([before() - at, kept()], [0, 0]);
+    script('HTTP 429', 'ok');
+    at = before();
+    await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), asks(true, false)), (e: Error) => e instanceof NotWritten && existsSync(e.kept!) && e.message.includes(e.kept!));
+    assert.deepEqual([before() - at, kept()], [1, 1]);
+
+    // A question that got no answer is asked again, for as long as a refused write is tried.
+    script('HTTP 429', 'ok');
+    at = before();
+    assert.equal(await store.createComment(5, loopComment({ text: 'a draft' }), asks('HTTP 429', true, 'HTTP 429', true)), 77);
+    assert.deepEqual([before() - at, kept()], [2, 1]);
+    at = before();
+    await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), asks('unreadable', 'unreadable', 'unreadable', 'unreadable')), /unreadable; .*kept in/s);
+    assert.deepEqual([before() - at, kept()], [0, 2]);
   });
 
   it('says in the log what waits and until when', async () => {

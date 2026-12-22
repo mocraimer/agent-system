@@ -17,7 +17,8 @@ import { tallyFindings } from '../../console/verdicts.js';
 import type { Comment, PullRequest } from '../github.js';
 import type { LoopAccount } from '../markers.js';
 import { reviewSummary } from '../review-comment.js';
-import type { Item, OperatorAsk, PassContext, StagePlan } from '../types.js';
+import { notRead, pullNow, withdrawn } from '../still-stands.js';
+import type { ActResult, Item, OperatorAsk, PassContext, StagePlan } from '../types.js';
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, onPull, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
@@ -200,11 +201,19 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
         try {
           const checkedOut = await ctx.repo.revParse(`origin/${pr.headRefName}`);
           if (checkedOut !== head) return { produced: false, summary: `the branch moved to ${short(checkedOut)} since the review; the next pass reviews it` };
-          const current = await ctx.store.pull(pr.number);
-          if (current.state !== 'OPEN' || current.headRefOid !== head) return { produced: false, summary: 'The PR changed before the fix started; read it again before dispatching.' };
+          const now = await pullNow(ctx, pr, stageRung.number);
+          if ('left' in now) return now.left;
+          const current = now.live;
+          if (current.headRefOid !== head) return { produced: false, summary: 'The PR changed before the fix started; read it again before dispatching.' };
           if (!instruction && !reviewMatchesBody(newest, current.body, true)) {
             return { produced: false, summary: 'The PR description changed since the review; re-review before fixing.' };
           }
+          const answered = await answeredSince(ctx, current, instruction);
+          if (answered) return answered;
+          const granted = ticketNumber === undefined ? {} : await grantedScope(ctx, plan, ticketNumber);
+          // An instruction needs no grant, but a run that was to get the ticket's text does not start without it.
+          if (granted.unread && (!instruction || scope !== undefined)) return notRead(`the grant of #${ticketNumber}`);
+          if (!instruction && (granted.refusal || granted.scope !== scope)) return withdrawn(`the grant of #${ticketNumber} stopped covering it${granted.refusal ? ` (${granted.refusal.reason})` : ''}`);
           const descriptionBeforeDigest = createHash('sha256').update(current.body).digest('hex');
           const out = outputPath(ctx, taskId);
           const result = await runModel(ctx, {
@@ -215,7 +224,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
             prompt: fixPrompt({
               repo: ctx.slug, pr: { number: pr.number, branch: pr.headRefName, base: ctx.base }, head,
               review: brief, outputPath: out, commitTrailer: `${modelTrailer(tier, 'fix')}\n${attemptTrailer}`,
-              ...(scope !== undefined ? { scope } : {}),
+              ...(granted.scope !== undefined ? { scope: granted.scope } : {}),
             }),
           });
           // A run that did not finish leaves no comment: a half-posted reply would
@@ -228,8 +237,8 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
             ({ blocked: next, causes: [...passedOver(picked.causes), stageCause(key, tier, next)] });
           const reply = readOutput(out, result);
           const localHead = await ctx.repo.revParse('HEAD', dir);
-          const answered = newHead === head;
-          if (answered) {
+          const unpushed = newHead === head;
+          if (unpushed) {
             // A run that pushed nothing can still have answered the findings, with
             // evidence rather than code. An answer judges them in the form the fix prompt
             // asks for; a reply that only says what it did, or what it is waiting on, is
@@ -269,7 +278,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           const commentId = await ctx.store.createComment(pr.number, loopComment({
             text: reply!,
             closing: [renderFixMarker({ round, from: head, to: newHead }), ...(instruction ? [renderAppliedMarker({ comment: instruction.id, head })] : [])],
-            signature: `fix round ${round}/${cap}${answered ? ', answered without a code change' : ''}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
+            signature: `fix round ${round}/${cap}${unpushed ? ', answered without a code change' : ''}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
           }));
           // Taken back once carried out, so the label is a single instruction
           // rather than a standing one the next pass would obey again.
@@ -285,7 +294,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           ctx.commands.recordLoop(taskId, {
             stage: 'fix', item: ref, workType: stopLine.workType, stopLine: stopLine.rung, head: newHead, round, wrote: `comment ${commentId}`,
           });
-          return { produced: true, summary: answered
+          return { produced: true, summary: unpushed
             ? `round ${round}: answered at ${short(head)} without a code change, reply comment ${commentId}; the next pass re-reviews this head`
             : `round ${round}: ${short(head)} → ${short(newHead)}, reply comment ${commentId}; the next pass reviews the new head` };
         } finally {
@@ -297,6 +306,20 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     plan.items.push(item);
   });
   return plan;
+}
+
+/** What a person said about the findings while the fix waited for its turn: they accepted them, or took back or rewrote what they had asked for. */
+async function answeredSince(ctx: PassContext, now: PullRequest, instruction: { id: number; body: string } | undefined): Promise<ActResult | undefined> {
+  const labels = now.labels ?? [];
+  const what = `PR #${now.number}`;
+  if (!instruction) return labels.includes(ACCEPT_FINDINGS_LABEL) ? withdrawn(`${what} got \`${ACCEPT_FINDINGS_LABEL}\``) : undefined;
+  if (!labels.includes(APPLY_COMMENT_LABEL)) return withdrawn(`${what} lost \`${APPLY_COMMENT_LABEL}\``);
+  try {
+    const comment = (await ctx.store.comments(now.number)).find((c) => c.id === instruction.id);
+    return comment?.body === instruction.body ? undefined : withdrawn(`the comment that asked for the fix of ${what} was changed or deleted`);
+  } catch (err) {
+    return notRead(`the comments of ${what}`, err);
+  }
 }
 
 /**

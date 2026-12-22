@@ -1,7 +1,7 @@
 import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { Choice, ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
-import { AT_ONCE } from '../github.js';
+import { AT_ONCE, NotWritten } from '../github.js';
 import type { Comment, Issue } from '../github.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, onTicket, SHAPED_LABEL } from '../labels.js';
 import { carries, loopComment, parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER, shapeFingerprint, wholeBody } from '../markers.js';
@@ -13,6 +13,7 @@ import type { ShapeGrants, Tier } from '../policy.js';
 import { shapePrompt, shapeReviewPrompt } from '../prompts.js';
 import { neverLabelled, TAKEN_OFF, takenOff } from '../grant.js';
 import type { TicketText } from '../grant.js';
+import { ticketChanged } from '../still-stands.js';
 import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
 
 /** Reviews that may run and give no usable verdict on one proposal before it goes to a person. */
@@ -124,16 +125,16 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
         } else {
           const picked = await chooseOption(ctx, request);
           if (!picked.tier) return noOption(picked);
+          const changed = await ticketChanged(ctx, issue);
+          if (changed) return changed;
           const shaped = await draftProposal(ctx, issue, { ...picked, tier: picked.tier }, taskId, stopLine.workType, stopLine.rung);
           if ('produced' in shaped) return shaped;
-          const now = await readAgain(ctx, issue.number, grants);
-          if ('produced' in now) return now;
-          // GitHub's rate limit can hold the draft back for an hour, in which a person may decide the ticket.
-          const later: { result?: ActResult } = {};
+          // A person may have decided the ticket while the run worked, or while GitHub's rate limit held the draft back.
+          const last: { answer?: Issue | ActResult } = {};
           const still = async (): Promise<boolean> => {
-            const again = await readAgain(ctx, issue.number, grants);
-            if ('produced' in again) later.result = again;
-            return later.result === undefined;
+            const now = last.answer = await readAgain(ctx, issue.number, grants);
+            if ('produced' in now && !now.decided) throw new Error(now.summary);
+            return !('produced' in now);
           };
           draft = fit(shaped.draft, DRAFT_CHARS);
           shapeState = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
@@ -142,8 +143,9 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
             if (proposal) await ctx.store.updateComment(proposal.id, body, { still });
             commentId = proposal?.id ?? await ctx.store.createComment(issue.number, body, { still });
           } catch (err) {
-            if (later.result) return later.result;
-            throw err;
+            if (!last.answer || !('produced' in last.answer)) throw err;
+            const kept = err instanceof NotWritten && err.kept ? `; the draft is kept in ${err.kept}` : '';
+            return { ...last.answer, summary: `${last.answer.summary}${kept}` };
           }
           ctx.commands.recordLoop(taskId, { stage: 'shape', item: ref, workType: stopLine.workType, stopLine: stopLine.rung, wrote: `comment ${commentId}` });
           const posted = `proposal ${proposal ? 'updated' : 'posted'} as comment ${commentId}, fingerprint ${short(fingerprint)}`;
@@ -231,6 +233,8 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   }
   const tier = picked.tier!;
   const reviewer = `${tier.model}·${tier.effort}`;
+  const changed = await ticketChanged(ctx, r.issue);
+  if (changed) return changed;
 
   const dir = worktreeDir(ctx, `shape-review-${r.issue.number}`);
   await ctx.repo.addWorktree(dir, ctx.policyRef);

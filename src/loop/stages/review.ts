@@ -18,6 +18,7 @@ import { reviewPrompt } from '../prompts.js';
 import { renderReviewComment, reviewNext, reviewSummary } from '../review-comment.js';
 import { newResultToken, parseReviewResult } from '../review-result.js';
 import type { ReviewResult } from '../review-result.js';
+import { pullNow } from '../still-stands.js';
 import type { ActResult, Fault, HeldBy, Item, PassContext, RetainedReview, StagePlan } from '../types.js';
 import { causeKey, passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
@@ -568,9 +569,6 @@ async function reviewOne(
   const head = pr.headRefOid;
   const body = pr.body;
   const bodyDigest = digestOf(body);
-  const unchanged = async (): Promise<boolean> => {
-    return stillAsReviewed(ctx, pr, { head, body });
-  };
   // Hold a reviewer's slot before any git or GitHub work: a review waiting on a busy grant
   // comes back here each time a run of that grant ends, and that must cost nothing.
   const spent = new Set(tiers.filter((t) => heldTier(ctx, t, taskBase) !== undefined));
@@ -589,7 +587,9 @@ async function reviewOne(
     /** The tiers that cannot run this review again by themselves: evidence, since the plan says who moves them. */
     const aside: BlockCause[] = [];
     for (const tier of tiers) {
-      if (!await unchanged()) {
+      const now = await pullNow(ctx, pr, rung(ctx.policy, 'reviewed').number);
+      if ('left' in now) return { ...now.left, faults };
+      if (now.live.headRefOid !== head || now.live.body !== body) {
         return { produced: false, summary: 'PR changed before review dispatch', blocked: 'description or head changed; review the current PR in a new pass',
           causes: [...passedOver([...aside, ...causes]), stageCause('the pull request changed before its review started', tier)], faults };
       }

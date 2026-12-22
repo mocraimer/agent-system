@@ -3,6 +3,7 @@ import { HUMAN_LABEL } from '../context.js';
 import { carries, CLOSE_WARNING_MARKER, DONE_MARKER, isClaimText, loopComment, loopText, loopWords, VERDICT_CLOSE_MARKER, wholeBody, writtenByLoop } from '../markers.js';
 import type { LoopWords } from '../markers.js';
 import { limit, optionalNumericLimit, resolveStopLine, rung } from '../policy.js';
+import { ticketChanged } from '../still-stands.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 
 /**
@@ -131,6 +132,12 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
     await planVerdictCloses(ctx, plan);
   }
 
+  // A close may wait behind other items' runs, and it is a ticket a person may have taken up since.
+  const tickets = new Map([...ctx.merged.map((m) => m.issue), ...ctx.issues].map((i) => [`#${i.number}`, i]));
+  for (const item of plan.items) {
+    const { act } = item;
+    if (act) item.act = async () => await ticketChanged(ctx, tickets.get(item.ref)!) ?? act();
+  }
   return plan;
 }
 

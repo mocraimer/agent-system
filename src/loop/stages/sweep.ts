@@ -9,7 +9,8 @@ import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import { resolveStopLine, rung, shapeGrants, stageOptions, sweepRunsPerPass } from '../policy.js';
 import { sweepPrompt } from '../prompts.js';
-import type { Item, PassContext, StagePlan } from '../types.js';
+import { notRead, ticketChanged, withdrawn } from '../still-stands.js';
+import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
 import { AT_ONCE } from '../github.js';
 import type { Issue } from '../github.js';
 import { acceptedShape } from './shape.js';
@@ -67,8 +68,7 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     if (shapeGrants(policy) === 'none' && !issue.labels.some((l) => l.startsWith('effort:'))) { skip('in no effort — the effort filter passes it over'); continue; }
     if (texts && !text) { skip('`auto` was removed since the pass began'); continue; }
     const standing = text ? grantStanding(text, await ctx.viewerLogin()) : { ok: false as const, reason: UNREAD };
-    const open: number[] = [];
-    for (const n of standing.ok ? rules.dependsOn(issue.body) : []) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);
+    const open = standing.ok ? await openDependencies(ctx, issue) : [];
     if (open.length > 0) { skip(`dependency open (${open.map((n) => `#${n}`).join(', ')})`); continue; }
 
     const comments = await ctx.loopComments(issue.number);
@@ -136,6 +136,8 @@ async function prepare(ctx: PassContext, chosen: Candidate): Promise<void> {
     const picked = await chooseOption(ctx, request);
     if (!picked.tier) return noOption(picked);
     const tier = picked.tier;
+    const left = await withdrawnGrant(ctx, issue);
+    if (left) return left;
     let claimId = chosen.claimId;
     let wroteClaim = false;
     let dispatched = false;
@@ -200,6 +202,33 @@ async function prepare(ctx: PassContext, chosen: Candidate): Promise<void> {
       await ctx.repo.removeWorktree(dir);
     }
   };
+}
+
+/** Why a ticket whose turn has come is not claimed after all: it, its grant or what it depends on is not as planned. */
+async function withdrawnGrant(ctx: PassContext, planned: Issue): Promise<ActResult | undefined> {
+  const changed = await ticketChanged(ctx, planned);
+  if (changed) return changed;
+  const ref = `#${planned.number}`;
+  let text;
+  try {
+    text = await ctx.store.ticketText(planned.number);
+  } catch (err) {
+    return notRead(`who changed ${ref}`, err);
+  }
+  // `auto` taken off and applied again covers another text, though every label reads the same.
+  const standing = text && grantStanding(text, await ctx.viewerLogin());
+  if (!text || !standing?.ok || text.title !== planned.title || text.body !== planned.body) {
+    return withdrawn(`the grant of ${ref} stopped covering it${standing && !standing.ok ? ` (${standing.reason})` : ''}`);
+  }
+  const open = await openDependencies(ctx, planned);
+  return open.length > 0 ? withdrawn(`${ref} came to wait on ${open.map((n) => `#${n}`).join(', ')}`) : undefined;
+}
+
+/** The tickets this one depends on that are not known to be closed. */
+async function openDependencies(ctx: PassContext, issue: Issue): Promise<number[]> {
+  const open: number[] = [];
+  for (const n of ctx.rules.dependsOn(issue.body)) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);
+  return open;
 }
 
 /** The granted tickets' text and history by number, or undefined, with a fault, when GitHub did not give them. */

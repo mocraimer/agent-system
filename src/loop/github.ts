@@ -169,10 +169,15 @@ export interface StoreReader {
  * acts on what was just read, such as claiming an open ticket, is made `AT_ONCE` or not at
  * all: an hour later the ticket may be someone else's, and the next pass reads it again.
  * What every pass writes anew, such as a status, is tried again but not kept on disk.
- * `still` is asked before each further try, for what a run produced but must not land once
- * things changed; anything but true ends the tries.
+ * `still` is asked before every try, for what a run produced but must not land once things changed.
+ * `false` ends the tries. An answer it could not get is not a no: it waits, as a refused write does.
  */
 export interface WriteOptions { retry?: boolean; keep?: boolean; still?: () => Promise<boolean> }
+/** A write the store gave up on, and the file that holds what it was to say, where there is one. */
+export class NotWritten extends Error {
+  override readonly name = 'NotWritten';
+  constructor(message: string, readonly kept?: string) { super(message); }
+}
 export const AT_ONCE: WriteOptions = { retry: false };
 export const EVERY_PASS: WriteOptions = { keep: false };
 
@@ -359,36 +364,44 @@ export class GhStore implements Store {
   private async write(what: string, args: string[], input?: string, how: WriteOptions = {}): Promise<string> {
     const { waitsMs, signal, log, keepIn } = this.limited ?? { waitsMs: [] };
     let kept: string | undefined;
+    const givenUp = (why: string, tries: number): NotWritten => {
+      log?.(`github: gave up on ${what} after ${tries} tries${kept ? `; what it was to say is kept in ${kept}` : ''}`);
+      return new NotWritten(`${why}${kept ? `; what it was to say is kept in ${kept}` : ''}`, kept);
+    };
     for (let tries = 0; ; tries++) {
       const last = how.retry === false || tries >= waitsMs.length || signal?.aborted === true;
-      try {
-        const out = await runGh(args, input);
-        if (kept) rmSync(kept, { force: true });
-        return out;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const limited = RATE_LIMITED.test(message);
-        if (limited && input !== undefined && keepIn !== undefined && how.retry !== false && how.keep !== false) {
-          try {
-            kept ??= keepUnsent(keepIn, { what, request: args, input });
-          } catch (e) {
-            log?.(`github: could not keep ${what} on disk while it waits: ${e instanceof Error ? e.message : String(e)}`);
-          }
-        }
-        if (!limited || last) {
-          if (!kept) throw err;
-          log?.(`github: gave up on ${what} after ${tries + 1} tries; what it was to say is kept in ${kept}`);
-          throw new Error(`${message}; what it was to say is kept in ${kept}`);
-        }
-        const wait = waitsMs[tries]!;
-        log?.(`github: rate limited on ${what}; trying again at ${new Date(Date.now() + wait).toISOString()} (try ${tries + 2} of ${waitsMs.length + 1})`);
-        await pause(wait, signal);
-        if (how.still && !await how.still().catch(() => false)) {
-          const why = `not tried again: what it was written for changed, or could not be read again${kept ? `; it is kept in ${kept}` : ''}`;
-          log?.(`github: gave up on ${what}, ${why}`);
-          throw new Error(`${message}; ${why}`);
+      let failed: unknown;
+      let limited: boolean;
+      const stands = how.still ? await how.still().catch((err: unknown) => { failed = err; return undefined; }) : true;
+      if (stands === false) throw givenUp(`${what} was not written: what it was for changed`, tries);
+      if (stands === undefined) {
+        // The limit covers reads too, so a question that got no answer waits as a refused write does.
+        limited = true;
+      } else {
+        try {
+          const out = await runGh(args, input);
+          if (kept) rmSync(kept, { force: true });
+          return out;
+        } catch (err) {
+          failed = err;
+          limited = RATE_LIMITED.test(err instanceof Error ? err.message : String(err));
         }
       }
+      const message = failed instanceof Error ? failed.message : String(failed);
+      if (limited && input !== undefined && keepIn !== undefined && how.retry !== false && how.keep !== false) {
+        try {
+          kept ??= keepUnsent(keepIn, { what, request: args, input });
+        } catch (e) {
+          log?.(`github: could not keep ${what} on disk while it waits: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (!limited || last) {
+        if (!kept) throw failed;
+        throw givenUp(message, tries + 1);
+      }
+      const wait = waitsMs[tries]!;
+      log?.(`github: ${stands === undefined ? `could not read whether ${what} is still wanted (${message})` : `rate limited on ${what}`}; trying again at ${new Date(Date.now() + wait).toISOString()} (try ${tries + 2} of ${waitsMs.length + 1})`);
+      await pause(wait, signal);
     }
   }
 

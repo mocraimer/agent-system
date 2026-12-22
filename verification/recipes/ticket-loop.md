@@ -63,7 +63,8 @@ together, and by two loops sharing a grant. No subject has two runs, or a run pl
 one changed. The recorded outcome is the same over 200 and more orders of runs ending. A stop lets runs in
 flight finish and starts no other, even one about to claim. Five runs at once go through the real pi and
 claude-local adapters onto stand-in binaries.
-A finished review whose result was lost is posted once, with no new run, while other reviews run. Tickets
+Work a person withdrew while it waited for its turn gets no claim, comment or run, at any stage, and what GitHub
+does not answer about waits for the next pass. A finished review whose result was lost is posted once, with no new run, while other reviews run. Tickets
 shaped together are each read again after their own run, and one a person decided gets nothing, however long a
 rate limit held its draft.
 The shared clone is changed by one git command at a time, also when every run fetches the same base. A result

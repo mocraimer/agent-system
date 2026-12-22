@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { listReservations } from '../core/admission.js';
 import { createGrant } from '../core/authority.js';
 import type { ActionId, GrantInput } from '../core/authority.js';
 import { authorizeDispatch } from '../core/authorize.js';
 import { writeFloor } from '../core/floor.js';
-import { listRuns } from '../core/run.js';
+import { getRun, listRuns, saveRun } from '../core/run.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import type { DispatchInput, DispatchResult } from '../adapters/types.js';
@@ -318,6 +320,28 @@ describe('a grant at its concurrency limit', () => {
       await elsewhere;
     });
   }
+
+  it('used up by a run of a host this one is not is refused, stalls, and keeps its slot and its record', async () => {
+    const id = grant('review', 1);
+    const dead = await killedDispatch('loop-review-pr90-x-t1');
+    // What a renamed machine finds: its own runs, under the name it had.
+    const run = getRun(dead)!;
+    saveRun({ ...run, dispatchOwner: { ...run.dispatchOwner!, host: 'old-name' } });
+    const held = [getRun(dead), listReservations()];
+
+    const r = rig(['| concurrent runs | 5 |']);
+    r.gate.open();
+    reviewable(r.store, 1);
+    const first = await runPass(r.deps, only('review'));
+    const told = result(first, 'review', 'PR #1').blocked!;
+    assert.match(told, new RegExp(`Grant ${id} already has 1 concurrent run\\(s\\); its limit is 1\\. .*${dead} \\(pi-local, running\\)`));
+    assert.match(told, /was started on the host old-name.*`agentsys recover` there or, if this machine was renamed, here under that name/);
+    const second = await runPass({ ...r.deps, commands: coordinatorCommands(() => r.pi) }, only('review'));
+    assert.deepEqual([first.classification === 'stalled', second.classification], [false, 'stalled']);
+    assert.match(second.faults.find((f) => f.kind === 'stalled')!.evidence, new RegExp(dead));
+    assert.deepEqual([r.pi.started.length, r.claude.started.length], [0, 0]);
+    assert.deepEqual([getRun(dead), listReservations()], held, 'neither freed nor settled');
+  });
 
   it('used up by a run whose loop was killed is refused, not waited on, and the refusal names the run and how to settle it', async () => {
     const id = grant('review', 1, { runtimes: ['pi-local'] });
@@ -786,6 +810,184 @@ describe('a write that acts on what was just read', () => {
     store.addPull({ number: 30, headRefName: 'feature/x', headRefOid: SHA('head-30'), isDraft: true, labels: ['accept-findings'] });
     await runPass(r.deps, only('sweep', 'review', 'close'));
     assert.deepEqual(Object.fromEntries(atOnce), { 20: false, 30: true, 50: true, 70: true });
+  });
+});
+
+describe('work that a person withdrew while it waited for its turn', () => {
+  /** Hold the first run until `change` is made, then let every run go. */
+  const meanwhile = async (r: Rig, stage: Parameters<typeof only>[0], change: () => void): ReturnType<typeof runPass> => {
+    const pass = runPass(r.deps, only(stage));
+    assert.equal((await r.gate.settled()).length, 1);
+    change();
+    r.gate.open();
+    return pass;
+  };
+  const one = <T extends { number: number }>(list: T[], n: number): T => list.find((x) => x.number === n)!;
+  const commented = (r: Rig, n: number): number => r.store.writes.filter((w) => w.kind === 'comment' && w.target === n).length;
+  const started = (r: Rig): string[] => [...r.pi.started, ...r.claude.started];
+
+  for (const [name, rows, slots, turns] of [
+    ['both rows missing', [], 5, 3], ['five at once and a grant of one', ['| concurrent runs | 5 |', '| sweep runs per pass | 7 |'], 1, 7],
+  ] as const) {
+    it(`gets no claim and no run in the sweep, with ${name}`, async () => {
+      const edited = { createdAt: '2026-01-01T00:00:00Z', openedBy: 'operator', openedByCollaborator: true, renames: [], events: [{ type: 'labeled' as const, label: 'auto', actor: 'operator', at: '2026-01-02T00:00:00Z' }],
+        edits: [{ at: '2026-01-03T00:00:00Z', editor: 'stranger' }] };
+      const ways: Array<[string, (r: Rig, n: number) => void, RegExp]> = [
+        ['auto taken off', (r, n) => { const i = one(r.store.issues, n); i.labels = i.labels.filter((l) => l !== 'auto'); }, /lost `auto`/],
+        ['closed', (r, n) => { one(r.store.issues, n).state = 'CLOSED'; }, /was closed/],
+        ['assigned', (r, n) => { one(r.store.issues, n).assignees.push('someone'); }, /was assigned to someone/],
+        ['HUMAN', (r, n) => { one(r.store.issues, n).labels.push('HUMAN'); }, /got `HUMAN`/],
+        ['text changed', (r, n) => { one(r.store.issues, n).body = 'something else'; }, /had its text changed/],
+        ['edited and put back', (r, n) => { r.store.histories.set(n, edited); }, /the grant of #\d+ stopped covering it .*changed by stranger/],
+        ['not readable', (r, n) => { const read = r.store.ticketText.bind(r.store); r.store.ticketText = (m) => (m === n ? Promise.reject(new Error('HTTP 502')) : read(m)); }, /could not be read again \(HTTP 502\)/],
+        ['gone', (r, n) => { const read = r.store.issue.bind(r.store); r.store.issue = (m) => (m === n ? Promise.resolve(undefined) : read(m)); }, /#\d+ could not be read again/],
+      ];
+      for (let at = 0; at < ways.length; at += turns - 1) {
+        const now = ways.slice(at, at + turns - 1);
+        box.cleanup();
+        box = sandbox();
+        writeFloor(FIXTURE_FLOOR);
+        grant('sweep', slots);
+        const r = rig([...rows]);
+        for (let n = 50; n < 50 + turns; n++) r.store.addIssue({ number: n, labels: ['type:chore', 'auto', 'shaped', 'effort:home'] });
+        const report = await meanwhile(r, 'sweep', () => now.forEach(([, change], i) => change(r, 51 + i)));
+        const others = Array.from({ length: turns - 1 - now.length }, (_, i) => `loop-sweep-${51 + now.length + i}`);
+        assert.deepEqual(started(r), ['loop-sweep-50', ...others], now.map(([way]) => way).join());
+        now.forEach(([way,, says], i) => {
+          const item = result(report, 'sweep', `#${51 + i}`);
+          assert.deepEqual([item.decision, commented(r, 51 + i)], ['skip', 0], way);
+          assert.match(item.result!, says, way);
+        });
+        assert.deepEqual(report.faults, []);
+      }
+    });
+  }
+
+  it('gets no review, no fix and no merge check', async () => {
+    const ways: Array<[string, (r: Rig, n: number) => void, RegExp]> = [
+      ['HUMAN', (r, n) => { one(r.store.pulls, n).labels = ['HUMAN']; }, /got `HUMAN`/],
+      ['HUMAN on the ticket', (r, n) => { one(r.store.issues, n).labels.push('HUMAN'); }, /got `HUMAN`/],
+      ['a lower stop-line', (r, n) => { one(r.store.issues, n).labels = ['effort:home', 'type:held']; }, /stop-line of PR #\d+ came down to 1/],
+      ['closed', (r, n) => { one(r.store.pulls, n).state = 'CLOSED'; }, /was closed/],
+      ['draft', (r, n) => { one(r.store.pulls, n).isDraft = true; }, /became a draft/],
+      ['pushed to', (r, n) => { one(r.store.pulls, n).headRefOid = SHA('another'); r.store.branchHeads.set(`ticket/${n}`, SHA('another')); }, /changed/],
+      ['not readable', (r, n) => { const read = r.store.pull.bind(r.store); r.store.pull = (m) => (m === n ? Promise.reject(new Error('HTTP 502')) : read(m)); }, /could not be read again \(HTTP 502\)/],
+    ];
+    for (const stage of ['review', 'fix', 'merge'] as const) for (const [way, change, says] of ways) {
+      box.cleanup();
+      box = sandbox();
+      writeFloor(FIXTURE_FLOOR);
+      grant(stage, 1);
+      const r = rig(['| concurrent runs | 5 |']);
+      r.deps.repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:chore` | 5 |', '| `type:held` | 1 |'], limitRows: ['| concurrent runs | 5 |'] }), { 'origin/ticket/1': SHA('head-1'), 'origin/ticket/2': SHA('head-2') });
+      reviewable(r.store, 1, 2);
+      for (const n of [1, 2]) {
+        r.store.addIssue({ number: n, labels: ['type:chore', 'effort:home'] });
+        if (stage !== 'review') r.store.addComment(n, signedReviewMarker({ sha: SHA(`head-${n}`), findings: stage === 'fix' ? 1 : 0, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY }));
+      }
+      const before = r.store.writes.length;
+      const report = await meanwhile(r, stage, () => change(r, 2));
+      assert.deepEqual(started(r).filter((t) => /pr2-/.test(t)), [], `${stage}, ${way}`);
+      assert.equal(started(r).length, 1, `${stage}, ${way}`);
+      assert.match(result(report, stage, 'PR #2').result!, says, `${stage}, ${way}`);
+      assert.deepEqual(r.store.writes.slice(before).filter((w) => w.target === 2), [], `${stage}, ${way}`);
+    }
+  });
+
+  it('gets no fix for findings a person answered, or an instruction they took back', async () => {
+    const ways: Array<[string, string[], (r: Rig, asked: number) => void, RegExp]> = [
+      ['findings accepted', [], (r) => { one(r.store.pulls, 2).labels!.push('accept-findings'); }, /got `accept-findings`/],
+      ['grant taken off', [], (r) => { const i = one(r.store.issues, 2); i.labels = i.labels.filter((l) => l !== 'auto'); }, /the grant of #2 stopped covering it/],
+      ['label taken back', ['apply-comment'], (r) => { one(r.store.pulls, 2).labels = []; }, /lost `apply-comment`/],
+      ['comment rewritten', ['apply-comment'], (r, asked) => { r.store.commentsBy.get(2)!.find((x) => x.id === asked)!.body = 'never mind'; }, /was changed or deleted/],
+    ];
+    for (const [way, labels, change, says] of ways) {
+      box.cleanup();
+      box = sandbox();
+      writeFloor(FIXTURE_FLOOR);
+      grant('fix', 1);
+      const r = rig(['| concurrent runs | 5 |']);
+      r.deps.repo = new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:chore` | 5 |'], limitRows: ['| concurrent runs | 5 |'] }), { 'origin/ticket/1': SHA('head-1'), 'origin/ticket/2': SHA('head-2') });
+      reviewable(r.store, 1, 2);
+      for (const n of [1, 2]) {
+        r.store.addIssue({ number: n, labels: ['type:chore', 'auto', 'effort:home'] });
+        r.store.addComment(n, signedReviewMarker({ sha: SHA(`head-${n}`), findings: 1, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY }));
+      }
+      one(r.store.pulls, 2).labels = [...labels];
+      const asked = r.store.addComment(2, 'Please rename it.').id;
+      for (const label of labels) r.store.setLabelActor(2, label, 'operator');
+      const report = await meanwhile(r, 'fix', () => change(r, asked));
+      assert.equal(started(r).length, 1, way);
+      assert.match(result(report, 'fix', 'PR #2').result!, says, way);
+    }
+  });
+
+  it('is not closed when a person takes the ticket up between the plan and its turn', async () => {
+    const r = rig([]);
+    for (const n of [1, 2]) {
+      r.store.addIssue({ number: n, labels: ['auto', 'effort:home'] });
+      r.store.closedPulls.push({ number: 100 + n, title: 't', headRefName: `ticket/${n}`, sameRepo: true, headRefOid: SHA('m'), baseRefName: 'dev', isDraft: false, body: '', author: 'operator', labels: [], state: 'MERGED', mergedAt: '2026-01-01T00:00:00Z' });
+    }
+    const close = r.store.closeIssue.bind(r.store);
+    r.store.closeIssue = (n, reason) => { one(r.store.issues, 2).labels.push('HUMAN'); return close(n, reason); };
+    const report = await runPass(r.deps, only('close'));
+    assert.deepEqual([one(r.store.issues, 1).state, one(r.store.issues, 2).state], ['CLOSED', 'OPEN']);
+    assert.match(result(report, 'close', '#2').result!, /got `HUMAN`/);
+    assert.equal(commented(r, 2), 0);
+  });
+
+  it('is not merged when a person takes it over while its check runs', async () => {
+    grant('merge', 1);
+    const r = rig([]);
+    r.pi.answer = r.claude.answer = (input) => {
+      writeFileSync(join(input.evidenceDir, 'claude-local-stdout.json'), JSON.stringify({ result: '## check-pr: PASS' }));
+      return undefined;
+    };
+    reviewable(r.store, 1);
+    r.store.addIssue({ number: 1, labels: ['type:chore', 'effort:home'] });
+    r.store.addComment(1, signedReviewMarker({ sha: SHA('head-1'), findings: 0, independent: true, reviewer: 'x', bodyDigest: EMPTY_BODY }));
+    const report = await meanwhile(r, 'merge', () => { one(r.store.issues, 1).labels.push('HUMAN'); });
+    assert.match(result(report, 'merge', 'PR #1').result!, /^checked, not merged: .*got `HUMAN`/);
+    assert.deepEqual(r.store.writes, []);
+  });
+
+  it('gets no draft, no shape review and no assessment', async () => {
+    const taken = (r: Rig, n: number): void => { one(r.store.issues, n).labels.push('loop:needs-human'); };
+    grant('shape', 1);
+    const shape = rig(['| concurrent runs | 5 |']);
+    shape.deps.repo = new FakeRepo(fixtureStoreConfig({ limitRows: ['| concurrent runs | 5 |'] }).replace('| shape runs per pass | 1 |', '| shape runs per pass | 3 |'));
+    for (const n of [7, 8]) shape.store.addIssue({ number: n, body: 'unshaped', labels: ['effort:home'] });
+    const drafted = await meanwhile(shape, 'shape', () => taken(shape, 8));
+    assert.equal(started(shape).length, 1);
+    assert.match(result(drafted, 'shape', '#8').result!, /#8 got `loop:needs-human`/);
+    assert.equal(commented(shape, 8), 0);
+
+    grant('assess', 1);
+    const assess = rig(['| concurrent runs | 5 |']);
+    for (const [tracking, ticket, effort] of [[1, 11, 'home'], [2, 12, 'work']] as const) {
+      assess.store.addIssue({ number: tracking, labels: ['effort', `effort:${effort}`] });
+      assess.store.addIssue({ number: ticket, labels: [`effort:${effort}`] });
+    }
+    const assessed = await meanwhile(assess, 'assess', () => taken(assess, 12));
+    assert.equal(started(assess).length, 1);
+    assert.match(result(assessed, 'assess', '#2 (effort:work)').result!, /#12 got `loop:needs-human`/);
+    assert.equal(commented(assess, 2), 0);
+  });
+
+  it('keeps the label of a pull request GitHub did not give back, and shows the new one where a person took it over', async () => {
+    grant('review', 1);
+    const r = rig(['| concurrent runs | 5 |']);
+    reviewable(r.store, 1, 2, 3);
+    for (const p of r.store.pulls) p.labels = ['loop:working'];
+    const read = r.store.pull.bind(r.store);
+    const pass = runPass(r.deps, { dryRun: false });
+    await r.gate.settled();
+    r.store.pull = (n) => (n === 2 ? Promise.reject(new Error('HTTP 502')) : read(n));
+    one(r.store.pulls, 3).labels!.push('HUMAN');
+    r.gate.open();
+    await pass;
+    assert.deepEqual(one(r.store.pulls, 2).labels, ['loop:working']);
+    assert.deepEqual(one(r.store.pulls, 3).labels, ['HUMAN', 'loop:skipped']);
   });
 });
 

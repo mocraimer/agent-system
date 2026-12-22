@@ -534,8 +534,14 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       const plan = entry;
       if (!options.dryRun) {
         for (const item of plan.items) {
-          plan.faults.push(...(item.result?.faults ?? []));
-          if (item.result?.decided && item.decision.kind === 'dispatch') item.decision = { kind: 'skip', reason: item.decision.detail };
+          const { result } = item;
+          plan.faults.push(...(result?.faults ?? []));
+          if (item.decision.kind !== 'dispatch' || !(result?.decided || result?.unread)) continue;
+          item.decision = { kind: 'skip', reason: item.decision.detail, ...(result.owner ? { owner: result.owner } : {}) };
+          if (result.unread) (plan.unread ??= []).push(item.ref);
+          // With no status to give it, the pull request keeps the label and the comment it has.
+          const pull = /^PR #(\d+)/.exec(item.ref)?.[1];
+          if (pull && !result.owner) unplanned.add(Number(pull));
         }
         // After the items have acted: what an operator's label came to is told on the pull request.
         if (!deps.signal?.aborted) await answerAsks(ctx, plan);

@@ -9,6 +9,7 @@ import type { Sandbox } from '../core/testkit.js';
 import { isCollaborator } from './actor.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, SHAPED_LABEL } from './labels.js';
 import { parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER } from './markers.js';
+import { NotWritten } from './github.js';
 import { runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import { GRANT_RULE_HEADING, parseStoreConfig, PolicyError, shapeGrants } from './policy.js';
@@ -339,15 +340,43 @@ describe('the shape stage, when the store lets it grant', () => {
   });
 
   it('drafts again when the ticket could not be read back, and posts nothing then', async () => {
-    const t = setup('none', () => undefined);
+    const t = meanwhile('none', 'draft', (x) => { x.store.issue = () => Promise.resolve(undefined); });
     const issue = t.store.issue.bind(t.store);
-    t.store.issue = () => Promise.resolve(undefined);
+    const run = t.commands.onDispatch;
     const report = await t.pass();
     assert.deepEqual(t.store.writes.filter((w) => w.target === 9), []);
     assert.match(report.stages[0]!.items.find((i) => i.ref === '#9')!.result!, /could not be read again/);
     t.store.issue = issue;
+    t.commands.onDispatch = (input) => { const done = run(input); t.store.issue = issue; return done; };
     await t.pass();
     assert.match(t.proposal().body, /Do the thing/);
+  });
+
+  it('starts no review of a proposal whose ticket changed since the review was planned', async () => {
+    const t = setup('auto', () => undefined);
+    await t.pass();
+    const ran = t.commands.dispatched.length;
+    const issue = t.store.issue.bind(t.store);
+    t.store.issue = (n) => { if (n === 9) t.store.issues.find((i) => i.number === 9)!.title = 'another title'; return issue(n); };
+    const item = (await t.pass()).stages[0]!.items.find((i) => i.ref === '#9')!;
+    assert.match(item.result!, /not started: #9 had its text changed/);
+    assert.equal(t.commands.dispatched.length, ran);
+  });
+
+  it('names the file its draft is kept in when a person decided the ticket while GitHub held it back', async () => {
+    const t = setup('none', () => undefined);
+    t.store.createComment = async (_n, _body, how) => {
+      assert.equal(await how!.still!(), true);
+      const issue = t.store.issue.bind(t.store);
+      t.store.issue = () => Promise.resolve(undefined);
+      await assert.rejects(how!.still!(), /could not be read again/, 'no answer is not a no');
+      t.store.issue = issue;
+      t.store.issues.find((i) => i.number === 9)!.labels = [SHAPED_LABEL];
+      assert.equal(await how!.still!(), false);
+      throw new NotWritten('not written', '/state/unsent/draft.json');
+    };
+    const item = (await t.pass()).stages[0]!.items.find((i) => i.ref === '#9')!;
+    assert.match(item.result!, /got `shaped`.*nothing is posted; the draft is kept in \/state\/unsent\/draft\.json$/);
   });
 
   it('writes the proposal for the last time before it applies a label, so the label accepts what is there', async () => {

@@ -33,13 +33,19 @@ The store configuration's `concurrent runs` row sets how many model runs one loo
   up when its run completes or when a review moves on to a reviewer under another grant.
   An item a model already ran for never starts over. A replay trial waits where it stands; anything else waits
   for the next pass.
-- **Busy means a live process will free it.** A grant whose slots are all held by runs with no live
-  dispatcher, because their process died or their outcome is unknown, is refused, and the refusal names the
-  runs. Nothing in a pass will free it, so a review may move to its next reviewer. A run's record is read again
-  after its dispatcher was seen gone, because a run that ended in between also has none.
+- **Busy means a live process will free it.** A grant whose slots are all held by runs with no dispatcher
+  known to be live, because their process died, their outcome is unknown or another host started them, is
+  refused, and the refusal names the runs. Nothing in a pass will free it, so a review may move to its next
+  reviewer. A run's record is read again after its dispatcher was seen gone, because a run that ended in between
+  also has none.
 - **A subject has one run.** A pull request or ticket is held from the moment a run for it is planned until
   that run ends, and a pull request on `ticket/<n>` holds ticket `<n>` too. A later stage skips a subject held
   at any point while that stage was being planned, since the run may have changed what the stage had read.
+- **A planned item is read again when its turn comes.** It may have waited an hour, in which a person can
+  withdraw it. Once it holds its slot, and before it claims, posts or starts anything, its stage reads the
+  ticket or pull request again. Any change to a ticket's state, labels, assignees or text leaves it to the next
+  pass, which plans it as it then is; so does a pull request that closed, moved, became a draft, got `HUMAN` or
+  whose stop-line came down. An answer GitHub did not give is not a yes.
 - **Recording waits for the last run.** Results, faults, labels, status comments and the pass's
   classification are written after every run has ended, in plan order, so they never depend on which run ended
   first. What a stage itself posts, such as a review, is posted as its run ends.
