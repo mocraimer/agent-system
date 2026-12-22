@@ -373,7 +373,6 @@ async function feedRead(ctx: RequestContext, options: HandlerOptions): Promise<b
     return send(detail);
   }
   try {
-    if (rest === 'console/live') return send(await target.freshness());
     const how = readOptions(ctx.url.searchParams.get('refresh'));
     if (rest === 'console/view') return send(await target.view(how));
     if (rest === 'console/steer') return send(await target.steer(how));

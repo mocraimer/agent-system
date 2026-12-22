@@ -90,9 +90,9 @@ selection, focus, scroll position and what has been typed.
   live, so that item's evidence arrives after the rest of the screen. Checks made
   together share those reads.
 
-For a program, `/api/console/view`, `/steer` and `/inspect` carry `freshness`
-and take `refresh=wait` (answer from a read begun after the request) or
-`refresh=none` (read nothing). `/api/console/live` returns the freshness alone.
+For a program, `/api/projects/<id>/console/view`, `/steer` and `/inspect` carry
+`freshness` and take `refresh=wait` (answer from a read begun after the request)
+or `refresh=none` (read nothing).
 `agentsys console --repo <path> --print` waits for a read before it prints.
 
 ## The views

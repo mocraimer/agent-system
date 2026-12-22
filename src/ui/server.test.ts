@@ -356,7 +356,7 @@ describe('console routes act only through the console command layer', () => {
   it('refuses a project it was not started with, and never falls back to another', async () => {
     await startConsole();
     const current = await session();
-    for (const path of ['/api/projects/heron/console/view', '/api/projects/heron/console/live', '/api/projects/heron/runs/run_abc']) {
+    for (const path of ['/api/projects/heron/console/view', '/api/projects/heron/console/steer', '/api/projects/heron/runs/run_abc']) {
       const response = await request(path, { headers: { Cookie: current.cookie } });
       assert.equal(response.status, 404, path);
       assert.match(JSON.stringify(await response.json()), /unknown-project/, path);
@@ -378,13 +378,10 @@ describe('console routes act only through the console command layer', () => {
     assert.deepEqual(acted, ['larkspur', 'larkspur']);
   });
 
-  it('serves freshness without reading, and passes the browser only the choice of how fresh an answer must be', async () => {
+  it('passes the browser only the choice of how fresh an answer must be', async () => {
     await startConsole();
-    assert.equal((await request('/api/projects/larkspur/console/live')).status, 401);
     const current = await session();
     const get = (path: string) => request(path, { headers: { Cookie: current.cookie } });
-    assert.deepEqual(await (await get('/api/projects/larkspur/console/live')).json(), freshness);
-    assert.deepEqual(consoleReads, []);
     for (const path of ['/api/projects/larkspur/console/view', '/api/projects/larkspur/console/view?refresh=wait', '/api/projects/larkspur/console/steer?refresh=none', '/api/projects/larkspur/console/inspect?ref=%2312&refresh=none']) assert.equal((await get(path)).status, 200, path);
     assert.deepEqual(consoleReads, [['view', undefined], ['view', 'wait'], ['steer', 'none'], ['#12', 'none']]);
     assert.equal((await get('/api/projects/larkspur/console/view?refresh=never')).status, 422);
@@ -403,7 +400,7 @@ describe('console routes act only through the console command layer', () => {
 
   it('refuses every console route without a session, and every console write without the CSRF token', async () => {
     await startConsole();
-    for (const path of ['/api/projects/larkspur/console/view', '/api/projects/larkspur/console/steer', '/api/projects/larkspur/console/inspect?ref=%2312', '/api/projects/larkspur/console/live']) {
+    for (const path of ['/api/projects/larkspur/console/view', '/api/projects/larkspur/console/steer', '/api/projects/larkspur/console/inspect?ref=%2312']) {
       assert.equal((await request(path)).status, 401, path);
     }
     const current = await session();
