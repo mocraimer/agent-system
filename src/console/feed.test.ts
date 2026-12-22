@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -424,6 +424,14 @@ describe('an armed record that cannot be read, or whose checkout git cannot read
     assert.match((await armedStatus()).join('\n'), /armed\.json cannot be read[\s\S]*armed\.json cannot be read/);
   });
 
+  it('calls the loop of a project that stands for a damaged record unknown, and names the file', async () => {
+    const lone = put(armedPathFor('example-org/heron'), '{');
+    const found = await findProjects([{ repoPath: join(dir, 'nowhere') }]);
+    const feed = open({ projects: found.map((f) => new WorkerProject(f, consoleRecords)), watchMs: 20 });
+    const loops = projects(feed).map((p) => [p.name, p.loop.state, p.loop.error?.split(': ')[0], p.waiting]);
+    assert.deepEqual(loops, [['nowhere', 'unknown', join(dir, 'nowhere'), undefined], ['example-org_heron', 'unknown', lone, undefined]]);
+  });
+
   it('draws the picture without waiting for git, and gives git a limit', async () => {
     const asked: Array<number | undefined> = [];
     let answer = (): void => undefined;
@@ -481,4 +489,21 @@ describe('a usage file that cannot be read', () => {
       await until(() => picture(feed), (l) => l.windowsError === undefined && l.windows.length === 1, 5000);
     });
   }
+});
+
+describe('a project whose store has never been read', () => {
+  it('has no board, so it counts neither what waits nor what is off the line', async () => {
+    const source = world();
+    const good = readFileSync(source.storeFile);
+    const [found] = await findProjects([source], async () => []);
+    writeFileSync(source.storeFile, '{');
+    const feed = open({ projects: [new WorkerProject(found!, consoleRecords)], watchMs: 20, storeMs: 100, armed: async () => [] });
+    const project = (): LivePicture['projects'][number] => (feed.live() as LivePicture).projects[0]!;
+    const failed = await until(project, (p) => p.store.state === 'failed' && p.records === 'ready');
+    assert.deepEqual([failed.waiting, failed.offTheLine, failed.store.readAt], [undefined, undefined, undefined]);
+    // The stop line comes from the base branch, which was read.
+    assert.ok(failed.stopAfter);
+    writeFileSync(source.storeFile, good);
+    await until(project, (p) => p.waiting?.count === 1, 10_000);
+  });
 });
