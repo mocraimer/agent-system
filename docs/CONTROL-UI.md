@@ -41,6 +41,34 @@ The UI does not expose `init` or configuration writes. It derives the configured
 operator from trusted startup state; the browser cannot select an operator or pass
 `--as`.
 
+## How the console reads
+
+The server starts reading when it starts. A page or a request is answered at once
+from what was last read, while a new read runs behind it; the line under the
+navigation says how old the read is and whether another is running, and the page
+repaints when it ends. A repaint keeps the selection, focus, scroll position and
+what has been typed.
+
+- **Right after a start** the board comes from the saved snapshot, first without
+  the local runs and scorecards, then with them. It says it is saved and how old
+  it is, and derives no verdict from it, until a read of this process succeeds.
+- **Acting** (an inbox action, a frozen case, a policy proposal) does not rely on
+  what was shown: the server reads again, re-derives the decision token and
+  refuses on any difference, or when the base branch or the store cannot be read.
+- **A failed read** keeps the last good board, marks it stale with the error and
+  disables decisions, as below.
+- **Records** are kept in memory and only changed files are read again. A quiet
+  check looks at the two record directories and the runs still running.
+- **GitHub** is asked for the open issues and pull requests in full, and for the
+  closed items the records name in full only when their `updatedAt` moved since
+  the last good snapshot. A query that meets a 502, 503, 504 or a dropped
+  connection is asked once more; a write never is.
+
+For a program, `/api/console/view`, `/steer` and `/inspect` carry `freshness`
+and take `refresh=wait` (answer from a read begun after the request) or
+`refresh=none` (read nothing). `/api/console/live` returns the freshness alone.
+`agentsys console --repo <path> --print` waits for a read before it prints.
+
 ## The workspace views
 
 The header separates the current operator state from loop activity, with the last
@@ -199,5 +227,5 @@ when the server's session lifetime ends or the process stops. Stopping the UI do
 not cancel a vendor run. After restarting it, reload the UI and use the recovery
 control before starting another attempt. Durable run, job, reservation, and evidence
 records remain authoritative if the browser or UI process restarts; the last store
-snapshot is kept too, so a restarted console shows it with its age while GitHub is
-unreachable.
+snapshot is kept too, so a restarted console shows it with its age while it reads
+again, and while GitHub is unreachable.
