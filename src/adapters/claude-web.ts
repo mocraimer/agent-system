@@ -166,7 +166,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
     // is never confirmed: this runtime reports nothing back, so the snapshot
     // records `unknown` for what actually ran rather than echoing this.
     const resolved = resolveSettings(this.capabilities, input.settings, {
-      model: input.approvedTier?.model ?? 'claude-opus-5-5',
+      model: input.approvedTier?.model ?? 'claude-opus-5-6',
       effort: input.approvedTier?.effort ?? 'high',
     });
 

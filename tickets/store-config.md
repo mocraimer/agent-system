@@ -137,15 +137,15 @@ stage's review of its own proposal, run under the same grant on the family that 
 
 | Stage | Runtime | Model | Effort | Five-hour % | Weekly % |
 |---|---|---|---|---|---|
-| shape | claude-local | claude-opus-5-5 | xhigh | 6 | 2 |
+| shape | claude-local | claude-opus-5-6 | xhigh | 6 | 2 |
 | shape | pi-local | gpt-6.1-sol | max | 0 | 2 |
-| assess | claude-local | claude-sonnet-5-5 | high | 3 | 1 |
+| assess | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
 | assess | pi-local | gpt-6.1-terra | high | 0 | 1 |
-| sweep | claude-local | claude-sonnet-5-5 | high | 10 | 3 |
+| sweep | claude-local | claude-sonnet-5-6 | high | 10 | 3 |
 | sweep | pi-local | gpt-6.1-terra | high | 0 | 3 |
-| fix | claude-local | claude-sonnet-5-5 | high | 6 | 2 |
+| fix | claude-local | claude-sonnet-5-6 | high | 6 | 2 |
 | fix | pi-local | gpt-6.1-terra | high | 0 | 2 |
-| check | claude-local | claude-sonnet-5-5 | high | 2 | 1 |
+| check | claude-local | claude-sonnet-5-6 | high | 2 | 1 |
 | check | pi-local | gpt-6.1-terra | high | 0 | 1 |
 | shape-review | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
 | shape-review | pi-local | gpt-6.1-sol | high | 0 | 1 |
@@ -180,8 +180,8 @@ is the `claude` family, `pi-local` the `pi` family.
 |---|---|---|---|---|---|---|
 | claude | 1 | pi-local | gpt-6.1-sol | max | 0 | 3 |
 | claude | 2 | pi-local | gpt-6-luna | max | 0 | 2 |
-| claude | 3 | claude-local | claude-opus-5-5 | high | 4 | 1 |
-| pi | 1 | claude-local | claude-opus-5-5 | high | 4 | 1 |
+| claude | 3 | claude-local | claude-opus-5-6 | high | 4 | 1 |
+| pi | 1 | claude-local | claude-opus-5-6 | high | 4 | 1 |
 
 A same-family review runs only when no independent tier was reachable in that pass, is recorded
 `independent=no`, and does not reach rung 3.
