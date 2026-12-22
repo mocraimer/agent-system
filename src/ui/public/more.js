@@ -232,7 +232,7 @@ function startWork() {
       const active = status.runs.filter((entry) => entry.active).length;
       const open = jobs.jobs.filter((job) => job.state === 'open').length;
       const owed = jobs.jobs.reduce((n, job) => n + job.outstandingObligations.length, 0);
-      return h('ul', { class: 'tiles', 'data-key': 'tiles' }, tile('active', active, 'runs active'), tile('jobs', open, 'jobs open'), tile('owed', owed, 'obligations owed'));
+      return h('ul', { class: 'tiles', 'data-key': 'tiles' }, tile('active', active, active === 1 ? 'run active' : 'runs active'), tile('jobs', open, open === 1 ? 'job open' : 'jobs open'), tile('owed', owed, owed === 1 ? 'obligation owed' : 'obligations owed'));
     })),
     block('start', 'Start something',
       fold('dispatch', 'Dispatch an approved task', dispatch),
