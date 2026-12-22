@@ -227,6 +227,14 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     return { produced: true, summary: `review gave no usable verdict ${attempts} times; ${NEEDS_HUMAN_LABEL} applied, comment ${asked}` };
   }
 
+  // Two model runs separate reading the ticket from labelling it. An edit made meanwhile was read by
+  // neither, so nothing is labelled on it: the proposal stays pending, and the next pass works from the
+  // new text (a changed body is reshaped, a changed title reviewed again).
+  const now = await ctx.store.issue(r.issue.number);
+  if (!now || now.title !== r.issue.title || ctx.rules.issueBodyHash(now.body) !== r.fingerprint) {
+    return { produced: false, summary: 'the ticket changed while it was reviewed; nothing labelled, the next pass works from the new text' };
+  }
+
   if (verdict.blockers > 0 || verdict.blockerLines.length > 0 || verdict.questions.length > 0) {
     const asked = await askPerson(ctx, r.issue.number, verdict.blockerLines, verdict.questions, text);
     await write({ ...r.state, state: 'needs-human', labels: [NEEDS_HUMAN_LABEL], reviewer, independent }, text);

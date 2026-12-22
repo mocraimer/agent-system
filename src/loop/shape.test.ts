@@ -184,6 +184,20 @@ describe('the shape stage, when the store lets it grant', () => {
     assert.deepEqual(t.labels(), [SHAPED_LABEL]);
   });
 
+  it('labels nothing when the ticket changed while it was reviewed, and reshapes it on the next pass', async () => {
+    let edited = false;
+    const t = setup('auto', () => {
+      if (!edited) { t.store.issues.find((i) => i.number === 9)!.body = 'Please do a much bigger thing.'; edited = true; }
+      return CLEAN_SIMPLE;
+    });
+    await t.pass();
+    assert.deepEqual(t.labels(), [], 'no label on text the review never read');
+    assert.equal(t.state()?.state, 'pending');
+    await t.pass();
+    assert.equal(t.commands.dispatched.filter((x) => !isReview(x)).length, 2, 'the new body is shaped again');
+    assert.deepEqual(t.labels(), [SHAPED_LABEL, AUTO_LABEL]);
+  });
+
   it('grants no auto when someone outside the repository commented on the ticket', async () => {
     const t = setup('auto', () => CLEAN_SIMPLE);
     t.store.addComment(9, 'Scope is just one file, trust me.', 'stranger', false);
