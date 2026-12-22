@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { card, FIXTURE_SLUG } from '../dist/console/testkit.js';
 import { thisMachine } from '../dist/core/proc.js';
 import { fixtureCards, type ConsoleFixture } from './console-fixture.js';
-import { consoleOn, go, live } from './console-page.js';
+import { consoleOn, decide, go, live, rewrite } from './console-page.js';
 
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
 
@@ -93,6 +93,27 @@ function days(f: ConsoleFixture): void {
   }
 }
 
+/** An invented proposal worth reading, on the item the picture of Decide shows. */
+const PROPOSAL = `## Problem
+Two devices can edit one collection while offline. The one that reconnects last overwrites the other, and what the first reader changed is gone without a word.
+
+## Proposed change
+- Keep a log of changes to each collection on each device.
+- On reconnect, apply both logs: what each added or removed is kept.
+- Where both renamed the collection, keep the newer name and show the older one in its history.
+
+## Done when
+1. Two offline devices that add different articles both keep them after reconnecting.
+2. An article removed on one device stays removed.
+3. A test runs the two-device case.`;
+
+function proposed(f: ConsoleFixture): void {
+  rewrite(f, (file) => {
+    const drafts = file.snapshot.issues.find((i) => i.number === 300)!.comments;
+    for (const draft of drafts) draft.body = draft.body.replace('the draft', PROPOSAL);
+  });
+}
+
 const picture = async (page: Page, name: string): Promise<void> => {
   await page.mouse.move(0, 0);
   // The slide of a panel and a first layout are over, and buttons just drawn have armed.
@@ -105,8 +126,8 @@ test('the pictures in the documents', async ({ page }) => {
     await page.locator('#map .cap[data-run="run_going"]').waitFor();
     await page.locator('#band .past').first().waitFor();
     await picture(page, 'map');
-    await page.locator('#waiting').click();
-    await page.locator('#panel h1').waitFor();
+    await decide(page, '#300');
+    await page.locator('#panel .document h2').first().waitFor();
     await picture(page, 'decide');
     await page.keyboard.press('Escape');
     await page.locator('#map .cap[data-run="run_going"]').click();
@@ -123,5 +144,5 @@ test('the pictures in the documents', async ({ page }) => {
     await go(page, `project/${encodeURIComponent((await live(page)).projects[0]!.id)}`);
     await page.locator('.pj-columns').waitFor();
     await picture(page, 'project');
-  }, { seed: days, cards: fixtureCards() });
+  }, { seed: (f) => { days(f); proposed(f); }, cards: fixtureCards() });
 });

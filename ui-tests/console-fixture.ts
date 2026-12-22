@@ -269,7 +269,7 @@ export function crowdedRuns(f: ConsoleFixture): void {
   }
 }
 
-function runRecord(f: ConsoleFixture, id: string, loop: { stage: string; item: string } | undefined, startedAt: number, model: string, more: object): void {
+export function runRecord(f: ConsoleFixture, id: string, loop: { stage: string; item: string } | undefined, startedAt: number, model: string, more: object): void {
   mkdirSync(join(f.state, 'runs'), { recursive: true });
   const settings = { model, effort: 'low' };
   writeFileSync(join(f.state, 'runs', `${id}.json`), JSON.stringify({

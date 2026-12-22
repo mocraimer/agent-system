@@ -109,8 +109,10 @@ page says so, stops calling anything current, disables decisions and recovers by
 itself. An action is never cut off.
 
 What became of an action is said in a notice wherever you have gone since, with
-the item, run or stage it was about. A success goes by itself; a failure stays,
-with the reason, until you dismiss it. A button that has just appeared acts only
+the item, run or stage it was about; a decision's names its project too. Only the
+last success is shown, and it goes by itself; a failure stays, with the reason,
+until you dismiss it. A notice floats at the left of a wide screen, and takes a row
+of its own above an open panel on a narrower one. A button that has just appeared acts only
 after a moment, and the second click of a double click never acts, so that a
 click aimed at what stood there before does nothing.
 
@@ -268,7 +270,7 @@ The coordinator's controls, grouped by what you want to do:
 - **Limits and safety**: runtime readiness, subscription windows and policy, the
   paid-call allowance, required checks, versions.
 - **Records**: find any item, loop runs, coordinator runs and their evidence
-  files, scorecard feedback.
+  files (listed under the run), scorecard feedback.
 
 Each opens with a summary; raw answers are behind **Show raw**. A section says
 how old it is and is read again as things move (limits only when you ask, since

@@ -3,10 +3,10 @@
  * unseen, a failure nobody is told of, a claim that is no longer true, and text from GitHub that hides or hangs.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURE_SLUG, issue, proposal } from '../dist/console/testkit.js';
-import { emptyStore, gapAndRuns, lastPass, populatedStore, quickRuns } from './console-fixture.js';
+import { crowdedRuns, emptyStore, gapAndRuns, lastPass, populatedStore, quickRuns, runRecord, type ConsoleFixture } from './console-fixture.js';
 import { action, consoleOn, decide, go, reread, rewrite } from './console-page.js';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -500,7 +500,7 @@ test('on a short screen the evidence comes first, before the buttons that act on
 
 /* ---------------------------------------------------------------- the map's marks */
 
-test('flags read age then count, the stop-line stays in sight, and a capsule is tied to its station', async ({ page }) => {
+test('a count sits on its flag’s corner, the stop-line stays in sight, and a capsule is tied to its station', async ({ page }) => {
   const reason = 'no room left in the five-hour window';
   const pass = lastPass('idle-empty', 'no runnable work');
   pass.stages = [{ stage: 'fix', rung: 4, counts: { queue: 1, dispatched: 0, produced: 0, blocked: 1, waiting: 0 }, items: [{ ref: 'PR #679', decision: 'blocked', reason }] }] as typeof pass.stages;
@@ -513,16 +513,284 @@ test('flags read age then count, the stop-line stays in sight, and a capsule is 
         const stop = document.querySelector('#map .buffer rect')!.getBoundingClientRect();
         return barrier.right + 4 <= stop.left || barrier.left >= stop.right + 4;
       }), `the barrier stands clear of the stop-line at ${width}px`).toBe(true);
-      expect(await page.evaluate(() => [...document.querySelectorAll('#map .flag-head.tiny .flag-row, #map .flag-head.slim')]
-        .every((row) => {
-          const age = row.querySelector('.flag-age');
-          const count = row.querySelector('.flag-count');
-          return !age || !count || Boolean(age.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING);
-        })), `age stands before count at ${width}px`).toBe(true);
+      // Where count and age would stand side by side, the count sits on the flag's top right corner instead.
+      expect.soft(await page.evaluate(() => [...document.querySelectorAll('#map .flag')].filter((flag) => flag.querySelector('.flag-head.tiny, .flag-head.slim') && flag.querySelector('.flag-count'))
+        .every((flag) => {
+          const head = flag.querySelector('.flag-head')!.getBoundingClientRect();
+          const count = flag.querySelector('.flag-count')!.getBoundingClientRect();
+          return count.top < head.top && count.right > head.right && count.left < head.right;
+        })), `the count is on the corner at ${width}px`).toBe(true);
+      const [why, station] = await Promise.all(['#map .blocked-why', '#map [data-key="station-larkspur-fix"]'].map(async (mark) => (await page.locator(mark).boundingBox())!));
+      expect.soft(Math.abs(why!.x + why!.width / 2 - station!.x - station!.width / 2), `why it is blocked is under its station at ${width}px`).toBeLessThanOrEqual(2);
     }
     expect(await page.evaluate(() => {
       const cap = document.querySelector('#map .cap.on-line')!;
       return ['::before', '::after'].every((part) => getComputedStyle(cap, part).content !== 'none');
     })).toBe(true);
   }, { seed: gapAndRuns, pass });
+});
+
+/* ---------------------------------------------------------------- the last round */
+
+/** Where a notice and the open panel share a point of the screen. */
+const noticesOnPanel = (page: Page): Promise<boolean> => page.evaluate(() => {
+  const panel = document.querySelector('#panel')!.getBoundingClientRect();
+  return [...document.querySelectorAll('#notices .notice')].some((notice) => {
+    const box = notice.getBoundingClientRect();
+    const rows = document.querySelector('#notices')!.getBoundingClientRect();
+    const top = Math.max(box.top, rows.top);
+    const bottom = Math.min(box.bottom, rows.bottom);
+    return bottom > top && box.right > panel.left && box.left < panel.right && bottom > panel.top + 0.5 && top < panel.bottom;
+  });
+});
+
+test('only the last success is shown, and no notice covers the open panel', async ({ page }) => {
+  test.setTimeout(180_000);
+  await consoleOn(page, async () => {
+    await page.route('**/console/actions', (route) => route.fulfill({ json: { ok: true, data: { did: 'invented' } } }));
+    await page.locator('[data-act="pile"][data-stage="shape"]').first().click();
+    for (const [width, height] of [[400, 800], [720, 450], [1000, 800], [1200, 800], [1440, 900]] as const) {
+      await page.setViewportSize({ width, height });
+      await action(page, 'apply-shaped').click();
+      await action(page, 'apply-shaped').click();
+      await expect(page.locator('#notices [role="status"]'), `one success at ${width}px`).toHaveCount(1);
+      expect.soft(await noticesOnPanel(page), `a success covers the panel at ${width}px`).toBe(false);
+
+      await page.route('**/console/actions', (route) => route.fulfill({ status: 409, json: { ok: false, error: { code: 'changed', message: `INVENTED refusal at ${width}, long enough that the notice takes a second line on a phone` } } }));
+      await action(page, 'apply-shaped').click();
+      await expect(page.locator('#notices [role="alert"]').filter({ hasText: `at ${width},` })).toBeVisible();
+      await expect.poll(() => noticesOnPanel(page), `a failure covers the panel at ${width}x${height}`).toBe(false);
+      // A short sheet scrolls; wherever the title and the question are brought, nothing lies over them.
+      for (const part of ['#panel h1', '#panel .question', '#panel .refusal [data-do="refresh"], #panel .action-note [data-do="refresh"]']) {
+        const at = page.locator(part).first();
+        await at.scrollIntoViewIfNeeded();
+        expect.soft(await at.evaluate((node) => {
+          const box = node.getClientRects()[0]!;
+          return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }), `${part} is uncovered at ${width}x${height}`).toBe(true);
+      }
+      await page.unroute('**/console/actions');
+      await page.route('**/console/actions', (route) => route.fulfill({ json: { ok: true, data: { did: 'invented' } } }));
+      await page.locator('#panel .action-note [data-do="refresh"], #panel .refusal [data-do="refresh"]').first().click();
+    }
+  });
+});
+
+test('a decision’s notice names its project', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await page.route('**/console/actions', (route) => route.fulfill({ json: { ok: true, data: { did: 'invented' } } }));
+    await decide(page, '#301');
+    await action(page, 'apply-shaped').click();
+    await expect(page.locator('#notices')).toContainText('Approved #301 on larkspur');
+    await page.unroute('**/console/actions');
+    await page.route('**/console/actions', (route) => route.fulfill({ status: 409, json: { ok: false, error: { code: 'changed', message: 'INVENTED refusal' } } }));
+    await action(page, 'apply-shaped').click();
+    await expect(page.locator('#notices [role="alert"]')).toContainText(/Approve #\d+ on larkspur failed/);
+  });
+});
+
+/** What has the keyboard, in words a test can compare. */
+const focused = (page: Page): Promise<string> => page.evaluate(() => {
+  const at = document.activeElement as HTMLElement;
+  return [at.closest('#time-view') ? 'time' : at.closest('#panel') ? 'panel' : at.closest('header') ? 'header' : at.tagName.toLowerCase(), at.dataset.do, at.dataset.mark, at.getAttribute('aria-pressed')].filter(Boolean).join(' ');
+});
+
+test('Enter on “Stop run” leaves the keyboard on “Keep running”, and keeping it goes back', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await page.locator('[data-act="run"][data-run="run_going"]').first().click({ force: true });
+    const stop = page.locator('#panel [data-do="ask-stop"]');
+    await expect(stop).toBeEnabled();
+    await stop.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => focused(page)).toBe('panel keep');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => focused(page)).toBe('panel ask-stop');
+  }, { seed: gapAndRuns });
+});
+
+test('on Time the keyboard comes back to the bar, and goes to what replaced what was pressed', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    const bar = page.locator('#time-view .t-run[data-mark="run_going"]');
+    await bar.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#panel h1')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect.poll(() => focused(page)).toBe('time run_going');
+  }, { seed: gapAndRuns });
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    await page.locator('#time-view .t-column[tabindex="0"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#time-view [data-do="unzoom"]')).toBeVisible();
+    await expect.poll(() => focused(page)).toMatch(/^time( zoom)? (d\d+|run_crowd_\d+)$/);
+    await page.locator('#time-view [data-do="unzoom"]').focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => focused(page)).toBe('time range true');
+    await page.locator('#time-view [data-do="trouble"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#time-view [data-do="clear"]').focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => focused(page)).toBe('time trouble false');
+  }, { seed: crowdedRuns });
+});
+
+test('what GitHub shows in code, the page shows', async ({ page }) => {
+  await consoleOn(page, async () => {
+    const read = await page.evaluate(async () => {
+      const { markdown } = await import('/markdown.js' as string) as { markdown: (text: string) => Node[] };
+      const of = (source: string) => { const box = document.createElement('div'); box.append(...markdown(source)); return { text: box.textContent!, code: [...box.querySelectorAll('code')].map((c) => c.textContent).join('|') }; };
+      return {
+        span: of('Keep `the old\n<!-- DELETE THE BRANCH -->` as before.'),
+        quoted: of('> Keep `the old\n> <!-- DELETE QUOTED -->` as before.'),
+        indented: of('Run this:\n\n    <!-- DELETE INDENTED -->\n    echo done\n\nThen stop.'),
+        first: of('\t<!-- DELETE FIRST -->'),
+        marker: of('<!-- marker-one -->\nWords.\n    <!-- marker-two -->\n\n- an item\n\n    <!-- marker-three -->\n\na ` tick\n\n<!-- marker-four -->\n\nanother ` tick\n\n# a ` heading\n<!-- marker-five --> `'),
+        list: of('- an item\n\n    its second paragraph'),
+      };
+    });
+    expect.soft(read.span.code).toContain('DELETE THE BRANCH');
+    expect.soft(read.quoted.code).toContain('DELETE QUOTED');
+    expect.soft(read.indented.code).toBe('<!-- DELETE INDENTED -->\necho done');
+    expect.soft(read.first.code).toBe('<!-- DELETE FIRST -->');
+    expect.soft(read.marker.text).not.toContain('marker');
+    expect.soft(read.list.code).toBe('');
+  });
+});
+
+/** How a mark stands out from the page: the best of its fill, stroke, border and outline. */
+const contrast = (page: Page, selector: string): Promise<number> => page.locator(selector).first().evaluate((mark) => {
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+  const rgba = (colour: string): number[] => {
+    canvas.clearRect(0, 0, 1, 1);
+    canvas.fillStyle = colour;
+    canvas.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+    return [r!, g!, b!, a! / 255];
+  };
+  const ground = rgba(getComputedStyle(document.body).backgroundColor);
+  const light = (c: number[]) => c.slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i]!, 0);
+  const style = getComputedStyle(mark);
+  let opacity = 1;
+  for (let at: Element | null = mark; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
+  const paints: Array<[string, string]> = mark instanceof SVGElement
+    ? [[style.fill, style.fillOpacity], [style.stroke, style.strokeOpacity]]
+    : [[style.backgroundColor, '1'], [parseFloat(style.borderTopWidth) ? style.borderTopColor : 'transparent', '1'], [style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) ? style.outlineColor : 'transparent', '1']];
+  return Math.max(1, ...paints.filter(([colour]) => colour !== 'none' && !colour.startsWith('url')).map(([colour, alpha]) => {
+    const [r, g, b, a] = rgba(colour);
+    const over = a! * Number(alpha) * opacity;
+    const seen = [r!, g!, b!].map((v, i) => v * over + ground[i]! * (1 - over));
+    const [x, y] = [light(seen), light(ground)].sort((p, q) => q - p);
+    return (x! + 0.05) / (y! + 0.05);
+  }));
+});
+
+/** A finished, delivered sweep and passes that waited, within the last three hours. */
+function finishedAndWaiting(f: ConsoleFixture): void {
+  const at = Date.now() - 3_600_000;
+  const ended = new Date(at + 1_200_000).toISOString();
+  runRecord(f, 'run_delivered', { stage: 'sweep', item: '#636' }, at, 'model-sweep', { status: 'completed', endedAt: ended, timing: { dispatchStartedAt: new Date(at).toISOString(), providerEndedAt: ended }, delivery: { status: 'delivered', source: 'runtime', verifiedAt: ended } });
+  const dir = join(f.state, 'loop', FIXTURE_SLUG.replace(/[^A-Za-z0-9._-]+/g, '_'));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'passes.log'), [50, 40, 30].flatMap((ago, i) => [
+    `pass pass_${i} on ${FIXTURE_SLUG} started ${new Date(Date.now() - ago * 60_000).toISOString()}`,
+    `pass pass_${i}: waiting — waiting on a run`,
+  ]).join('\n') + '\n');
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`marks stand out from the ${theme} ground`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await consoleOn(page, async () => {
+      for (const mark of ['#band .past.confirmed', '#map .station.flagged i']) expect.soft(await contrast(page, mark), mark).toBeGreaterThanOrEqual(3);
+      await go(page, 'time');
+      for (const mark of ['#time-view .t-bar.confirmed', '#time-view .t-pass.p-waiting']) expect.soft(await contrast(page, mark), mark).toBeGreaterThanOrEqual(3);
+    }, { seed: finishedAndWaiting });
+    await consoleOn(page, async () => {
+      await go(page, 'time');
+      expect.soft(await contrast(page, '#time-view .t-column .done'), 'a column').toBeGreaterThanOrEqual(3);
+    }, { seed: crowdedRuns });
+  });
+}
+
+/**
+ * What is painted, which computed styles do not say under forced colours: of one element's picture,
+ * the colour most of it has, and how many of its pixels are far from the colour of the page.
+ */
+async function painted(page: Page, selector: string): Promise<{ most: string; drawn: number }> {
+  const shot = await page.locator(selector).first().screenshot();
+  const ground = await page.screenshot({ clip: { x: 0, y: 0, width: 1, height: 1 } });
+  return page.evaluate(async ([mark, corner]) => {
+    const read = async (png: string): Promise<Uint8ClampedArray> => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height).data;
+    };
+    const [pixels, page_] = [await read(mark!), await read(corner!)];
+    const counts = new Map<string, number>();
+    let drawn = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const colour = `${pixels[i]},${pixels[i + 1]},${pixels[i + 2]}`;
+      counts.set(colour, (counts.get(colour) || 0) + 1);
+      if (Math.abs(pixels[i]! - page_[0]!) + Math.abs(pixels[i + 1]! - page_[1]!) + Math.abs(pixels[i + 2]! - page_[2]!) > 60) drawn++;
+    }
+    return { most: [...counts].sort((a, b) => b[1] - a[1])[0]![0], drawn };
+  }, [shot.toString('base64'), ground.toString('base64')]);
+}
+
+test('forced colours keep the chosen apart, the swatches drawn and Approve outlined', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' });
+  await consoleOn(page, async () => {
+    const differ = async (chosen: string, other: string): Promise<void> => {
+      await page.mouse.move(0, 0);
+      expect.soft((await painted(page, chosen)).most, chosen).not.toBe((await painted(page, other)).most);
+    };
+    await go(page, 'time');
+    await expect(page.locator('.t-legend')).toBeVisible();
+    await differ('.views [aria-current]', '.views button:not([aria-current])');
+    await differ('.t-ranges [aria-pressed="true"]', '.t-ranges [aria-pressed="false"]');
+    await page.locator('[data-do="stage"]').first().click();
+    await differ('[data-do="stage"][aria-pressed="true"]', '[data-do="trouble"]');
+    for (const swatch of ['.past.confirmed', '.past.running', '.past.lost', '.key-pass', '.key-pass.p-waiting', '.key-pass.p-stalled', '.key-gap']) {
+      expect.soft((await painted(page, `.t-legend ${swatch}`)).drawn, swatch).toBeGreaterThan(8);
+    }
+    await go(page, 'more');
+    await differ('.more-head nav [aria-current]', '.more-head nav button:not([aria-current])');
+    await go(page, 'map');
+    await decide(page, '#301');
+    await expect(action(page, 'apply-shaped')).toBeEnabled();
+    // The colours at its middle row: an edge is something other than the ground at its very left.
+    const box = (await action(page, 'apply-shaped').boundingBox())!;
+    const edge = await page.screenshot({ clip: { x: box.x, y: box.y + box.height / 2, width: 3, height: 1 } });
+    const beside = await page.screenshot({ clip: { x: box.x - 5, y: box.y + box.height / 2, width: 3, height: 1 } });
+    expect.soft(edge.equals(beside), 'Approve has an edge').toBe(false);
+  }, { seed: gapAndRuns });
+});
+
+/** Forty runs, each with a file of evidence. */
+function runsWithFiles(f: ConsoleFixture): void {
+  for (let i = 0; i < 40; i++) {
+    runRecord(f, `run_files${i}`, { stage: 'sweep', item: '#636' }, Date.now() - (i + 1) * 3_600_000, 'model-sweep', { status: 'completed' });
+    mkdirSync(join(f.state, 'evidence', `run_files${i}`), { recursive: true });
+    writeFileSync(join(f.state, 'evidence', `run_files${i}`, 'claude-local-stdout.json'), '{"result":"invented"}');
+  }
+}
+
+test('the files of a run open where they were asked for', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await go(page, 'more/records');
+    const files = page.locator('#more-view [data-do="files"]').first();
+    await files.click();
+    const list = page.locator('#more-view .run-files');
+    await expect(list).toBeInViewport();
+    const [button, result] = [(await files.boundingBox())!, (await list.boundingBox())!];
+    expect(result.y).toBeGreaterThan(button.y);
+    expect(result.y - button.y).toBeLessThan(80);
+  }, { seed: runsWithFiles });
 });
