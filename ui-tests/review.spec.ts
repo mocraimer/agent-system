@@ -295,8 +295,12 @@ test('with the console gone, or the run unreadable, a run is as last read and no
     await expect(panel.locator('[data-do="ask-stop"]')).toBeVisible({ timeout: 30_000 });
 
     // The console stops answering at all.
+    const colours = (): Promise<string> => page.locator('body').evaluate((body) => `${getComputedStyle(body).color} on ${getComputedStyle(body).backgroundColor}`);
+    const before = await colours();
     await page.route('**/api/**', (route) => route.abort());
     await expect(page.locator('#offline')).toBeVisible({ timeout: 40_000 });
+    // Only the banner is in the colours of a failure, not the page under it.
+    expect(await colours()).toBe(before);
     await expect(panel.locator('.run-state')).toContainText('as last read');
     await expect(panel.locator('[data-do="ask-stop"]')).toHaveCount(0);
     await expect(panel.locator('.live-dot')).toHaveCount(0);

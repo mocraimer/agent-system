@@ -122,7 +122,7 @@
 .imp-project > header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; font-family: var(--cond); }
 .imp-project > header h2 { font: 700 22px var(--cond); }
 .imp-pause { min-height: 34px; padding: 0 12px; font-size: 14px; }
-.confirm-pause.in-improve { flex-basis: 100%; max-width: 24rem; }
+.confirm-pause.in-improve { flex-basis: 100%; }
 .imp-error { color: var(--bad-text); font-weight: 700; font-size: 14px; }
 .imp-paused { padding: 2px 10px; border-radius: 11px; background: var(--ink); color: var(--ground); font: 700 13px var(--cond); }
 .imp-stages { display: grid; gap: 16px 24px; align-items: start; }

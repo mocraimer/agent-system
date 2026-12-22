@@ -137,7 +137,7 @@ function header() {
 function banner() {
   const el = $('#offline');
   el.hidden = !offline();
-  document.body.classList.toggle('offline', !el.hidden);
+  document.body.classList.toggle('is-offline', !el.hidden);
   document.body.classList.toggle('panel-open', Boolean(panel()));
   if (el.hidden) return;
   el.textContent = `Console not answering${picture ? `. What is shown was read at ${clock(picture.at)} and may have changed` : ''}. Trying again.`;

@@ -81,8 +81,8 @@ a { color: var(--run); }
 
 .offline { flex: none; padding: 6px 16px; font-weight: 600; color: var(--bad-text); background: var(--bad-soft); }
 /* A panel starts under the banner; on a phone, where it takes the whole screen, the banner is held above it. */
-body.offline .side-panel { top: var(--offline-end); }
-@media (max-width: 700px) { body.offline.panel-open .offline { position: fixed; z-index: 35; top: 0; right: 0; left: 0; } }
+body.is-offline .side-panel { top: var(--offline-end); }
+@media (max-width: 700px) { body.is-offline.panel-open .offline { position: fixed; z-index: 35; top: 0; right: 0; left: 0; } }
 /* What became of an action: above everything, clear of the panel's buttons. */
 .notices { position: fixed; z-index: 50; bottom: 12px; left: 12px; display: flex; flex-direction: column; gap: 8px; width: min(420px, calc(100vw - 24px)); }
 .notices:empty { display: none; }
