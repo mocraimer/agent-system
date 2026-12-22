@@ -1,9 +1,12 @@
 /* The Run panel: one run, live or ended, against the past runs of its stage and model. */
-import { api, apiText, post, projectPath } from './api.js';
+import { api, post, projectPath } from './api.js';
+import { armed, fresh } from './arm.js';
 import { age, clock, h, initial, s, span } from './draw.js';
+import { evidenceUrl, fileList, toggleFile } from './files.js';
 import { freezeForm } from './forms.js';
 import { lineClass } from './map.js';
-import { ENDED_AWAY, endDot, glyph, PROVIDERS, spinner } from './marks.js';
+import { END_WORDS, ENDED_AWAY, endDot, glyph, PROVIDERS, spinner } from './marks.js';
+import * as notices from './notices.js';
 
 let ctx;
 let open;
@@ -14,7 +17,7 @@ export const selected = () => (open ? { project: open.project } : undefined);
 export function close() { open = undefined; }
 
 export function show({ project, run }) {
-  open = { project, run, files: new Map(), focusTitle: true };
+  open = { project, run, texts: new Map(), shown: fresh(), focusTitle: true };
   void read();
 }
 
@@ -32,28 +35,28 @@ async function read() {
   if (open === at) ctx.render();
 }
 
-/** Each poll while a run is still going reads it again. */
+/** Each poll while a run is still going reads it again, and after a read that failed. */
 export function polled() {
-  if (open && (!open.detail || open.detail.end === 'running')) void read();
+  if (open && (!open.detail || open.error || open.detail.end === 'running')) void read();
 }
 
 async function send(kind) {
   const at = open;
   if (at.busy) return;
-  at.busy = true;
+  at.busy = kind;
+  at.refused = undefined;
   ctx.render();
   try {
     const result = await post(projectPath(at.project, `console/runs/${encodeURIComponent(at.run)}/${kind}`));
-    at.result = kind === 'stop'
+    notices.done(kind === 'stop'
       ? `Stopped ${at.run} (${result.data.taskId}), recorded as stopped by ${result.data.stoppedBy}`
-      : `Redispatch of ${at.run} started (${result.id})`;
-    ctx.say(at.result);
+      : `Dispatched ${at.run} again (${result.id})`);
     void ctx.poll();
   } catch (error) {
-    at.result = undefined;
     at.refused = error.message;
+    notices.failed(`${kind === 'stop' ? 'Stopping' : 'Dispatching again'} ${at.run}`, error.message);
   }
-  at.busy = false;
+  at.busy = undefined;
   at.confirm = false;
   if (open === at) { await read(); ctx.render(); }
 }
@@ -63,17 +66,13 @@ export function click(element) {
   if (what === 'ask-stop') { open.confirm = true; open.refused = undefined; open.focusConfirm = true; }
   else if (what === 'keep') open.confirm = false;
   else if (what === 'stop' || what === 'redispatch') return void send(what);
-  else if (what === 'file') return void readFile(element.dataset.name);
+  else if (what === 'file') return void readFile(element.dataset);
   ctx.render();
 }
 
-async function readFile(name) {
+async function readFile(file) {
   const at = open;
-  if (at.files.has(name)) at.files.delete(name);
-  else {
-    try { at.files.set(name, await apiText(`/api/evidence/runs/${encodeURIComponent(at.run)}/${encodeURIComponent(name)}`)); }
-    catch (error) { at.files.set(name, error.message); }
-  }
+  await toggleFile(at.texts, file);
   if (open === at) ctx.render();
 }
 
@@ -89,8 +88,6 @@ export function afterDraw(root) {
 }
 
 /* ---------------------------------------------------------------- drawing */
-
-const END_WORDS = { running: 'running', confirmed: 'done and confirmed', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'end unknown' };
 
 /** One line when what was asked is what ran; a difference is marked. */
 function settings(run, running, now, old) {
@@ -135,11 +132,11 @@ function timeline(run, elapsed) {
   usual && x(usual) > W - 100 ? null : s('text', { class: 'edge-word end', x: W - 4, y: 93 }, span(longest)));
 }
 
-function pulse(run) {
+function pulse(run, old) {
   if (!run.pulse) return null;
   const max = Math.max(1, ...run.pulse.counts);
   return h('section', { 'data-key': 'pulse' },
-    h('h2', null, 'Activity', run.lastHeardAt ? h('span', { class: 'posted' }, `heard ${span(ctx.now() - Date.parse(run.lastHeardAt))} ago`) : null),
+    h('h2', null, 'Activity', run.lastHeardAt && !old ? h('span', { class: 'posted' }, `heard ${span(ctx.now() - Date.parse(run.lastHeardAt))} ago`) : null),
     h('div', { class: 'pulse', role: 'img', 'aria-label': `Events heard per ${span(run.pulse.sliceMs)}` },
       run.pulse.counts.map((n) => h('i', { class: n ? '' : 'none', style: n ? { height: `${Math.max(8, (n / max) * 100)}%` } : {} }))));
 }
@@ -160,15 +157,18 @@ export function draw() {
       : h('div', { class: 'loading', 'aria-label': 'Reading the run' }, h('i'), h('i'), h('i')))];
   }
   const running = run.end === 'running';
-  // From records that can no longer be read: that it was running is old news, and no time is counted on.
-  const old = project.records === 'failed' && (running || ENDED_AWAY.has(run.end));
+  // When it can no longer be read, that it was running is old news, and no time is counted on.
+  const unread = project.records === 'failed' ? 'run records can’t be read'
+    : ctx.offline() ? 'the console is not answering'
+      : open.error ? 'this run can’t be read again' : undefined;
+  const old = Boolean(unread) && (running || ENDED_AWAY.has(run.end));
   const ended = run.endedAt ? Date.parse(run.endedAt) : ctx.now();
   const elapsed = Math.max(0, ended - Date.parse(run.startedAt));
   // A run nobody knows the end of has no duration to draw: its age is what is known.
   const away = old || ENDED_AWAY.has(running ? run.state : run.end);
   const over = !away && run.usual && elapsed - run.usual.ms >= 60_000 ? `${span(elapsed - run.usual.ms)} over usual` : undefined;
   const state = !running ? END_WORDS[run.end]
-    : old && running ? 'as last read: run records can’t be read'
+    : old && running ? `as last read: ${unread}`
     : run.state === 'quiet' ? `quiet${run.lastHeardAt ? ` for ${span(ctx.now() - Date.parse(run.lastHeardAt))}` : ''}`
       : run.state === 'lost' ? 'lost: its dispatcher is gone' : run.state === 'uncertain' ? 'end unknown' : 'running';
 
@@ -182,32 +182,36 @@ export function draw() {
     away ? null : h('div', { 'data-key': 'timeline' }, timeline(run, elapsed)),
     !away && run.past?.length ? h('p', { class: 'legend-line', 'data-key': 'legend' }, `${run.past.length} past runs of this stage and model, one dot each`) : null,
     running && run.state === 'no-steps' ? h('p', { class: 'note', 'data-key': 'nosteps' }, 'This runtime reports nothing until it ends.') : null,
-    pulse(run),
-    run.doing ? h('p', { class: 'doing', 'data-key': 'doing', dir: 'auto' }, running ? spinner('Working on this step') : null, run.doing) : null,
+    pulse(run, old),
+    run.doing ? h('p', { class: 'doing', 'data-key': 'doing', dir: 'auto' }, running && !old ? spinner('Working on this step') : null, run.doing) : null,
     run.steps?.length ? h('ol', { class: 'steps', 'data-key': 'steps', 'aria-label': 'Last steps, newest first' },
       run.steps.map((step, i) => h('li', { 'data-key': `${step.at}-${i}` }, h('time', null, clock(step.at)), h('span', { dir: 'auto' }, step.what)))) : null,
     run.summary ? h('p', { class: 'summary', 'data-key': 'summary', dir: 'auto' }, run.summary) : null,
     settings(run, running, ctx.now(), old),
     run.files?.length ? h('section', { 'data-key': 'files' }, h('h2', null, 'Files'),
-      h('ul', { class: 'files' }, run.files.map((name) => h('li', { 'data-key': name },
-        h('button', { class: 'link', type: 'button', 'data-do': 'file', 'data-name': name, 'aria-expanded': open.files.has(name) ? 'true' : 'false' }, name),
-        open.files.has(name) ? h('pre', { class: 'output', tabindex: 0 }, open.files.get(name)) : null)))) : null,
+      fileList(run.files.map((name) => ({ name, url: evidenceUrl(run.id, name) })), open.texts)) : null,
     run.ref ? h('div', { class: 'more-about', 'data-key': 'about' },
       h('details', null, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project.id, { ref: run.ref }, run.id)))) : null);
 
+  // What can be done is offered only on a run that has just been read; the row arms afresh whenever its buttons change.
+  const offered = !old && !ctx.offline();
+  const asking = open.confirm && offered && run.canStop;
+  const row = `run ${open.shown} ${asking ? 'ask' : 'row'} ${Boolean(run.canStop)} ${Boolean(run.canRedispatch)}`;
+  const shut = Boolean(open.busy) || !armed(row);
+  const act = (cls, what, label) => h('button', { class: cls, type: 'button', 'data-key': what, 'data-do': what, 'data-once': true, disabled: shut }, label);
   const buttons = [];
-  if (open.confirm) {
+  if (asking) {
     buttons.push(h('p', { class: 'action-note', 'data-key': 'sure' }, 'Stop this run? It is recorded as stopped by you.'),
-      h('div', { class: 'action-row', 'data-key': 'confirm' },
-        h('button', { class: 'danger', type: 'button', 'data-key': 'stop', 'data-do': 'stop', disabled: open.busy }, 'Yes, stop it'),
-        h('button', { class: 'secondary', type: 'button', 'data-key': 'keep', 'data-do': 'keep' }, 'Keep running')));
-  } else if (!old && (run.canStop || run.canRedispatch)) {
-    buttons.push(h('div', { class: 'action-row', 'data-key': 'buttons' },
-      run.canStop ? h('button', { class: 'secondary danger-text', type: 'button', 'data-key': 'ask-stop', 'data-do': 'ask-stop' }, 'Stop run') : null,
-      run.canRedispatch ? h('button', { class: 'secondary', type: 'button', 'data-key': 'redispatch', 'data-do': 'redispatch', disabled: open.busy }, 'Re-dispatch') : null));
+      // “Keep running” stands where “Stop run” was.
+      h('div', { class: 'action-row', 'data-key': 'confirm', 'data-arm': row },
+        act('secondary', 'keep', 'Keep running'),
+        act('danger', 'stop', open.busy === 'stop' ? 'Stopping…' : 'Yes, stop it')));
+  } else if (offered && (run.canStop || run.canRedispatch)) {
+    buttons.push(h('div', { class: 'action-row', 'data-key': 'buttons', 'data-arm': row },
+      run.canStop ? act('secondary danger-text', 'ask-stop', 'Stop run') : null,
+      run.canRedispatch ? act('secondary', 'redispatch', open.busy === 'redispatch' ? 'Dispatching…' : 'Re-dispatch') : null));
   }
   const footer = [
-    open.result ? h('p', { class: 'said', 'data-key': 'result', role: 'status' }, open.result) : null,
     open.refused ? h('p', { class: 'refusal', 'data-key': 'refused', role: 'alert' }, `Refused, nothing changed: ${open.refused}`) : null,
     buttons,
   ].flat().filter(Boolean);

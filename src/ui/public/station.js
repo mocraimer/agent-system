@@ -1,8 +1,8 @@
 /* What a station holds, and pausing it. A small card beside the station. */
 /* global window */
-import { post, projectPath } from './api.js';
 import { age, clamp, h } from './draw.js';
 import { askWords, ENDED_AWAY, glyph, runFor, runName, runTimes, runWord, splitRuns } from './marks.js';
+import * as pause from './pause.js';
 
 let ctx;
 let open;
@@ -16,25 +16,6 @@ export function show({ project, stage }, anchor) {
 }
 export const opener = () => open?.opener;
 
-export async function click(element) {
-  if (element.dataset.do !== 'pause') return;
-  const at = open;
-  if (at.busy) return;
-  at.busy = true;
-  const paused = element.dataset.paused === 'true';
-  try {
-    await post(projectPath(at.project, `console/stages/${at.stage}/${paused ? 'resume' : 'pause'}`));
-    at.said = `${at.stage} ${paused ? 'resumed' : 'paused'}; the next pass reads it`;
-    ctx.say(at.said);
-    at.refused = undefined;
-    await ctx.poll();
-  } catch (error) {
-    at.refused = error.message;
-  }
-  at.busy = false;
-  if (open === at) ctx.render();
-}
-
 /** Runs no stage claims have a card of their own, without a station's controls. */
 const OTHER = { stage: 'other', does: 'Runs no stage claims, such as an approved task or a CI repair', queued: [], blocked: [] };
 
@@ -42,7 +23,7 @@ const itemLink = (project, ref) => h('button', { type: 'button', class: 'link', 
 
 /** The files a project's mark counts, as the console names them. */
 function damaged(project, place) {
-  return h('div', { class: 'pop', role: 'dialog', 'aria-label': `Damaged files on ${project.name}`, 'data-key': `${project.id}-damaged`, style: place },
+  return h('div', { class: 'pop', role: 'dialog', 'aria-label': `Damaged files on ${project.name}`, 'data-key': `${project.id}-damaged`, style: place, tabindex: -1 },
     h('h2', null, 'Left out', h('span', null, project.name)),
     h('p', { class: 'does' }, 'These files are damaged, so nothing they hold is shown.'),
     h('ul', { class: 'pop-files', tabindex: 0 }, project.damaged.map((path) => h('li', null, path))),
@@ -76,7 +57,7 @@ export function draw() {
     const list = st.runs.filter((run) => run.state === state && !shown.includes(run)).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     return list.length ? h('section', { class: 'pop-away', 'data-key': state, 'aria-label': `${list.length} ${word}` }, h('h3', null, `${list.length} ${word}`), list.map(runRow)) : null;
   });
-  return h('div', { class: 'pop', role: 'dialog', 'aria-label': `${st.stage} on ${project.name}`, 'data-key': `${project.id}-${st.stage}`, style: place },
+  return h('div', { class: 'pop', role: 'dialog', 'aria-label': `${st.stage} on ${project.name}`, 'data-key': `${project.id}-${st.stage}`, style: place, tabindex: -1 },
     h('h2', null, st.stage, h('span', null, project.name)),
     h('p', { class: 'does' }, st.does, st.beyondStop ? '. Past the stop-line: yours to do.' : ''),
     st.paused ? h('p', { class: 'pop-paused' }, `Paused by ${st.paused.by}, ${age(now - Date.parse(st.paused.at))} ago. Nothing new starts here.`) : null,
@@ -86,15 +67,17 @@ export function draw() {
     away,
     st.blocked.length ? h('ul', { class: 'pop-blocked', 'aria-label': 'Blocked' }, st.blocked.map((b) => h('li', null, itemLink(project, b.ref), h('span', { dir: 'auto' }, ` ${b.reason}`)))) : null,
     st.queued.length ? h('p', { class: 'pop-queued' }, h('b', null, 'Queued '), st.queued.slice(0, 12).flatMap((ref, i) => [i ? ', ' : '', itemLink(project, ref)]), st.queued.length > 12 ? ` and ${st.queued.length - 12} more` : '') : null,
-    open.said ? h('p', { class: 'said', role: 'status' }, open.said) : null,
-    open.refused ? h('p', { class: 'refusal', role: 'alert' }, open.refused) : null,
     project.loop.state === 'unknown' ? h('p', { class: 'pop-paused' },
       project.loop.error ? `Whether it is paused is not known: ${project.loop.error}.` : 'Whether it is paused is still being read.') : null,
-    st.stage === 'other' || project.loop.state === 'unknown' ? null : h('button', { class: 'secondary', type: 'button', 'data-key': 'pause', 'data-do': 'pause', 'data-paused': st.paused ? 'true' : 'false' }, st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`));
+    st.stage === 'other' || project.loop.state === 'unknown' ? null : [
+      h('button', { class: 'secondary', type: 'button', 'data-key': 'pause', ...pause.asks('station', project.id, st.stage, Boolean(st.paused)) }, st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`),
+      pause.confirm('station', project.id, st.stage),
+    ]);
 }
 
+/** The card itself takes the keyboard, not a button on it: a second Enter does nothing. */
 export function afterDraw(root) {
-  if (!open?.focus) return;
-  const first = root.querySelector('[data-do="pause"], .pop-run, .pop-files');
-  if (first) { open.focus = false; first.focus({ preventScroll: true }); }
+  if (!open?.focus || !root.firstElementChild) return;
+  open.focus = false;
+  root.firstElementChild.focus({ preventScroll: true });
 }

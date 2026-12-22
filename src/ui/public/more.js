@@ -5,9 +5,11 @@
  * "Show raw".
  */
 /* global window */
-import { api, apiText, operator, post, projectPath } from './api.js';
+import { api, operator, post, projectPath } from './api.js';
 import { age, clamp, h, keep } from './draw.js';
+import { fileList, toggleFile } from './files.js';
 import { drawGauges } from './gauges.js';
+import * as notices from './notices.js';
 
 const SECTIONS = [['start', 'Start work'], ['permissions', 'Permissions'], ['limits', 'Limits and safety'], ['records', 'Records']];
 /** What each section reads. Each read stands alone, so one that fails does not blank the rest. */
@@ -33,17 +35,21 @@ const opened = new Set();
 let filter = '';
 let allItems = false;
 let files;
-let said;
+/** The picture and the time at the last reading of the section. */
+let readRevision;
+let triedAt = 0;
 
 export function start(context) { ctx = context; }
 
 export function show(arg) {
   section = SECTIONS.some(([key]) => key === arg) ? arg : section;
-  said = undefined;
   void readAll();
 }
 
-export function polled() {}
+/** Once things have moved, what is on screen is read again. Not the limits: reading them asks the providers. */
+export function polled() {
+  if (section !== 'limits' && readRevision !== ctx.picture()?.revision && Date.now() - triedAt > 30_000) void readAll();
+}
 
 async function read(name, path) {
   const entry = (data[name] ||= {});
@@ -51,6 +57,7 @@ async function read(name, path) {
   try {
     entry.value = await api(path);
     entry.error = undefined;
+    entry.at = ctx.now();
   } catch (error) {
     entry.error = error.message;
   }
@@ -59,6 +66,8 @@ async function read(name, path) {
 }
 
 function readAll() {
+  readRevision = ctx.picture()?.revision;
+  triedAt = Date.now();
   const reads = Object.entries(READS[section]).map(([name, path]) => read(name, path));
   if (section === 'records') {
     for (const project of ctx.picture().projects) {
@@ -82,13 +91,19 @@ const when = (iso) => (iso ? `${age(ctx.now() - Date.parse(iso))} ago` : 'time n
 
 const block = (key, title, ...children) => h('section', { class: 'block', 'data-key': key, 'aria-label': title }, h('h2', null, title), ...children);
 
+/** Above what was read before a read that failed: why it failed, and how old what is shown is. */
+function stale(names) {
+  const failed = names.map((name) => data[name]).find((entry) => entry?.error && entry.value);
+  return failed ? h('p', { class: 'refusal', role: 'alert', 'data-key': 'stale' }, `Could not be read again: ${failed.error}. What is shown was read ${age(ctx.now() - failed.at)} ago.`) : null;
+}
+
 /** A block that waits for its reads: said so while it does, and said why if it cannot. */
 function when_(names, draw) {
   const entries = names.map((name) => data[name]);
   const failed = entries.find((entry) => entry?.error);
   if (failed && !entries.every((entry) => entry?.value)) return h('p', { class: 'refusal', role: 'alert', 'data-key': 'failed' }, `Not readable: ${failed.error}`);
   if (!entries.every((entry) => entry?.value)) return h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading' }, h('i'), h('i'));
-  return draw(...entries.map((entry) => entry.value));
+  return [stale(names), draw(...entries.map((entry) => entry.value))];
 }
 
 function table(key, heads, rows) {
@@ -122,10 +137,14 @@ function form(id, fields, button, submit, { note, extra } = {}) {
       try {
         const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value]));
         const answer = await submit(values, node, result);
-        if (answer) result.replaceChildren(h('p', { class: 'said' }, answer.words), raw(answer.value));
+        if (answer) {
+          result.replaceChildren(h('p', { class: 'said' }, answer.words), raw(answer.value));
+          notices.done(answer.words);
+        }
         void readAll();
       } catch (error) {
         result.replaceChildren(h('p', { class: 'refusal', role: 'alert' }, error.message));
+        notices.failed(button, error.message);
       }
       send.disabled = false;
     });
@@ -155,6 +174,7 @@ function follow(operation) {
       follow(await api(`/api/operations/${encodeURIComponent(operation.id)}`));
     } catch (error) {
       operations.set(operation.id, { ...operation, state: 'failed', error: error.message });
+      notices.failed(`${operation.kind} ${operation.id}`, error.message);
       ctx.render();
     }
   }, 500);
@@ -220,8 +240,7 @@ async function recover() {
   try {
     follow(await post('/api/recover'));
   } catch (error) {
-    said = { bad: true, words: error.message };
-    ctx.render();
+    notices.failed('Recovering unsettled work', error.message);
   }
 }
 
@@ -374,9 +393,7 @@ function runFiles() {
   if (!files.list) return h('div', { class: 'loading', 'data-key': 'files' }, h('i'));
   return h('div', { class: 'run-files', 'data-key': 'files', role: 'region', 'aria-label': `Files of ${files.id}` },
     h('p', null, h('b', { class: 'mono' }, files.id), files.list.length ? '' : ': no readable file was recorded.'),
-    h('ul', { class: 'files' }, files.list.map((file) => h('li', { 'data-key': file.name },
-      h('button', { type: 'button', class: 'link', 'data-do': 'text', 'data-name': file.name, 'data-url': file.url, 'aria-expanded': files.texts.has(file.name) ? 'true' : 'false' }, `${file.name} · ${file.bytes} bytes`),
-      files.texts.has(file.name) ? h('pre', { class: 'output', tabindex: 0 }, files.texts.get(file.name)) : null))));
+    fileList(files.list, files.texts));
 }
 
 function items() {
@@ -387,6 +404,7 @@ function items() {
   const exact = /^(pr ?)?#?(\d+)$/.exec(words);
   const named = exact && !found.some(({ item }) => item.ref.toLowerCase() === `${exact[1] ? 'pr ' : ''}#${exact[2]}`);
   return [
+    stale(ctx.picture().projects.map((p) => `view:${p.id}`)),
     h('input', { type: 'search', class: 'finder', 'data-key': 'finder', 'data-filter': true, 'aria-label': 'Find an item by number or title', placeholder: 'Find an item: #118, PR #120, or words of its title' }),
     // Any item of a store can be read, a merged pull request too, whether or not the list holds it.
     named ? h('p', { class: 'record-asks', 'data-key': 'asks' }, 'Read the record of ', ctx.picture().projects.map((p) => h('button', {
@@ -402,11 +420,12 @@ function items() {
 function loopRuns() {
   const rows = ctx.picture().projects.flatMap((project) => (data[`steer:${project.id}`]?.value?.runs || []).map((run) => ({ project, run })))
     .sort((a, b) => String(b.run.startedAt).localeCompare(String(a.run.startedAt)));
-  if (!rows.length) return nothing('No loop run recorded.');
-  return table('loop-runs', ['Run', 'Project', 'Task', 'Runtime', 'Status', 'Started'], rows.slice(0, 50).map(({ project, run }) => ({
+  const behind = stale(ctx.picture().projects.map((p) => `steer:${p.id}`));
+  if (!rows.length) return [behind, nothing('No loop run recorded.')];
+  return [behind, table('loop-runs', ['Run', 'Project', 'Task', 'Runtime', 'Status', 'Started'], rows.slice(0, 50).map(({ project, run }) => ({
     key: run.id,
     cells: [h('button', { type: 'button', class: 'link mono', 'data-act': 'run', 'data-project': project.id, 'data-run': run.id }, run.id), project.name, run.taskId, run.runtime, state(run.status), when(run.startedAt)],
-  })));
+  })))];
 }
 
 function records() {
@@ -439,11 +458,7 @@ export function click(element) {
   else if (what === 'refresh') return void readAll();
   else if (what === 'all') allItems = true;
   else if (what === 'files') return void listFiles(element.dataset.runId);
-  else if (what === 'text') {
-    const { name, url } = element.dataset;
-    if (files.texts.has(name)) files.texts.delete(name);
-    else return void apiText(url).catch((error) => error.message).then((text) => { files.texts.set(name, text); ctx.render(); });
-  }
+  else if (what === 'file') return void toggleFile(files.texts, element.dataset).then(() => ctx.render());
   ctx.render();
 }
 
@@ -457,14 +472,17 @@ export function input(element) {
 const DRAW = { start: startWork, permissions, limits, records };
 
 export function draw() {
+  // How old the section on screen is: its oldest read.
+  const names = [...Object.keys(READS[section]), ...(section === 'records' ? ctx.picture().projects.flatMap((p) => [`view:${p.id}`, `steer:${p.id}`]) : [])];
+  const oldest = Math.min(...names.map((name) => data[name]?.at).filter(Boolean));
   return [
     h('header', { class: 'more-head', 'data-key': 'head' },
       h('nav', { 'aria-label': 'What to do' }, SECTIONS.map(([key, label]) => h('button', {
         type: 'button', 'data-key': key, 'data-do': 'section', 'data-section': key, 'aria-current': key === section ? 'page' : undefined,
       }, label))),
       h('p', { class: 'dim' }, operator ? `Operator: ${operator}` : 'No operator configured: read-only until one is set up in the CLI'),
+      Number.isFinite(oldest) ? h('span', { class: 'dim', 'data-key': 'age' }, `Read ${age(ctx.now() - oldest)} ago`) : null,
       h('button', { type: 'button', class: 'secondary', 'data-key': 'refresh', 'data-do': 'refresh' }, 'Read again')),
-    said ? h('p', { class: `view-note${said.bad ? ' bad' : ''}`, 'data-key': 'said', role: 'status' }, said.words) : null,
     h('div', { class: `more-body ${section}`, 'data-key': section }, DRAW[section]()),
   ];
 }

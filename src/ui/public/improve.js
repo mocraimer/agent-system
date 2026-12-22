@@ -7,9 +7,9 @@
 import { api } from './api.js';
 import { age, clamp, h, HOUR, MINUTE, s, span } from './draw.js';
 import { lineClass } from './map.js';
-import { END_WORDS, itemNumber, PROVIDERS } from './marks.js';
+import * as pause from './pause.js';
+import { END_WORDS, itemNumber, PROVIDERS, shortModel, STAGES } from './marks.js';
 
-const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TOO_FEW = 5;
 /**
  * Marks of one plot stand in columns, so that none lies on another. A column holds
@@ -37,8 +37,14 @@ export function polled() {
   if (open && (open.error || (open.revision !== ctx.picture()?.revision && Date.now() - open.readAt > 20_000))) void read();
 }
 
-async function read() {
-  if (open.reading) return;
+/** The improve stage was paused or resumed. */
+export function changed() {
+  if (open) void read(true);
+}
+
+async function read(again = false) {
+  // A read already under way may have begun before what changed.
+  if (open.reading && !again) return;
   open.reading = true;
   open.revision = ctx.picture()?.revision;
   open.readAt = Date.now();
@@ -92,7 +98,6 @@ export function verdictMark(verdict, source, x, y, r = 4.4) {
 }
 const icon = (verdict, source) => s('svg', { class: 'vd-icon', width: 11, height: 11, viewBox: '0 0 11 11', 'aria-hidden': 'true' }, verdictMark(verdict, source, 5.5, 5.5, 4));
 
-const shortModel = (model) => String(model).replace(/^claude-/, '').replace(/-20\d{6}$/, '');
 const nameOf = (v) => [shortModel(v.model), v.effort].filter(Boolean).join(' · ');
 
 const TICKS = [MINUTE / 2, MINUTE, 3 * MINUTE, 10 * MINUTE, 30 * MINUTE, HOUR, 3 * HOUR, 10 * HOUR];
@@ -310,7 +315,12 @@ function block(picture, data, index, width) {
       data.error ? h('span', { class: 'imp-error', 'data-tip': data.error, role: 'status' }, filesUnread(data)) : null,
       recordsOf(picture, data.id) === 'failed' ? h('span', { class: 'imp-error', role: 'status' }, 'run records can’t be read') : null,
       data.paused ? h('span', { class: 'imp-paused', 'data-tip': `By ${data.paused.by}` }, `Improve paused ${age(ctx.now() - Date.parse(data.paused.at))} ago`) : null,
-      h('span', { class: 'dim' }, data.lastAt ? `last improved ${age(ctx.now() - Date.parse(data.lastAt))} ago` : '')),
+      h('span', { class: 'dim' }, data.lastAt ? `last improved ${age(ctx.now() - Date.parse(data.lastAt))} ago` : ''),
+      // With its files unread, whether it is paused is not known: neither is offered.
+      data.error || ctx.offline() ? null : [
+        h('button', { type: 'button', class: 'secondary imp-pause', 'data-key': 'pause', ...pause.asks('improve', data.id, 'improve', Boolean(data.paused)) }, data.paused ? 'Resume improve' : 'Pause improve'),
+        pause.confirm('improve', data.id, 'improve'),
+      ]),
     loose.map((p) => proposal(picture, data, p)),
     stages.length ? h('div', { class: 'imp-stages', 'data-key': 'stages', style: { 'grid-template-columns': `repeat(${columns}, ${column}px)` } },
       stages.map((st) => h('div', { class: 'imp-stage', 'data-key': st.stage },

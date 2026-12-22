@@ -7,7 +7,9 @@ import { api, post, projectPath } from './api.js';
 /* global window */
 import { age, clamp, h, HOUR, keep, s, span } from './draw.js';
 import { faultFlag, headRows, loopClass, otherRuns } from './map.js';
-import { askWords, capsuleFace, ENDED_AWAY, foldedMark, itemNumber, passStrip, runName, runTimes, spinner, splitRuns } from './marks.js';
+import * as notices from './notices.js';
+import * as pauses from './pause.js';
+import { askWords, capsuleFace, ENDED_AWAY, foldedMark, itemNumber, passStrip, runName, runTimes, shortModel, spinner, splitRuns } from './marks.js';
 
 let ctx;
 let open;
@@ -69,48 +71,26 @@ export async function click(element) {
     else at.expanded.add(stage);
   } else if (what === 'off') at.off = !at.off;
   // A person asked: the store itself is read now, not at its next turn.
-  else if (what === 'read-store') return void api(projectPath(at.id, 'console/view?refresh=wait')).then((view) => { at.view = view; void ctx.poll(); ctx.render(); }, (error) => { at.error = error.message; ctx.render(); });
-  else if (what === 'ask-pause') at.confirm = { stage: element.dataset.stage, focus: true };
-  else if (what === 'keep') at.confirm = undefined;
-  else if (what === 'pause') return pause(element.dataset.stage, element.dataset.paused === 'true');
+  else if (what === 'read-store') return void api(projectPath(at.id, 'console/view?refresh=wait')).then((view) => { at.view = view; void ctx.poll(); ctx.render(); }, (error) => { at.error = error.message; notices.failed(`Reading ${at.id} again`, error.message); ctx.render(); });
   else if (what === 'propose') propose(element.dataset.kind, element.dataset.row, element);
   else if (what === 'close-propose') at.form = undefined;
   ctx.render();
 }
 
-async function pause(stage, paused) {
-  const at = open;
-  if (at.busy) return;
-  at.busy = true;
-  ctx.render();
-  try {
-    await post(projectPath(at.id, `console/stages/${stage}/${paused ? 'resume' : 'pause'}`));
-    at.said = `${stage} ${paused ? 'resumed' : 'paused'}; the next pass reads it`;
-    ctx.say(at.said);
-    at.refused = undefined;
-    at.confirm = undefined;
-    await ctx.poll();
-  } catch (error) {
-    at.refused = { stage, message: error.message };
-  }
-  at.busy = false;
-  if (open === at) { await read(); ctx.render(); }
+/** A stage was paused or resumed: the view holds the policy and items it was read with. */
+export function changed() {
+  if (open) void read();
 }
 
 export function escape() {
-  if (!open || (!open.form && !open.confirm)) return false;
+  if (!open?.form) return false;
   open.form = undefined;
-  open.confirm = undefined;
   ctx.render();
   return true;
 }
 
 export function afterDraw(root) {
   if (!open) return;
-  if (open.confirm?.focus) {
-    const keep = root.querySelector('[data-do="keep"]');
-    if (keep) { open.confirm.focus = false; keep.focus(); }
-  }
   if (open.form?.focus) {
     const first = root.querySelector('.propose input:not([readonly])');
     if (first) { open.form.focus = false; first.focus(); }
@@ -180,9 +160,11 @@ function propose(kind, key, anchor) {
     try {
       const { data } = await post(projectPath(at.id, 'console/policy'), body());
       result.replaceChildren(h('p', { class: 'said' }, `${data.opened ? 'Opened' : 'Updated'} `, out(pullUrl(project, data.pr), `PR #${data.pr}`), ` on ${data.branch}: ${data.live} → ${data.proposed}`));
+      notices.done(`${data.opened ? 'Opened' : 'Updated'} PR #${data.pr}: ${title}`);
       await read();
     } catch (error) {
       result.replaceChildren(h('p', { class: 'refusal', role: 'alert' }, error.message));
+      notices.failed(`Proposing ${title} on ${project.name}`, error.message);
     }
     submit.disabled = false;
   });
@@ -202,7 +184,6 @@ const DAY = 24 * HOUR;
 /** The card's left edge grows with age: thin under an hour, heaviest at two weeks. */
 const weight = (ms) => Math.round(2 + 8 * clamp(Math.log(Math.max(ms, HOUR) / HOUR) / Math.log((14 * DAY) / HOUR), 0, 1));
 const sinceOf = (item) => item.since || item.updatedAt || item.createdAt;
-const shortModel = (model) => String(model).replace(/^claude-/, '').replace(/-20\d{6}$/, '');
 
 const tick = (ok) => s('svg', { class: `icon ${ok ? 'ok' : 'bad'}`, width: 12, height: 12, viewBox: '0 0 16 16', 'aria-hidden': 'true' }, s('path', { d: ok ? 'M2.5 8.5 6.2 12 13.5 4' : 'M3.5 3.5l9 9M12.5 3.5l-9 9' }));
 
@@ -259,23 +240,11 @@ const CARD = 92;
 /** With the loop's state unknown nothing is said of what is paused, and nothing is offered. */
 function pauseButton(project, st, now, key) {
   if (project.loop.state === 'unknown') return null;
-  const confirm = open.confirm?.stage === st.stage;
   return h('button', {
-    type: 'button', class: `pj-pause${st.paused ? ' on' : ''}`, 'data-key': key, 'data-do': 'ask-pause', 'data-stage': st.stage,
-    'aria-label': st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`, 'aria-expanded': confirm ? 'true' : 'false',
+    type: 'button', class: `pj-pause${st.paused ? ' on' : ''}`, 'data-key': key, ...pauses.asks('project', project.id, st.stage, Boolean(st.paused)),
+    'aria-label': st.paused ? `Resume ${st.stage}` : `Pause ${st.stage}`,
     'data-tip': st.paused ? `Paused by ${st.paused.by}, ${age(now - Date.parse(st.paused.at))} ago` : `Pause ${st.stage}: nothing new starts there`,
   }, st.paused ? [h('span', { class: 'is' }, 'paused'), h('span', { class: 'do' }, 'resume ▸')] : 'pause');
-}
-
-function confirmPause(st) {
-  if (open.confirm?.stage !== st.stage) return null;
-  const verb = st.paused ? 'Resume' : 'Pause';
-  return h('div', { class: 'pj-confirm', 'data-key': 'confirm', role: 'alertdialog', 'aria-label': `${verb} ${st.stage}?` },
-    h('p', null, st.paused ? `Resume ${st.stage}? The loop may start work there again.` : `Pause ${st.stage}? Nothing new starts there; runs under way finish.`),
-    open.refused?.stage === st.stage ? h('p', { class: 'refusal', role: 'alert' }, open.refused.message) : null,
-    h('div', null,
-      h('button', { type: 'button', class: 'primary', 'data-key': 'yes', 'data-do': 'pause', 'data-stage': st.stage, 'data-paused': st.paused ? 'true' : 'false', disabled: open.busy }, verb),
-      h('button', { type: 'button', class: 'secondary', 'data-key': 'keep', 'data-do': 'keep' }, 'Cancel')));
 }
 
 function tierChips(project, stage, where) {
@@ -308,7 +277,7 @@ function columns(project, now, small) {
         h('h3', null, st.stage, ' ', h('span', null, here.length)),
         uncarded(project, st, now),
         splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
-        tierChips(project, st.stage, 'col'), pauseButton(project, st, now, 'pause'), confirmPause(st)) : null,
+        tierChips(project, st.stage, 'col'), pauseButton(project, st, now, 'pause'), pauses.confirm('project', project.id, st.stage)) : null,
       h('ul', { 'data-key': 'items' }, shown.map((item) => card(project, st.stage, item, {
         now, run: runs.get(item.ref), blocked: st.blocked.find((b) => b.ref === item.ref), queued: st.queued.includes(item.ref),
       }))),
@@ -343,7 +312,7 @@ function station(project, st, i, now, small) {
     small ? null : uncarded(project, st, now),
     small ? null : splitRuns(st.runs).folded.map((mark) => foldedMark(project, st.stage, mark)),
     small ? null : pauseButton(project, st, now, 'pause'),
-    small ? null : confirmPause(st));
+    small ? null : pauses.confirm('project', project.id, st.stage));
 }
 
 const template = (list) => list.map((w) => `minmax(0, ${w}fr)`).join(' ');
@@ -451,7 +420,6 @@ export function draw(width) {
         }, [...p.name][0].toUpperCase()))) : null)),
     open.error || oldItems ? h('p', { class: 'view-note bad', 'data-key': 'note', role: 'status' },
       open.error ? `The items could not be read: ${open.error}` : `The latest store read failed: the items are ${oldItems.ageSeconds ? `${age(oldItems.ageSeconds * 1000)} old` : 'older than shown'}.`) : null,
-    open.said ? h('p', { class: 'view-note', 'data-key': 'said', role: 'status' }, open.said) : null,
     h('div', { class: `pj-grid l${index % 6}${loopClass(project)}`, 'data-key': 'grid' },
       small ? null : h('div', { class: 'pj-line', 'data-key': 'line', ...across }, project.stations.map((st, i) => station(project, st, i, now, small))),
       small ? null : h('div', { class: 'pj-tiers', 'data-key': 'tiers', role: 'group', 'aria-label': 'Who runs each stage', ...across }, tiers(project)),

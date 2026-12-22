@@ -7,11 +7,10 @@
 import { api } from './api.js';
 import { age, clamp, clock, h, HOUR, initial, MINUTE, s, span } from './draw.js';
 import { lineClass } from './map.js';
-import { END_WORDS, glyph, itemNumber, PROVIDERS, windowName } from './marks.js';
+import { END_WORDS, glyph, itemNumber, PROVIDERS, shortModel, STAGES, windowName } from './marks.js';
 
 const DAY = 24 * HOUR;
 const RANGES = [[3, '3 h'], [12, '12 h'], [72, '3 days'], [336, '2 weeks']];
-const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const TROUBLE = new Set(['unconfirmed', 'stopped', 'lost', 'uncertain']);
 const BAD_PASS = new Set(['blocked', 'breach']);
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -160,7 +159,6 @@ function pack(runs, most, gap) {
   });
 }
 
-const shortModel = (model) => String(model).replace(/^claude-/, '').replace(/-20\d{6}$/, '');
 
 /** The bar's shape says how it ended, as everywhere on the page. */
 function shape(end, x, y, w, height) {

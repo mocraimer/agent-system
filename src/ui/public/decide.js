@@ -4,11 +4,13 @@
  * server says what is allowed and this draws what it said.
  */
 import { api, post, projectPath } from './api.js';
+import { armed, fresh } from './arm.js';
 import { age, h, HOUR, initial, keep, MINUTE, s, since } from './draw.js';
 import { freezeForm, verdictFields } from './forms.js';
 import { markdown } from './markdown.js';
 import { lineClass } from './map.js';
-import { actionWords, askWords, itemNumber, spinner } from './marks.js';
+import { actionWords, askWords, busyWords, doneWords, itemNumber, spinner } from './marks.js';
+import * as notices from './notices.js';
 
 const ALTERNATIVE = { 'apply-shaped': 'close-not-planned', 'apply-auto': 'close-not-planned' };
 const EVIDENCE_HEADING = { review: 'Review and findings', proposal: 'Proposed scope', assessment: 'Assessment' };
@@ -17,7 +19,10 @@ let ctx;
 let open;
 /** What the server refused, kept with its item. */
 const refusals = new Map();
-const refusalKey = () => `${open.project}|${open.ref}`;
+const itemKey = (project, ref) => `${project}|${ref}`;
+/** Answers typed and not yet sent, for as long as the page lives. */
+const drafts = new Map();
+export const draft = (project, ref) => drafts.get(itemKey(project, ref)) || '';
 
 export function start(context) { ctx = context; }
 export const isOpen = () => Boolean(open);
@@ -42,7 +47,7 @@ function order() {
 
 /** Set once the item on screen no longer waits where it was opened; where it waits now, if it still does. */
 function gone() {
-  if (!open.listed || open.busy) return undefined;
+  if (!open.listed || open.busy?.ref === open.ref) return undefined;
   const project = projectOf();
   if (!project || pileOf(project)?.refs.includes(open.ref)) return undefined;
   const at = project.stations.find((st) => st.pile?.refs.includes(open.ref) || st.held?.refs.includes(open.ref))?.stage;
@@ -50,16 +55,17 @@ function gone() {
 }
 
 export function show({ project, stage, at = 'pile', ref }) {
-  open = { project, stage, at, ref: undefined, done: new Set(), drafts: new Map(), view: undefined, said: undefined };
+  open = { project, stage, at, ref: undefined, done: new Set(), view: undefined };
   const pile = pileOf(projectOf());
   if (!pile && !ref) return close();
   void readView();
   select(ref || pile.refs[0]);
 }
 
-function select(ref) {
+/** The keyboard goes to the item's title, or with `toRow` stays on its row in the list. */
+function select(ref, toRow = false) {
   const listed = pileOf(projectOf())?.refs || [];
-  Object.assign(open, { ref, data: undefined, error: undefined, form: undefined, focusTitle: true, listed: listed.includes(ref), position: Math.max(0, listed.indexOf(ref)) });
+  Object.assign(open, { ref, data: undefined, error: undefined, form: undefined, focusTitle: !toRow, focusRow: toRow, listed: listed.includes(ref), position: Math.max(0, listed.indexOf(ref)) });
   if (ref) void readItem();
   ctx.render();
 }
@@ -71,7 +77,7 @@ async function readItem() {
   try {
     const data = await api(projectPath(project, `console/inspect?ref=${encodeURIComponent(ref)}`));
     if (open !== at || at.ref !== ref || data.item.ref !== ref) return;
-    Object.assign(at, { data, revision, error: undefined, form: verdictFields(data.item.cards || []) });
+    Object.assign(at, { data, revision, error: undefined, form: verdictFields(data.item.cards || []), arm: `decide ${fresh()}` });
   } catch (error) {
     if (open !== at || at.ref !== ref) return;
     at.error = error.message;
@@ -94,51 +100,55 @@ async function readView() {
 }
 
 /** The picture moved. Evidence on screen stays as read: acting on something unseen must be refused, not allowed. */
-export function changed() {
+export function polled() {
   if (!open) return;
   const revision = ctx.picture()?.revision;
-  if (open.viewRevision !== revision && Date.now() - open.viewRead > 4000) void readView();
+  // A list read while the store could not be is read again once it can.
+  const behind = open.view?.board.stale && projectOf()?.store.state === 'fresh';
+  if ((open.viewRevision !== revision || behind) && Date.now() - open.viewRead > 4000) void readView();
   // Without a decision token there is nothing to protect, so a later read can only help.
   if (open.data && !open.data.actionToken && !gone() && open.revision !== revision) { open.revision = revision; void readItem(); }
 }
 
-function step(by) {
+function step(by, toRow) {
   const refs = order();
   if (refs.length < 2) return;
-  open.said = undefined;
-  select(refs[(Math.max(0, refs.indexOf(open.ref)) + by + refs.length) % refs.length]);
+  select(refs[(Math.max(0, refs.indexOf(open.ref)) + by + refs.length) % refs.length], toRow);
 }
 
 async function act(action) {
   const at = open;
   const { ref, data, project } = at;
   if (at.busy || !data) return;
-  const key = refusalKey();
-  at.busy = true;
+  const key = itemKey(project, ref);
+  const what = `${actionWords(data.item.ask, action).label} ${ref}`;
+  const answers = data.item.action === 'answer-escalation' && action === 'answer-escalation';
+  const text = drafts.get(key) || '';
+  at.busy = { ref, action };
   refusals.delete(key);
   ctx.render();
   const refs = order();
   try {
     const verdict = at.form?.read();
-    const result = await post(projectPath(project, 'console/actions'), {
+    await post(projectPath(project, 'console/actions'), {
       ref, action, expected: data.actionToken,
-      ...(data.item.action === 'answer-escalation' && action === 'answer-escalation' ? { text: at.drafts.get(ref) || '' } : {}),
+      ...(answers ? { text } : {}),
       ...(verdict ? { verdict } : {}),
     });
-    at.busy = false;
-    at.drafts.delete(ref);
+    at.busy = undefined;
+    if (answers && drafts.get(key) === text) drafts.delete(key);
     at.done.add(ref);
+    notices.done(doneWords(action, ref));
     void ctx.poll();
     if (open !== at) return;
-    at.said = `${ref}: ${result.data.did}`;
-    ctx.say(at.said);
     // Someone who has already moved on keeps what they are reading.
     if (at.ref !== ref) return ctx.render();
     const rest = refs.filter((r) => r !== ref);
     select(rest[Math.min(Math.max(0, refs.indexOf(ref)), rest.length - 1)]);
   } catch (error) {
-    at.busy = false;
+    at.busy = undefined;
     refusals.set(key, error.message);
+    notices.failed(what, error.message);
     if (open === at) ctx.render();
   }
 }
@@ -146,7 +156,7 @@ async function act(action) {
 /** A person asked for it: the store itself is read before the item is. */
 async function reread() {
   const at = open;
-  refusals.delete(refusalKey());
+  refusals.delete(itemKey(at.project, at.ref));
   Object.assign(at, { data: undefined, error: undefined, form: undefined, focusTitle: true });
   ctx.render();
   await api(projectPath(at.project, 'console/view?refresh=wait')).then((view) => { at.view = view; }, () => {});
@@ -156,30 +166,39 @@ async function reread() {
 export function click(element) {
   const what = element.dataset.do;
   if (what === 'act') void act(element.dataset.action);
-  else if (what === 'jump') { open.said = undefined; select(element.dataset.ref); }
+  else if (what === 'jump') select(element.dataset.ref);
   else if (what === 'step') step(Number(element.dataset.by));
   else if (what === 'refresh') void reread();
   else if (what === 'record') ctx.openRecord(open.project, open.ref);
 }
 
 export function input(element) {
-  if (element.dataset.draft) open.drafts.set(element.dataset.draft, element.value);
+  if (element.dataset.draft) drafts.set(itemKey(open.project, element.dataset.draft), element.value);
 }
 
+/** J and K move through the pile from anywhere; the arrows only in its list, since elsewhere they scroll. */
 export function key(event) {
   if (event.target.closest('input, textarea, select, summary, pre, .table-scroll')) return false;
-  const by = { j: 1, ArrowDown: 1, ArrowRight: 1, k: -1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+  const inList = Boolean(event.target.closest('.pile'));
+  const by = { j: 1, k: -1, ...(inList ? { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 } : {}) }[event.key];
   if (!by) return false;
-  step(by);
+  step(by, inList);
   return true;
 }
 
 export function afterDraw(root) {
+  if (open?.focusRow) {
+    const row = root.querySelector('.pile button[aria-current]');
+    if (row) { open.focusRow = false; row.focus(); }
+  }
   if (!open?.focusTitle) return;
   const title = root.querySelector('h1[tabindex]');
   if (!title) return;
   open.focusTitle = false;
   title.focus({ preventScroll: true });
+  // On a short screen the column is what scrolls, and it is kept from one item to the next.
+  const column = root.querySelector('.sheet-column');
+  if (column) column.scrollTop = 0;
 }
 
 /* ---------------------------------------------------------------- drawing */
@@ -245,17 +264,27 @@ export function facts(data, item, now) {
   return out;
 }
 
+/** A store text is read into the page once; a redraw keeps what was read. */
+const parsed = new WeakMap();
+const fingerprint = (text) => { let n = 0; for (let i = 0; i < text.length; i++) n = (Math.imul(n, 31) + text.charCodeAt(i)) | 0; return n; };
+function prose(source, text) {
+  let node = parsed.get(source);
+  if (!node) parsed.set(source, node = h('div', { class: 'prose' }, markdown(text)));
+  // Keyed by its comment and words: a text read again never stays on screen as what it was.
+  return keep(`prose-${source.commentId ?? ''}-${fingerprint(text)}`, node);
+}
+
 export function documents(data, item) {
   const docs = [];
-  if (data.question) docs.push({ key: 'question', heading: 'The question', text: data.question.text, at: data.question.at });
-  if (data.fault) docs.push({ key: 'fault', heading: 'The fault', text: data.fault.text });
+  if (data.question) docs.push({ key: 'question', heading: 'The question', source: data.question, text: data.question.text, at: data.question.at });
+  if (data.fault) docs.push({ key: 'fault', heading: 'The fault', source: data.fault, text: data.fault.text });
   docs.push(...(data.evidence || []).map((evidence, i) => ({
-    key: `${evidence.kind}-${i}`, heading: EVIDENCE_HEADING[evidence.kind] || 'Evidence', text: evidence.text,
+    key: `${evidence.kind}-${i}`, heading: EVIDENCE_HEADING[evidence.kind] || 'Evidence', source: evidence, text: evidence.text,
     current: evidence.current, at: evidence.createdAt,
     // The text reads without the loop's markers, so what the review's marker states is said above it.
     note: evidence.kind === 'review' && data.review?.commentId === evidence.commentId ? data.review.marker : undefined,
   })));
-  if (!docs.length && data.review) docs.push({ key: 'review', heading: 'Review and findings', text: data.review.text, note: data.review.marker });
+  if (!docs.length && data.review) docs.push({ key: 'review', heading: 'Review and findings', source: data.review, text: data.review.text, note: data.review.marker });
   if (docs.length) {
     return docs.map((doc) => h('section', { class: 'document', 'data-key': `${item.ref}-${doc.key}`, 'aria-label': doc.heading },
       h('h2', null, doc.heading,
@@ -263,7 +292,7 @@ export function documents(data, item) {
           doc.current === true ? 'current' : doc.current === false ? 'outdated' : 'not confirmed current'),
         doc.at ? h('span', { class: 'posted' }, `${age(ctx.now() - Date.parse(doc.at))} ago`) : null),
       doc.note ? h('p', { class: 'dim mono', 'data-key': 'note' }, doc.note) : null,
-      h('div', { class: 'prose', 'data-keep': true }, markdown(doc.text))));
+      prose(doc.source, doc.text)));
   }
   if (data.item.action === 'answer-escalation' && item.url) {
     return [h('p', { class: 'missing', 'data-key': `${item.ref}-question` }, h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Read the question on the ticket ↗'))];
@@ -292,23 +321,34 @@ function unavailable(project) {
 
 const button = (cls, ask, action, disabled) => {
   const { label, note } = actionWords(ask, action);
-  return h('button', { class: cls, type: 'button', 'data-key': `do-${action}`, 'data-do': 'act', 'data-action': action, disabled },
-    h('span', null, label), note ? [' ', h('small', null, note)] : null);
+  const running = open.busy?.ref === open.ref && open.busy.action === action;
+  return h('button', { class: cls, type: 'button', 'data-key': `do-${action}`, 'data-do': 'act', 'data-once': true, 'data-action': action, disabled: disabled || !armed(open.arm) },
+    running ? h('span', null, busyWords(action)) : [h('span', null, label), note ? [' ', h('small', null, note)] : null]);
 };
+
+/** The box an answer is typed in; kept, to read and copy, once it can no longer be sent. */
+const answerBox = (unsent) => h('textarea', {
+  'data-key': `answer-${open.ref}`, 'data-draft': open.ref, 'aria-label': unsent ? 'Your answer, not sent' : 'Answer posted on the ticket', placeholder: 'Your answer, posted on the ticket', rows: 3, dir: 'auto',
+  readonly: unsent, value: draft(open.project, open.ref),
+});
+
+const unsentAnswer = () => (draft(open.project, open.ref)
+  ? [h('p', { class: 'action-note', 'data-key': 'unsent' }, 'Your answer is not sent. It is kept here to read and copy.'), answerBox(true)]
+  : []);
 
 function actions(project, viewItem) {
   const { data, ref, busy } = open;
   const left = gone();
   if (left) {
-    return [h('p', { class: 'action-note gone', 'data-key': 'gone', role: 'status' }, 'No longer waiting for you.', left.stage ? ` It now waits at ${left.stage}.` : '')];
+    return [h('p', { class: 'action-note gone', 'data-key': 'gone', role: 'status' }, 'No longer waiting for you.', left.stage ? ` It now waits at ${left.stage}.` : ''), ...unsentAnswer()];
   }
-  if (!data) return [h('p', { class: 'action-note', 'data-key': 'wait' }, open.error ? 'No action was taken.' : 'Reading the current evidence…')];
+  if (!data) return [h('p', { class: 'action-note', 'data-key': 'wait' }, open.error ? 'No action was taken.' : 'Reading the current evidence…'), ...unsentAnswer()];
   const item = data.item;
   const why = unavailable(project);
   const required = item.action === 'apply-shaped' ? 'proposal' : item.action === 'apply-auto' ? 'assessment' : null;
   const missing = required && !(data.evidence || []).some((e) => e.kind === required && e.text && e.current === true);
   const url = item.url || viewItem?.url;
-  const refused = refusals.get(refusalKey());
+  const refused = refusals.get(itemKey(open.project, ref));
   const out = [];
   if (refused) out.push(refusal(refused));
   if (why) out.push(h('p', { class: 'action-note bad', 'data-key': 'stale' }, why));
@@ -318,12 +358,8 @@ function actions(project, viewItem) {
       : 'The current proposal is unavailable. Read it before deciding; closing as not planned remains available.'));
   }
   if (!item.action) out.push(h('p', { class: 'action-note', 'data-key': 'none' }, `Nothing to decide here now: ${item.because}`));
-  if (item.action === 'answer-escalation') {
-    out.push(h('textarea', {
-      'data-key': `answer-${ref}`, 'data-draft': ref, 'aria-label': 'Answer posted on the ticket', placeholder: 'Your answer, posted on the ticket', rows: 3, dir: 'auto',
-      value: open.drafts.get(ref) || '',
-    }));
-  }
+  if (item.action === 'answer-escalation') out.push(answerBox(false));
+  else out.push(...unsentAnswer());
   if (open.form?.node && item.action !== 'open' && !refused) out.push(keep(`verdict-${ref}`, open.form.node));
   const ask = item.ask ?? viewItem?.ask ?? pileOf(project)?.ask;
   const buttons = [];
@@ -336,7 +372,7 @@ function actions(project, viewItem) {
     if (other) buttons.push(button('secondary', ask, other, Boolean(why || busy)));
   }
   if (url && item.action !== 'open') buttons.push(h('a', { class: 'out', 'data-key': 'github', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub ↗'));
-  out.push(h('div', { class: 'action-row', 'data-key': 'buttons' }, buttons));
+  out.push(h('div', { class: 'action-row', 'data-key': 'buttons', 'data-arm': open.arm }, buttons));
   return out;
 }
 
@@ -369,18 +405,20 @@ export function draw() {
     h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, initial(project.name)),
     h('span', { class: 'panel-where', dir: 'auto' }, project.name, open.ref ? ` · ${open.ref}` : ''),
     refs.length > 1 ? h('span', { class: 'pager', 'data-key': 'pager' },
-      h('button', { type: 'button', 'data-do': 'step', 'data-by': -1, 'aria-label': 'Previous in the pile', 'data-tip': 'Previous (K or ↑)' }, '‹'),
+      h('button', { type: 'button', 'data-do': 'step', 'data-by': -1, 'aria-label': 'Previous in the pile', 'data-tip': 'Previous (K)' }, '‹'),
       h('span', null, `${position + 1} of ${refs.length}`),
-      h('button', { type: 'button', 'data-do': 'step', 'data-by': 1, 'aria-label': 'Next in the pile', 'data-tip': 'Next (J or ↓)' }, '›')) : null,
+      h('button', { type: 'button', 'data-do': 'step', 'data-by': 1, 'aria-label': 'Next in the pile', 'data-tip': 'Next (J)' }, '›')) : null,
     h('button', { type: 'button', class: 'close', 'data-key': 'close', 'data-act': 'close', 'aria-label': 'Close' }, '×'));
 
   if (!open.ref) {
     const left = picture.projects.reduce((n, p) => n + (p.waiting?.count ?? 0), 0);
     const uncounted = picture.projects.some((p) => !p.waiting);
+    const unread = picture.projects.some((p) => p.store.state !== 'fresh');
+    const nothing = uncounted ? 'Nothing else is known to wait; a project without a board is not counted.'
+      : unread || ctx.offline() ? 'Nothing else is known to wait; not every store has been read just now.' : 'Nothing else waits for you.';
     return [top, h('div', { class: 'pile-done', 'data-key': 'done' },
-      open.said ? h('p', { class: 'said' }, open.said) : null,
       h('h1', { tabindex: -1, 'data-key': 'title' }, 'That pile is done'),
-      left ? h('button', { class: 'primary', type: 'button', 'data-act': 'oldest' }, 'Next oldest') : h('p', null, uncounted ? 'Nothing else is known to wait; a project without a board is not counted.' : 'Nothing else waits for you.'))];
+      left ? h('button', { class: 'primary', type: 'button', 'data-act': 'oldest' }, 'Next oldest') : h('p', null, nothing))];
   }
 
   const data = open.data;
@@ -393,7 +431,6 @@ export function draw() {
   // Where the answer is a step outside this panel, say which.
   const next = (ask === 'look' || ask === 'settle-run') && item ? item.waitsFor || item.because : undefined;
   const sheet = h('div', { class: 'sheet', 'data-key': `sheet-${open.ref}`, tabindex: -1 },
-    open.said ? h('p', { class: 'said', 'data-key': 'said' }, open.said) : null,
     h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, title),
     h('p', { class: 'question', 'data-key': 'question' }, words.question),
     open.at === 'faults' || !stage ? null : h('div', { 'data-key': 'mini' }, miniLine(project, stage)),

@@ -38,11 +38,9 @@
 .pj-pause .do { display: none; }
 .pj-pause.on:hover .is, .pj-pause.on:focus-visible .is { display: none; }
 .pj-pause.on:hover .do, .pj-pause.on:focus-visible .do { display: inline; }
-.pj-confirm { position: absolute; z-index: 20; top: 92px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; width: 240px; padding: 12px; border: 1px solid var(--faint); border-radius: 10px; background: var(--raise); box-shadow: var(--shadow); font-size: 14px; }
-.pj-stop:first-child .pj-confirm { left: 0; transform: none; }
-.pj-stop:last-child .pj-confirm { left: auto; right: 0; transform: none; }
-.pj-confirm > div { display: flex; gap: 8px; }
-.pj-confirm .primary, .pj-confirm .secondary { min-height: 36px; padding: 0 16px; }
+.confirm-pause.in-project { position: absolute; z-index: 20; top: 92px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; width: 240px; padding: 12px; border: 1px solid var(--faint); border-radius: 10px; background: var(--raise); box-shadow: var(--shadow); font-size: 14px; }
+.pj-stop:first-child .confirm-pause { left: 0; transform: none; }
+.pj-stop:last-child .confirm-pause { left: auto; right: 0; transform: none; }
 .pj-tiers { margin-top: 2px; }
 .pj-tier { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
 .tier { display: flex; flex-direction: column; align-items: center; max-width: 100%; }
@@ -103,7 +101,7 @@
   .pj-column-head h3 { margin-right: auto; font: 700 17px var(--cond); }
   .pj-column-head h3 span { color: var(--mute); }
   .pj-column-head .pj-pause { height: 36px; min-width: 40px; }
-  .pj-column-head .pj-confirm { top: 40px; right: 0; left: auto; transform: none; }
+  .pj-column-head .confirm-pause { top: 40px; right: 0; left: auto; transform: none; }
   .pj-column.empty { gap: 0; }
   .pj-column ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .pj-head { padding: 10px 14px 4px; }
@@ -123,6 +121,8 @@
 .imp-project + .imp-project { border-top: 1px solid var(--rule); }
 .imp-project > header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; font-family: var(--cond); }
 .imp-project > header h2 { font: 700 22px var(--cond); }
+.imp-pause { min-height: 34px; padding: 0 12px; font-size: 14px; }
+.confirm-pause.in-improve { flex-basis: 100%; max-width: 24rem; }
 .imp-error { color: var(--bad-text); font-weight: 700; font-size: 14px; }
 .imp-paused { padding: 2px 10px; border-radius: 11px; background: var(--ink); color: var(--ground); font: 700 13px var(--cond); }
 .imp-stages { display: grid; gap: 16px 24px; align-items: start; }

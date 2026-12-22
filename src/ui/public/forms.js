@@ -1,6 +1,7 @@
 /* The two forms a decision and a run share: an explicit verdict, and freezing a case. */
 import { post, projectPath } from './api.js';
 import { h } from './draw.js';
+import * as notices from './notices.js';
 
 export function verdictFields(cards) {
   if (!cards.length) return { node: null, read: () => undefined };
@@ -51,8 +52,10 @@ export function freezeForm(projectId, item, runId) {
       });
       result.replaceChildren(h('p', null, h('strong', null, `Frozen: ${d.caseId}`), ` in suite ${d.version} (${d.cases} case(s), oracle ${d.oracleDigest.slice(0, 12)})`),
         h('pre', { class: 'output' }, Object.entries(d.pins).map(([k, v]) => `${k}: ${v}`).join('\n')));
+      notices.done(`Frozen ${d.caseId} from ${item.ref}`);
     } catch (error) {
       result.replaceChildren(h('p', { class: 'refusal' }, error.message));
+      notices.failed(`Freezing ${item.ref} as a case`, error.message);
     }
   });
   return form;

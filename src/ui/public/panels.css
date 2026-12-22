@@ -112,6 +112,11 @@ details summary { cursor: pointer; font-weight: 600; color: var(--mute); }
 .refusal { padding: 8px 12px; border-inline-start: 4px solid var(--bad); border-radius: 0 8px 8px 0; background: var(--bad-soft); color: var(--bad-text); overflow-wrap: anywhere; }
 .refusal .secondary { margin-top: 7px; min-height: 36px; color: var(--ink); }
 .said { padding: 8px 12px; border-radius: 8px; background: var(--sunk); font-weight: 600; overflow-wrap: anywhere; }
+.link-host { color: var(--mute); }
+.draft textarea, .action-note + textarea[readonly] { background: var(--sunk); }
+.confirm-pause { display: grid; flex: none; gap: 8px; font-size: 14px; }
+.confirm-pause > div { display: flex; gap: 8px; }
+.confirm-pause .primary, .confirm-pause .secondary { min-height: 36px; padding: 0 16px; }
 .pile-done { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; padding: 28px; }
 
 /* ---------------------------------------------------------------- a run */
@@ -156,8 +161,12 @@ details summary { cursor: pointer; font-weight: 600; color: var(--mute); }
 .note { padding: 10px 13px; border: 1.5px dashed var(--edge); border-radius: 8px; color: var(--mute); }
 
 @media (min-width: 1280px) { body.with-panel .rail { display: none !important; } }
+/* On a short screen the panel scrolls as one: the evidence first, then what acts on it. */
 @media (max-height: 560px) {
-  .panel-actions { gap: 5px; padding-block: 8px; }
+  .sheet-column { overflow-y: auto; }
+  .sheet-column > .sheet { flex: none; overflow: visible; }
+  .sheet-column > .panel-actions { gap: 5px; max-height: none; overflow: visible; padding-block: 8px; }
+  .mini { display: none; }
 }
 @media (max-width: 1279px) {
   body.with-panel main { margin-right: 0; }

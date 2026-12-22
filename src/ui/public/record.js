@@ -3,9 +3,10 @@
  * stands, the evidence, its scorecards and verdicts, the attempts and the build
  * that made them, what this kind of work has earned, and freezing it as a case.
  */
-import { api, apiText, projectPath } from './api.js';
-import { documents, facts } from './decide.js';
+import { api, projectPath } from './api.js';
+import { documents, draft, facts } from './decide.js';
 import { age, h, initial } from './draw.js';
+import { fileList, toggleFile } from './files.js';
 import { freezeForm } from './forms.js';
 import { lineClass } from './map.js';
 import { spinner } from './marks.js';
@@ -23,15 +24,23 @@ export function show({ project, ref }) {
   void read();
 }
 
+/** Once things have moved, the record is read again: its item moves with them. */
+export function polled() {
+  if (open && open.revision !== ctx.picture()?.revision && Date.now() - open.triedAt > 15_000) void read();
+}
+
 async function read() {
   const at = open;
-  at.error = undefined;
+  if (at.reading) return;
+  at.reading = true;
+  at.revision = ctx.picture()?.revision;
+  at.triedAt = Date.now();
   try {
     const [data, view] = await Promise.all([
       api(projectPath(at.project, `console/inspect?ref=${encodeURIComponent(at.ref)}`)),
       api(projectPath(at.project, 'console/view')).catch(() => undefined),
     ]);
-    Object.assign(at, { data, verdicts: (view?.board.verdicts || []).filter((v) => data.item.cards.includes(v.cardId)) });
+    Object.assign(at, { data, error: undefined, readAt: ctx.now(), verdicts: (view?.board.verdicts || []).filter((v) => data.item.cards.includes(v.cardId)) });
     if (open === at) ctx.render();
     if (data.run) {
       at.evidence = await api(`/api/evidence/runs/${encodeURIComponent(data.run.id)}`).then((r) => r.files || [], () => []);
@@ -39,24 +48,24 @@ async function read() {
   } catch (error) {
     at.error = error.message;
   }
+  at.reading = false;
   if (open === at) ctx.render();
 }
 
-async function readFile(name, url) {
+async function readFile(file) {
   const at = open;
-  if (at.texts.has(name)) at.texts.delete(name);
-  else at.texts.set(name, await apiText(url).catch((error) => error.message));
+  await toggleFile(at.texts, file);
   if (open === at) ctx.render();
 }
 
 export function click(element) {
   const what = element.dataset.do;
-  if (what === 'file') return void readFile(element.dataset.name, element.dataset.url);
+  if (what === 'file') return void readFile(element.dataset);
   if (what === 'raw') open.raw = !open.raw;
-  else if (what === 'refresh') void read();
+  else if (what === 'refresh') { open.error = undefined; void read(); }
   else if (what === 'decide') {
-    const { stage } = open.data.item;
-    return ctx.openDecide({ project: open.project, stage, at: open.data.item.held ? 'held' : 'pile', ref: open.ref }, element);
+    const { station, held } = open.data.item;
+    return ctx.openDecide({ project: open.project, stage: station, at: held ? 'held' : 'pile', ref: open.ref }, element);
   }
   ctx.render();
 }
@@ -112,9 +121,7 @@ function files(data) {
   if (!data.run) return nothing('No run recorded for this item.');
   if (!open.evidence) return spinner('Reading the run’s files');
   if (!open.evidence.length) return nothing(`Run ${data.run.id} left no file.`);
-  return h('ul', { class: 'files' }, open.evidence.map((file) => h('li', { 'data-key': file.name },
-    h('button', { class: 'link', type: 'button', 'data-do': 'file', 'data-name': file.name, 'data-url': file.url, 'aria-expanded': open.texts.has(file.name) ? 'true' : 'false' }, `${file.name} · ${file.bytes} bytes`),
-    open.texts.has(file.name) ? h('pre', { class: 'output', tabindex: 0 }, open.texts.get(file.name)) : null)));
+  return fileList(open.evidence, open.texts);
 }
 
 export function draw() {
@@ -135,8 +142,10 @@ export function draw() {
   }
   const { item } = data;
   const evidence = documents(data, item);
+  const unsent = draft(project.id, open.ref);
   return [top, h('div', { class: 'panel-body', 'data-key': 'body' }, h('div', { class: 'sheet-column', 'data-key': 'column' },
     h('div', { class: 'sheet record', 'data-key': `sheet-${open.ref}`, tabindex: -1 },
+      open.error ? h('p', { class: 'refusal', role: 'alert', 'data-key': 'stale' }, `Could not be read again: ${open.error}. What is shown was read ${age(ctx.now() - open.readAt)} ago.`) : null,
       h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, item.title),
       h('p', { class: 'standing', 'data-key': 'standing' }, h('b', null, item.column), h('span', { dir: 'auto' }, ` · ${item.because}`)),
       item.waitsFor ? h('p', { class: 'dim', 'data-key': 'waits' }, `Waits for ${item.waitsFor}`) : null,
@@ -144,6 +153,7 @@ export function draw() {
       h('p', { class: 'record-links', 'data-key': 'links' },
         item.action && item.station && item.action !== 'open' ? h('button', { type: 'button', class: 'primary', 'data-do': 'decide' }, 'Decide') : null,
         h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub ↗')),
+      unsent ? section('unsent', 'Your answer, not sent', h('textarea', { 'aria-label': 'Your answer, not sent', readonly: true, rows: 4, dir: 'auto', value: unsent })) : null,
       h('ul', { class: 'facts', 'data-key': 'facts', 'aria-label': 'Evidence' }, facts(data, item, ctx.now())),
       h('div', { class: 'record-docs', 'data-key': 'docs' }, evidence.length ? evidence : nothing('No current proposal, assessment or review is recorded for it.')),
       section('cards', 'Scorecards and verdicts', scorecards(data, open.verdicts)),

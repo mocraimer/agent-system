@@ -18,7 +18,11 @@ export async function api(path, options = {}) {
   const headers = { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
   if (csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = csrf;
   const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
-  const payload = await response.json().catch(() => ({ ok: false, error: { message: `HTTP ${response.status}` } }));
+  const payload = await response.json().catch((error) => {
+    // Cut off by a time limit is no answer at all, not an answer that cannot be read.
+    if (options.signal?.aborted) throw error;
+    return { ok: false, error: { message: `HTTP ${response.status}` } };
+  });
   if (response.status === 401) {
     // Name the real cause: a bootstrap link that was already used or belongs to another server is not an expired session.
     const code = payload.error?.code;

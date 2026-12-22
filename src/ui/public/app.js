@@ -1,7 +1,8 @@
 /* global window, document, localStorage */
 /* Start, session, polling, the views and the panels; focus and scroll survive every update. */
 import { api, connect } from './api.js';
-import { age, clock, h, patch } from './draw.js';
+import { settle } from './arm.js';
+import { age, clock, clockDay, h, patch } from './draw.js';
 import { BAND_HOURS, drawBand } from './band.js';
 import * as decide from './decide.js';
 import { drawGauges } from './gauges.js';
@@ -10,6 +11,8 @@ import { drawMap, geometry, oldestWaiting } from './map.js';
 import { ENDED_AWAY } from './marks.js';
 import * as improve from './improve.js';
 import * as more from './more.js';
+import * as notices from './notices.js';
+import * as pause from './pause.js';
 import * as project from './project.js';
 import * as record from './record.js';
 import * as run from './run.js';
@@ -26,6 +29,8 @@ const popEl = $('#pop');
 const keyEl = $('#key');
 const tipEl = $('#tip');
 const narrow = window.matchMedia('(max-width: 700px)');
+/** A live read that has no answer by now counts as none; an action is never cut off. */
+const LIVE_LIMIT_MS = 10_000;
 
 let picture;
 let history;
@@ -84,13 +89,14 @@ const context = {
   poll,
   offline,
   go,
-  say: (words) => { $('#say').textContent = words; },
+  /** Something the view on screen was read with has changed. */
+  changed: () => VIEWS[route.view]?.changed?.(),
   openRecord(projectId, ref) { openPanel(document.activeElement, () => record.show({ project: projectId, ref })); },
   openDecide(args, element) { openPanel(element, () => decide.show(args)); },
   openRun(args, element) { openPanel(element, () => run.show(args)); },
 };
 const PANELS = [decide, run, record];
-for (const module of [...PANELS, station, ...Object.values(VIEWS)]) module.start(context);
+for (const module of [...PANELS, station, pause, ...Object.values(VIEWS)]) module.start(context);
 const panel = () => PANELS.find((module) => module.isOpen());
 const viewElement = () => $(`#${route.view}-view`);
 
@@ -98,7 +104,7 @@ const viewElement = () => $(`#${route.view}-view`);
 
 function header() {
   const button = $('#waiting');
-  const projects = picture?.projects || [];
+  const projects = current()?.projects || [];
   button.hidden = !projects.length;
   if (button.hidden) return;
   const count = projects.reduce((n, p) => n + (p.waiting?.count ?? 0), 0);
@@ -109,6 +115,10 @@ function header() {
   const total = `${count}${missing.length ? '+' : ''}`;
   const oldest = oldestWaiting(projects);
   const waited = oldest ? age(now() - Date.parse(oldest.at)) : undefined;
+  // That nothing waits is said only of stores that have just been read.
+  const behind = projects.filter((p) => p.store.state !== 'fresh');
+  const readAt = behind.map((p) => p.store.readAt).filter(Boolean).sort()[0];
+  const nothing = !behind.length ? 'Nothing waits for you' : readAt ? `Not known since ${clockDay(readAt, now())}` : 'What waits is not known';
   button.disabled = unread || count === 0;
   button.classList.toggle('none', button.disabled);
   const why = missing.length && !unread && !unknown ? `At least ${count} wait for you: ${missing.map((p) => p.name).join(' and ')} has no board to count` : undefined;
@@ -118,7 +128,7 @@ function header() {
   }
   patch(button, unread ? h('span', { 'data-key': 'unread' }, 'Store not read yet')
     : unknown ? h('span', { 'data-key': 'unknown' }, 'What waits is not known')
-      : count === 0 && !missing.length ? h('span', { 'data-key': 'nothing' }, 'Nothing waits for you')
+      : count === 0 && !missing.length ? h('span', { 'data-key': 'nothing' }, nothing)
         : [h('b', { 'data-key': 'count' }, total), h('span', { 'data-key': 'words', class: 'waiting-words' }, total === '1' ? 'waits for you' : 'wait for you'),
           waited ? h('span', { 'data-key': 'oldest', class: 'waiting-oldest' }, `oldest ${waited}`) : null]);
   document.title = count ? `(${total}) Agent system control` : 'Agent system control';
@@ -127,7 +137,12 @@ function header() {
 function banner() {
   const el = $('#offline');
   el.hidden = !offline();
-  if (!el.hidden) el.textContent = `Console not answering${picture ? `. What is shown was read at ${clock(picture.at)} and may have changed` : ''}. Trying again.`;
+  document.body.classList.toggle('offline', !el.hidden);
+  document.body.classList.toggle('panel-open', Boolean(panel()));
+  if (el.hidden) return;
+  el.textContent = `Console not answering${picture ? `. What is shown was read at ${clock(picture.at)} and may have changed` : ''}. Trying again.`;
+  // A panel starts below the banner, whatever height its words take.
+  document.body.style.setProperty('--offline-end', `${el.getBoundingClientRect().bottom}px`);
 }
 
 /**
@@ -200,6 +215,10 @@ function render() {
   }
   patch(panelEl, open ? open.draw() : []);
   open?.afterDraw(panelEl);
+  // What a panel covers cannot be reached by the keyboard either.
+  const covers = Boolean(open) && !covered && panelEl.offsetWidth >= window.innerWidth - 100;
+  $('#main').inert = covers;
+  $('header.bar').inert = covers && narrow.matches;
   const pop = station.isOpen() ? station.draw() : null;
   popEl.hidden = !pop;
   patch(popEl, pop);
@@ -207,6 +226,8 @@ function render() {
   if (tipOwner && !tipOwner.isConnected) hideTip();
   hintBelow();
   drawing = false;
+  settle(render);
+  pause.afterDraw();
 }
 
 /* ---------------------------------------------------------------- polling */
@@ -234,7 +255,7 @@ function poll() {
   polling ||= (async () => {
     window.clearTimeout(timer);
     try {
-      const answer = await api(`/api/live${picture ? `?since=${encodeURIComponent(picture.revision)}` : ''}`);
+      const answer = await api(`/api/live${picture ? `?since=${encodeURIComponent(picture.revision)}` : ''}`, { signal: window.AbortSignal.timeout(LIVE_LIMIT_MS) });
       skew = Date.parse(answer.at) - Date.now();
       failures = 0;
       picture = answer.unchanged ? { ...picture, at: answer.at } : answer;
@@ -347,6 +368,9 @@ function closePanel() {
 function closeEverything() {
   closeKey();
   station.close();
+  pause.close();
+  $('#main').inert = false;
+  $('header.bar').inert = false;
   for (const module of PANELS) module.close();
 }
 
@@ -354,6 +378,7 @@ function closeEverything() {
 function openPanel(element, open) {
   if (!panel()) returnTo = element.dataset.key || station.opener();
   station.close();
+  pause.close();
   closeKey();
   hideTip();
   for (const module of PANELS) module.close();
@@ -388,19 +413,24 @@ const owner = (element) => (popEl.contains(element) ? station : panelEl.contains
 document.addEventListener('click', (event) => {
   const element = event.target.closest('[data-act], [data-do], [data-go]');
   if (!element) {
-    if (station.isOpen() && !popEl.contains(event.target)) { station.close(); render(); }
+    if (station.isOpen() && !popEl.contains(event.target)) { station.close(); pause.close(); render(); }
     if (keyOpen && !keyEl.firstChild.contains(event.target)) closeKey();
     return;
   }
-  const { act, do: doing, go: to } = element.dataset;
+  const { act, do: doing, go: to, once } = element.dataset;
+  // The second click of a pair was aimed at what the first one replaced: it never acts.
+  if (once !== undefined && event.detail > 1) return;
   if (to) return go(to);
+  if (doing?.startsWith('pause-')) return pause.click(element);
   if (doing) return void owner(element)?.click(element);
   if (act === 'pile') openPile(element);
   else if (act === 'oldest') openOldest(element);
   else if (act === 'run') openPanel(element, () => run.show({ project: element.dataset.project, run: element.dataset.run }));
   else if (act === 'record') openPanel(element, () => record.show({ project: element.dataset.project, ref: element.dataset.ref }));
+  else if (act === 'dismiss') notices.dismiss(Number(element.dataset.id));
   else if (act === 'station') {
     closeKey();
+    pause.close();
     station.show(element.dataset, element);
     hideTip();
     render();
@@ -425,6 +455,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     hideTip();
     if (keyOpen) { closeKey(); focusKey('key-button'); }
+    else if (pause.escape()) return;
     else if (!panel() && !station.isOpen() && VIEWS[route.view]?.escape?.()) return;
     else if (station.isOpen()) {
       const back = station.opener();
@@ -482,7 +513,7 @@ const redraw = () => { window.cancelAnimationFrame(resizing); resizing = window.
 const sizes = new window.ResizeObserver(redraw);
 for (const name of ['#map', '#project-view', '#time-view', '#improve-view', '#more-view']) sizes.observe($(name));
 document.addEventListener('scroll', hintBelow, true);
-window.addEventListener('resize', () => { station.close(); redraw(); });
+window.addEventListener('resize', () => { station.close(); pause.close(); redraw(); });
 // Ages and elapsed times move on their own.
 window.setInterval(() => { if (!document.hidden) render(); }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && connected) void poll(); });
