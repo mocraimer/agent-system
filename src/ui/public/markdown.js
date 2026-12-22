@@ -4,7 +4,10 @@
  */
 import { h } from './draw.js';
 
-const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])|(?<![\w_])_(?=[^\s_])([^_\n]*?[^\s_])_(?![\w_])/g;
+// Every span is bounded, so a comment full of unclosed marks cannot stall the page.
+const INLINE = /(`+)([\s\S]{0,1000}?[^`])\1(?!`)|\[([^[\]\n]{0,300})\]\(\s{0,8}<?((?:[^()\s>]|\([^()\s>]{0,200}\)){1,2000})>?(?:\s{1,8}"[^"\n]{0,200}")?\s{0,8}\)|<(https?:\/\/[^>\s]{1,2000})>|(https?:\/\/[^\s<>()]{0,2000}[^\s<>().,;:!?'"])|\*\*(?=\S)([\s\S]{0,600}?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]{0,600}?[^\s*])\*(?![\w*])|(?<![\w_])_(?=[^\s_])([^_\n]{0,600}?[^\s_])_(?![\w_])/g;
+/** Quotes and lists deeper than this read as plain text. */
+const DEEPEST = 6;
 
 const link = (url, children) => (/^https?:\/\//i.test(url)
   ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, children)
@@ -35,7 +38,7 @@ const QUOTE = /^\s{0,3}>\s?/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}.*\|/;
 const cells = (row) => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
 
-function list(rows, start) {
+function list(rows, start, depth) {
   const indent = ITEM.exec(rows[start])[1].length;
   const ordered = /\d/.test(ITEM.exec(rows[start])[2]);
   const items = [];
@@ -48,11 +51,11 @@ function list(rows, start) {
       const box = /^\[([ xX])\]\s+(.*)$/.exec(m[3]);
       items.push({ text: [box ? `${box[1] === ' ' ? '☐' : '☑'} ${box[2]}` : m[3]], below: [] });
       i++;
-    } else if (m) {
-      const nested = list(rows, i);
+    } else if (m && depth < DEEPEST) {
+      const nested = list(rows, i, depth + 1);
       items.at(-1).below.push(nested.node);
       i = nested.end;
-    } else if (rows[i].trim() && /^\s/.test(rows[i])) {
+    } else if (rows[i].trim() && (m || /^\s/.test(rows[i]))) {
       items.at(-1).text.push(rows[i].trim());
       i++;
     } else if (!rows[i].trim() && (ITEM.exec(rows[i + 1] || '')?.[1].length ?? -1) >= indent) i++;
@@ -65,7 +68,7 @@ function list(rows, start) {
   };
 }
 
-function blocks(rows) {
+function blocks(rows, depth = 0) {
   const out = [];
   let i = 0;
   while (i < rows.length) {
@@ -84,12 +87,12 @@ function blocks(rows) {
     } else if (RULE.test(row)) {
       out.push(h('hr'));
       i++;
-    } else if (QUOTE.test(row)) {
+    } else if (QUOTE.test(row) && depth < DEEPEST) {
       const quoted = [];
       for (; i < rows.length && QUOTE.test(rows[i]); i++) quoted.push(rows[i].replace(QUOTE, ''));
-      out.push(h('blockquote', { dir: 'auto' }, blocks(quoted)));
+      out.push(h('blockquote', { dir: 'auto' }, blocks(quoted, depth + 1)));
     } else if (ITEM.test(row)) {
-      const read = list(rows, i);
+      const read = list(rows, i, depth);
       out.push(read.node);
       i = read.end;
     } else if (row.includes('|') && TABLE_RULE.test(rows[i + 1] || '')) {
@@ -102,7 +105,7 @@ function blocks(rows) {
     } else {
       const text = [];
       do text.push(rows[i++].trim());
-      while (i < rows.length && rows[i].trim() && ![FENCE, HEADING, ITEM, QUOTE, RULE].some((re) => re.test(rows[i])));
+      while (i < rows.length && rows[i].trim() && ![FENCE, HEADING, ITEM, ...(depth < DEEPEST ? [QUOTE] : []), RULE].some((re) => re.test(rows[i])));
       out.push(h('p', { dir: 'auto' }, lines(text)));
     }
   }
