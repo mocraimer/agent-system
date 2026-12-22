@@ -912,7 +912,8 @@ replaces it with the per-repository record and service; arming another repositor
 
 Stopping ends the current pass after the item it is working on; nothing further starts. A model
 run still in flight is stopped with the service rather than waited for, and the next start's
-recovery reads the result it left on disk before anything is dispatched again.
+recovery reads the result it left on disk before anything is dispatched again. A Pi run stopped this way
+waits for you to settle it (see [After an interruption](#after-an-interruption)).
 
 It survives a restart of the machine because the service is enabled for the user
 and the user lingers: on this WSL distro `/etc/wsl.conf` sets `systemd=true` under
@@ -1297,7 +1298,7 @@ Every whole real pass leaves each open pull request against the loop's base with
 |---|---|---|
 | `loop:working` | A stage dispatched it, or has it queued. | The loop. |
 | `loop:blocked` | A stage wanted to act and was refused: quota, concurrency, authority, or no reachable tier. | The loop retries; the status comment says when it needs you. |
-| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a review run nobody has confirmed stopped, a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
+| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a review run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
 | `loop:ready` | It is at its stop-line. The loop is done, which does not mean the change is good: below the fix stage, findings may stand. | You review and merge it. |
 | `loop:skipped` | The loop does not act on it: a draft, `HUMAN`, or another author's. | Nobody, unless you want the loop to take it. |
 
@@ -1314,6 +1315,14 @@ planning that head and says so. Where one has used its attempts and another cann
 for quota, the pull request is `loop:blocked` and its comment names both reasons. In neither case does the
 review fall back to the author's own model family. Push a new commit to give it new attempts, or review and
 merge it yourself.
+
+**When the loop was killed during a review.** The next pass settles the run where its evidence shows how it
+ended, and no person is needed. A Pi run gives no such proof, so the run stays recorded as running and
+nothing ends it: the comment names its task and the command that settles it, and the console shows the pull
+request under **Needs you**. Confirm that it stopped, then run `agentsys resolve-pi`
+(see [After an interruption](#after-an-interruption)). The next pass then reviews again, or says that the
+attempts are used up. A sweep left the same way is skipped with the same instruction, and the loop takes the
+next ready ticket.
 
 **When a finished review was lost.** If a run finished and only its result was lost, the loop records it from
 the run's retained reply on a later pass, with no new run; the pass log then says
@@ -1435,7 +1444,7 @@ Every pass ends with one of these classifications:
 |---|---|---|
 | `idle-empty` | Every stage's queue was empty. | Nothing. It spends no model run and opens no issue. |
 | `progress` | At least one stage produced verified work. | Nothing, unless its waiting list is yours. |
-| `waiting` | Work remains, but no verified result or technical failure was recorded in this pass. This includes work held only by something with a known end: a usage window whose reset will let the job in, a missing grant or approval, or a review run still going from an earlier pass. | Read each item's reason: it may need a decision, a review, or an in-flight run to finish. A window wait names the window, the runtime and the reset time, and clears itself. A missing grant is named by stage and runtime on the status comment until you issue one. |
+| `waiting` | Work remains, but no verified result or technical failure was recorded in this pass. This includes work held only by something with a known end: a usage window whose reset will let the job in, a missing grant or approval, or a review run still going whose dispatcher is alive to end it. | Read each item's reason: it may need a decision, a review, or an in-flight run to finish. A window wait names the window, the runtime and the reset time, and clears itself. A missing grant is named by stage and runtime on the status comment until you issue one. |
 | `blocked` | A stage has a technical blocker, refused dispatch, or read error. | Read the blocked item or error; fix the cause before retrying. |
 | `stalled` | A stage has had work for the configured number of passes in a row and produced nothing, for a cause without a known end. Examples are no usable usage reading, a reset time already past, and a run that keeps failing. A reset that cannot let the job in is one too (see below). A wait with a known end neither counts toward a stall nor resets the count. | Read the fault issue. Its title names the stage and the cause. Its evidence lists each item the cause holds, with the reason each of its options gave. |
 | `breach` | Something that ran contradicts the policy read: a same-family review when an independent tier was reachable, a review marker naming a commit the pull request never had (a commit a force-push replaced, as a Dependabot rebase does, is stale, not a breach; when GitHub's force-push history cannot be read the pass logs that and raises none), or a run on a tier the table does not carry. | Read the fault issue and decide; the loop does not undo anything. |
@@ -1472,8 +1481,9 @@ A full usage window is a stall, not a wait, when its reset would not make room f
 
 - **Runs with an unconfirmed end hold the window.** Their reservations outlive a reset. The issue
   names the runs. Settle them with `agentsys recover`, or with `agentsys resolve-pi` for a Pi run you
-  have confirmed stopped (see "After an interruption"). A run still in flight gives its reservation
-  back when it ends, so it leaves the refusal a wait.
+  have confirmed stopped (see "After an interruption"). A run whose dispatcher is alive gives its
+  reservation back when it ends, so it leaves the refusal a wait. A run whose dispatcher is gone does not:
+  its time limit went with the dispatcher, so its end counts as unconfirmed.
 - **The job's estimate and margin exceed the threshold.** Even an empty window has no room. Change the
   stage's estimate in the store configuration, or the threshold in the policy.
 
@@ -1532,8 +1542,8 @@ coordinator's records say now; nothing about the placement is stored.
 
 | Column | What puts an item there |
 |---|---|
-| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description. |
-| **Working** | A loop run in flight for the item, or a loop claim with no pull request yet. |
+| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description; an item with a run whose dispatcher is gone. |
+| **Working** | A loop run in flight for the item whose dispatcher is alive, or a loop claim with no pull request yet. |
 | **In review** | Without `loop:needs-human`: a pull request with no review at its head, or a review waiting for an independent tier. Also findings with fix rounds left, or checks still pending. |
 | **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |
 

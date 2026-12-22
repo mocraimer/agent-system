@@ -172,8 +172,10 @@ export interface LoopCommands {
   admissionPreview(runtime: RuntimeId, taskId: string, estimate: UsageEstimate): Promise<{ admitted: boolean; reason?: string; windows?: WindowVerdict[] }>;
   /** Settle runs whose process ended while the coordinator was not watching. */
   recover(): Promise<void>;
-  /** A run of this task is still recorded as running. */
+  /** A run of this task is going and its dispatcher is alive to end it. */
   inFlight(taskId: string): boolean;
+  /** A run of this task is recorded as running and its dispatcher is gone, so it never ends by itself. */
+  lostRun(taskId: string): boolean;
   /**
    * Whether the loop itself posted this comment, by its own scorecard records
    * rather than by anything in the comment's text, which anyone can type.
@@ -198,7 +200,8 @@ export interface LoopCommands {
   /**
    * What this task has spent, from its own runs and never from why authority refused it: a full grant
    * refuses before it counts attempts. `permitted` is the limit of the authority that covers the task
-   * now, or of its newest run where none does.
+   * now, or of its newest run where none does. `unconfirmed` says a run of it may still be going with
+   * nothing left to end it, so a person has to settle it.
    */
   attempts(req: DispatchRequest): { used: number; permitted?: number; unconfirmed: boolean };
   /** A completed fix attested by the operator, requiring a newer review at the same head. */

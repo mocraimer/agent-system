@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { RuntimeId } from '../../core/authority.js';
 import type { ReviewerRelationship } from '../../eval/scorecard.js';
 import {
-  authorFamily, eachPull, heldBy, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
+  authorFamily, eachPull, heldBy, howToSettle, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
   worktreeDir,
 } from '../context.js';
 import type { Unavailable } from '../context.js';
@@ -296,7 +296,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
         plan.items.push({ ref, stopLine, decision: { kind: 'blocked', reason: `no review can start at ${short(head)} now: ${why}${unadopted ? `; ${unadopted}` : ''}`, ...waits } });
         return;
       }
-      if (!tier && notIndependent !== undefined) notIndependent = { reason: notIndependent.reason, ...waits };
+      if (!tier && notIndependent !== undefined) notIndependent = { reason: `reviewed at head, not independent; no independent tier reachable (${why})`, ...waits };
     }
     if (notIndependent !== undefined) {
       plan.items.push({ ref, stopLine, decision: { kind: 'blocked', ...notIndependent } });
@@ -351,7 +351,7 @@ async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: s
 
 interface HeldTier {
   why: string;
-  /** False where the run is only recorded as running: it settles by itself. */
+  /** False only where the run's dispatcher is alive to end it. */
   person: boolean;
   /** What the pull request waits for, where that is not a person. */
   causes?: BlockCause[];
@@ -365,17 +365,16 @@ interface HeldTier {
 function heldTier(ctx: PassContext, tier: ReviewTier, taskBase: string): HeldTier | undefined {
   const taskId = `${taskBase}-t${tier.order}`;
   const { used, permitted, unconfirmed } = ctx.commands.attempts(tierRequest(ctx, 'review', tier, taskId, [...REVIEW_ACTIONS]));
-  if (permitted !== undefined && used >= permitted) return { why: `${tierLabel(tier)} used ${used} of ${permitted} permitted attempts`, person: true };
-  if (unconfirmed) {
-    return {
-      person: true,
-      why: `${tierLabel(tier)} waits on a run of task ${taskId} nobody has confirmed stopped (\`agentsys status --task ${taskId}\` finds it; once it has stopped, `
-        + `${tier.runtime === 'pi-local' ? '`agentsys resolve-pi`' : '`agentsys recover`'} settles it)`,
-    };
+  if (ctx.commands.inFlight(taskId)) {
+    const why = `${tierLabel(tier)} has a run of task ${taskId} still going`;
+    return { why, person: false, causes: [{ key: `a review run is still going on ${tier.runtime}`, detail: why, runtime: tier.runtime, wait: { on: 'run', what: `the run of task ${taskId} on ${tier.runtime} to end` } }] };
   }
-  if (!ctx.commands.inFlight(taskId)) return undefined;
-  const why = `${tierLabel(tier)} has a run of task ${taskId} still going`;
-  return { why, person: false, causes: [{ key: `a review run is still going on ${tier.runtime}`, detail: why, runtime: tier.runtime, wait: { on: 'run', what: `the run of task ${taskId} on ${tier.runtime} to end` } }] };
+  const settle = howToSettle(taskId, tier.runtime);
+  if (permitted !== undefined && used >= permitted) {
+    // Settling that run gives back what it holds, and no attempt.
+    return { why: `${tierLabel(tier)} used ${used} of ${permitted} permitted attempts${unconfirmed ? `, one of them on a run still to be settled (${settle})` : ''}`, person: true };
+  }
+  return unconfirmed ? { why: `${tierLabel(tier)} waits on a run of task ${taskId} nobody has confirmed stopped (${settle})`, person: true } : undefined;
 }
 
 type Retained =

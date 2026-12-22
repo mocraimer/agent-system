@@ -8,7 +8,7 @@ import { renderAcceptedMarker, renderFaultMarker, renderFixMarker, renderReviewM
 import { NEEDS_HUMAN_LABEL } from '../loop/labels.js';
 import { parseStoreConfig } from '../loop/policy.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
-import type { Board, BoardInput } from './facts.js';
+import type { Board, BoardInput, RunInFlight } from './facts.js';
 import { buildBoard, referencedNumbers } from './facts.js';
 import { renderBoard } from './print.js';
 import type { SnapshotSource, StoreSnapshot } from './snapshot.js';
@@ -166,6 +166,26 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.equal(placed(b, '#3').column, 'Needs you');
     assert.equal(placed(b, '#3').action, 'close-completed');
     assert.match(placed(b, '#3').because, /pull request #103 merged by octocat/);
+  });
+
+  it('a run whose dispatcher is gone puts its item in Needs you, never in Working', () => {
+    const run = (taskId: string, over: Partial<RunInFlight> = {}): RunInFlight => ({ runId: 'run_a', taskId, runtime: 'pi-local', startedAt: 't', lost: true, ...over });
+    const at = (runs: RunInFlight[], labels: string[] = []) => board(snapshot({
+      issues: [issue(1, { comments: [claim()] })], pulls: [pull(101, { headRefName: 'ticket/9', labels })],
+    }), { coordinator: coordinator({ runsInFlight: runs }) });
+    const review = 'loop-review-pr101-abcdef12-t1';
+    for (const labels of [[], ['loop:needs-human']]) {
+      const item = placed(at([run(review)], labels), 'PR #101');
+      assert.equal(item.column, 'Needs you');
+      assert.match(item.because, /run run_a \(loop-review-pr101-abcdef12-t1\) on pi-local/);
+    }
+    assert.match(placed(at([run(review)]), 'PR #101').waitsFor ?? '', /agentsys resolve-pi/);
+    assert.match(placed(at([run('loop-sweep-1', { runtime: 'claude-local' })]), '#1').waitsFor ?? '', /agentsys recover/);
+    assert.equal(placed(at([run('loop-sweep-1')]), '#1').column, 'Needs you');
+    const b = at([run(review)]);
+    assert.equal(b.state.loop.running, 0, 'nothing is running');
+    const live = at([run(review), { ...run('loop-review-pr101-abcdef12-t2'), runId: 'run_b', lost: undefined } as unknown as RunInFlight]);
+    assert.equal(placed(live, 'PR #101').column, 'Working', 'another reviewer is on it');
   });
 
   it('a claimed ticket with an open pull request defers to the pull request, so the work is listed once', () => {

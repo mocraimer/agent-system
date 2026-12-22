@@ -27,6 +27,7 @@ const trim = (text: string, n = 160): string => (text.length > n ? `${text.slice
 const SHORT: Record<string, string> = {
   'working': 'the loop is working on it',
   'no-independent-tier': 'no independent reviewer reachable',
+  'no-independent-tier-unsettled': 'no independent reviewer reachable, one on a run still to be settled',
   'no-tier': 'no model tier has room',
   'no-authority': 'no authority for the action',
   'release-check': 'release check failed or unclear',
@@ -38,6 +39,8 @@ const SHORT: Record<string, string> = {
   'no-opinion': 'no stage spoke for it',
   'review-attempts': 'review attempts used up',
   'review-uncertain': 'a review run is not confirmed stopped',
+  'review-attempts-unsettled': 'review attempts used up, one on a run still to be settled',
+  'review-held-unsettled': 'one reviewer waits on a run still to be settled and no other can start',
   'review-held': 'one reviewer is used up and no other can start',
 };
 const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : 'another reason');
@@ -53,15 +56,22 @@ export function causeOf(s: Situation): Cause {
   if (label === STATUS_SKIPPED) {
     return { cause: `skipped-${stage}`, why: `The loop does not act on this pull request: ${trim(reason)}`, next: 'Nothing is needed from you unless you want the loop to take it up.' };
   }
+  // A run a person has to settle is a cause of its own, so settling it rewrites the comment.
+  const unsettled = /nobody has confirmed stopped|still to be settled/.test(reason);
+  const settle = 'The loop tries again on a later pass. The run named above is yours to settle.';
   if (/^no review can start at /.test(reason)) {
     return {
-      cause: 'review-held',
-      why: `The review waits for a reviewer: one independent model has already run it or may still be running it, and no other can start now — ${reason.replace(/^no review can start at (\S+) now: /, 'at $1: ').replace(/\.$/, '')}.`,
-      next: `${/no authority (on|for)|not ready:/.test(reason) ? 'The loop tries again on a later pass. A missing grant or a runtime\'s setup is yours to fix.' : wait} To move it sooner, push a new commit, which the loop reviews afresh with new attempts, or review and merge it yourself.`,
+      cause: unsettled ? 'review-held-unsettled' : 'review-held',
+      why: `The review waits for a reviewer: one independent model has already run it or has a run of it that has not ended, and no other can start now — ${reason.replace(/^no review can start at (\S+) now: /, 'at $1: ').replace(/\.$/, '')}.`,
+      next: `${/no authority (on|for)|not ready:/.test(reason) ? 'The loop tries again on a later pass. A missing grant or a runtime\'s setup is yours to fix.'
+        : unsettled ? settle : wait} To move it sooner, push a new commit, which the loop reviews afresh with new attempts, or review and merge it yourself.`,
     };
   }
   if (/not independent; no independent tier reachable/.test(reason)) {
-    return { cause: 'no-independent-tier', why: 'The review exists, but only a reviewer of the author\'s own model family could run, so it does not count toward a merge.', next: wait };
+    const why = 'The review exists, but only a reviewer of the author\'s own model family could run, so it does not count toward a merge.';
+    return unsettled
+      ? { cause: 'no-independent-tier-unsettled', why: `${why} ${reason.replace(/^.*?no independent tier reachable \((.*)\)$/s, 'The independent ones: $1.')}`, next: settle }
+      : { cause: 'no-independent-tier', why, next: wait };
   }
   if (/no authority (on|for)|not ready:/.test(reason)) {
     return { cause: 'no-authority', why: `The loop has no authority, or the runtime is not ready, for what the ${stage} stage wants to do.`, next: 'Needs you: issue the grant or approval that covers it, fix the runtime\'s setup, or do the step yourself.' };
@@ -75,7 +85,7 @@ export function causeOf(s: Situation): Cause {
   if (/^no review can run at /.test(reason)) {
     const uncertain = /nobody has confirmed stopped/.test(reason);
     return {
-      cause: uncertain ? 'review-uncertain' : 'review-attempts',
+      cause: uncertain ? 'review-uncertain' : unsettled ? 'review-attempts-unsettled' : 'review-attempts',
       why: `The review cannot go on without a person — ${reason.replace(/^no review can run at /, 'at ').replace(/; a person can: .*$/, '')}.`,
       next: `Needs you: ${uncertain ? 'the operator checks that run and settles it as above, and the loop goes on; or ' : ''}push a new commit, which the loop reviews afresh with new attempts, or review and merge it yourself.`,
     };

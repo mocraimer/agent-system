@@ -518,10 +518,11 @@ export function releaseReservation(id: string, note?: string): Reservation | und
  * that is merely no longer being watched.
  *
  * @param runs the run records to check, as `{id, status, reservationId}`; `stopped`
- *   marks one that ended on a usage limit or a setup gap and is known to have stopped
+ *   marks one that ended on a usage limit or a setup gap and is known to have stopped, `lost`
+ *   one still recorded as running whose dispatcher is gone, so nothing will end it by itself
  */
 export function sweepStrandedReservations(
-  runs: { id: string; status: string; reservationId: string | undefined; promptNotSent?: true; runtimeDispatched?: boolean; stopped?: true }[],
+  runs: { id: string; status: string; reservationId: string | undefined; promptNotSent?: true; runtimeDispatched?: boolean; stopped?: true; lost?: true }[],
 ): { reservationId: string; runId: string; action: 'released' | 'outstanding' }[] {
   const byReservation = new Map(
     runs.filter((r) => r.reservationId !== undefined).map((r) => [r.reservationId as string, r]),
@@ -544,12 +545,14 @@ export function sweepStrandedReservations(
     if (reservation.runId !== run.id) continue;
 
     // Still in flight, or still genuinely uncertain: its headroom is its own.
-    if (run.status === 'running') continue;
+    if (run.status === 'running' && run.lost !== true) continue;
     if (!SETTLED_STATUSES.includes(run.status) && run.stopped !== true && !(run.status === 'quota-waiting' && run.promptNotSent === true && run.runtimeDispatched === false)) {
       // Only a held reservation needs moving here. One already outstanding is
       // in the right state for a run whose outcome is still not established.
       if (reservation.state === 'held') {
-        markOutstanding(reservation.id, `Run ${run.id} ended ${run.status} without settling its reservation; its consumption is not established.`);
+        markOutstanding(reservation.id, run.lost === true
+          ? `Run ${run.id} lost its dispatcher while running; its consumption is not established.`
+          : `Run ${run.id} ended ${run.status} without settling its reservation; its consumption is not established.`);
         swept.push({ reservationId: reservation.id, runId: run.id, action: 'outstanding' });
       }
       continue;

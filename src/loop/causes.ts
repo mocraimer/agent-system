@@ -22,8 +22,9 @@ export interface MissingGrant {
  * percentage, time, run id or local path — so the same cause keeps one fault
  * issue. `detail` is this pass's full reason, numbers included, for the pass log
  * and the issue's evidence. `wait` is set only when the block has a known end:
- * a usage window whose reset will let the job in, a run still going that its time
- * limit ends, or a grant a person issues.
+ * a usage window whose reset will let the job in, a run whose live dispatcher ends it
+ * at its time limit, or a grant a person issues. A run whose dispatcher is gone has no
+ * such end: its time limit went with the dispatcher.
  * `runtime` is the option's, where the cause belongs to one. `unready` marks a runtime that could not start,
  * which is reported once in a fault of its own. `passedOver` marks an option that could not start before
  * another one ran: it is evidence, and the run is what the item stalled on.
@@ -76,8 +77,9 @@ export const reasonKey = (text: string): string => causeKey(text.split(/:\s/, 1)
  * Why this window's reset would not let the job in, or nothing when it would.
  *
  * After a reset the window is empty but for the reservations that outlive it:
- * those of runs whose end is not confirmed. A run still in flight gives its
- * reservation back when it ends, so it never makes a wait endless. The room is
+ * those of runs whose end is not confirmed. A run whose dispatcher is alive gives its
+ * reservation back when it ends, so it never makes a wait endless; recovery marks the
+ * reservation of one whose dispatcher is gone unconfirmed. The room is
  * measured from the threshold before any ramp, which a reset also ends.
  */
 function noKnownEnd(w: WindowVerdict, runtime: string): { key: string; more?: string } | undefined {

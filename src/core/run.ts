@@ -150,6 +150,14 @@ export function dispatchOwnerPresent(run: RunRecord): boolean {
 }
 
 /**
+ * Whether a run is recorded as running with nobody left to end it. Its time limit was the dispatcher's
+ * own timer, so it went with the dispatcher. Once recovery has left it so, only a person settles it.
+ */
+export function lostDispatcher(run: RunRecord): boolean {
+  return run.status === 'running' && !dispatchOwnerPresent(run);
+}
+
+/**
  * Whether a run that ended on a usage limit or a setup gap is known to have stopped.
  *
  * Only a dispatch whose adapter returned writes an end, no owner and one of these

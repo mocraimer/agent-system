@@ -7,7 +7,7 @@ import { authorizeDispatch } from '../core/authorize.js';
 import { integrationBase } from '../core/floor.js';
 import type { Outcome } from '../core/outcome.js';
 import type { RuntimeId } from '../core/authority.js';
-import { listRuns, spentAttempts } from '../core/run.js';
+import { listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
 import { alive, killGroup } from '../core/proc.js';
 import { newId, readJson, stateRoot, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
@@ -23,7 +23,7 @@ import {
 } from './markers.js';
 import type { Repo } from './git.js';
 import type { Comment, Issue, PullCommit, PullRequest, Store } from './github.js';
-import { buildBoard } from '../console/facts.js';
+import { buildBoard, runsInFlight } from '../console/facts.js';
 import { readPauses } from '../console/pauses.js';
 import type { SnapshotSource } from '../console/snapshot.js';
 import { renderMessage, transition } from './notify.js';
@@ -172,7 +172,8 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
         : { admitted: false, reason: decision.outcome?.summary ?? 'refused', windows: decision.windows };
     },
     recover: async () => { await recoverUnsettled(undefined, factory); },
-    inFlight: (taskId) => listRuns().some((r) => r.taskId === taskId && r.status === 'running'),
+    inFlight: (taskId) => listRuns().some((r) => r.taskId === taskId && r.status === 'running' && !lostDispatcher(r)),
+    lostRun: (taskId) => listRuns().some((r) => r.taskId === taskId && lostDispatcher(r)),
     wroteComment: (commentId) => listScorecards().some((c) => c.loop?.wrote === `comment ${commentId}`),
     reviewsRun: (repo, pr) => {
       const reviews = listRuns().filter((r) => r.repo === repo && r.workClass === 'loop-review' && r.loop?.stage === 'review' && r.loop.item === `PR #${pr}`
@@ -213,7 +214,7 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
       const covered = authorizeDispatch(req, { checkCapacity: false });
       const newest = [...runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).at(-1);
       const permitted = covered.allowed ? covered.limits.maxAttempts : newest?.limits.maxAttempts;
-      return { used: runs.length, ...(permitted !== undefined ? { permitted } : {}), unconfirmed: runs.some((r) => r.status === 'remote-uncertain') };
+      return { used: runs.length, ...(permitted !== undefined ? { permitted } : {}), unconfirmed: runs.some((r) => r.status === 'remote-uncertain' || lostDispatcher(r)) };
     },
     attestedDescription: (repo, pr, head) => {
       const attested = listRuns().filter((r) => r.repo === repo && r.delivery?.status === 'delivered' &&
@@ -282,7 +283,7 @@ async function needsYouNow(ctx: PassContext, source: SnapshotSource): Promise<st
   const board = buildBoard({
     read: { snapshot },
     coordinator: {
-      runsInFlight: listRuns().filter((r) => r.status === 'running').map((r) => ({ runId: r.id, taskId: r.taskId, runtime: r.runtime, startedAt: r.startedAt })),
+      runsInFlight: runsInFlight(listRuns()),
       scorecards: [],
       paused: readPauses(ctx.slug),
     },

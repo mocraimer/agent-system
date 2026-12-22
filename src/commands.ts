@@ -21,7 +21,7 @@ import {
 import { authorizeDispatch, FORBIDDEN_ACTIONS } from './core/authorize.js';
 import { authorityPreviewForOperator, authorityConfirmationRecord } from './core/interactive-authority.js';
 import type { Outcome } from './core/outcome.js';
-import { activeRuns, endedBlocked, getRun, listRuns, newRunId, saveRun, spentAttempts } from './core/run.js';
+import { activeRuns, endedBlocked, getRun, listRuns, lostDispatcher, newRunId, saveRun, spentAttempts } from './core/run.js';
 import type { RunRecord } from './core/run.js';
 import { attachRun, getJob, listJobs, mayDispatchAgain, reconcileUnsettled } from './core/intake.js';
 import type { Job, ReconcileReport, Reconciler } from './core/intake.js';
@@ -960,7 +960,8 @@ export async function recoverUnsettled(
     listRuns().map((run) => ({ id: run.id, status: run.status, reservationId: run.admissionId,
       ...(run.promptNotSent === true ? { promptNotSent: true as const } : {}),
       ...(run.runtimeDispatched !== undefined ? { runtimeDispatched: run.runtimeDispatched } : {}),
-      ...(endedBlocked(run) ? { stopped: true as const } : {}) })),
+      ...(endedBlocked(run) ? { stopped: true as const } : {}),
+      ...(lostDispatcher(run) ? { lost: true as const } : {}) })),
   );
 
   return reports;

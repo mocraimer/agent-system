@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, howToSettle, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
@@ -65,6 +65,8 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
       if (openPull) { skip(`claim outstanding; PR already open (#${openPull.number})`); continue; }
       if (mergedPull) { skip(`claim outstanding; PR #${mergedPull.number} merged — the close step's, not the sweep's`); continue; }
       if (ctx.commands.inFlight(sweepTaskId(issue.number))) { skip('claim outstanding; its run is in flight'); continue; }
+      // Authority refuses a second attempt beside it, and a recovery goes ahead of every ready ticket.
+      if (ctx.commands.lostRun(sweepTaskId(issue.number))) { skip(`claim outstanding; it waits on a run nobody has confirmed stopped (${howToSettle(sweepTaskId(issue.number))})`); continue; }
       const item: Item = { ref, stopLine, decision: { kind: 'dispatch', detail: 'recover the interrupted attempt' } };
       recoveries.push({ issue, item, recovering: true, claimId: claim.id });
       plan.items.push(item);

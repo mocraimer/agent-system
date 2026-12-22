@@ -442,6 +442,7 @@ export class FakeCommands implements LoopCommands {
   }
   recover(): Promise<void> { return Promise.resolve(); }
   inFlight(taskId: string): boolean { return this.running.has(taskId); }
+  lostRun(): boolean { return false; }
   wroteComment(commentId: number): boolean { return this.loops.some((l) => l.record.wrote === `comment ${commentId}`); }
   reviewsRun(repo: string, pr: number): ReviewedState[] {
     const seen = new Set<string>();

@@ -41,7 +41,7 @@ a result line read in any layout but only with the run's own token, a head whose
 skipped with no dispatch or stall, a lost result recorded from its run only when GitHub shows the review,
 and what a person reads at `loop:needs-human` and `loop:ready`).
 A refusal with a known end is `waiting` and moves no stall streak: a missing grant, a window whose
-reset will let the job in, or a review run still going. A pull request that waits for a person stalls
+reset will let the job in, or a review run still going whose dispatcher is alive; one left by a killed loop needs a person. A pull request that waits for a person stalls
 nothing, and one the stage could not read neither moves the streak nor helps close an issue. Any other cause stalls, except a runtime that cannot start: its own issue
 covers it, and an item stalls on whatever else holds it. Each cause has one issue, however its numbers
 move. Its title names the stage and the cause, with no local path. Its body lists each item with the

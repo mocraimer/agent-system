@@ -83,6 +83,12 @@ export async function authorFamily(ctx: PassContext, pr: PullRequest): Promise<{
   return { family, basis: `no model trailer on the newest commit; the first sweep row runs on ${sweep.runtime}` };
 }
 
+/** How the operator settles a run nobody has confirmed stopped; without a runtime, both ways are named. */
+export function howToSettle(taskId: string, runtime?: RuntimeId): string {
+  const command = runtime === undefined ? '`agentsys recover`, or `agentsys resolve-pi` for a Pi run,' : runtime === 'pi-local' ? '`agentsys resolve-pi`' : '`agentsys recover`';
+  return `\`agentsys status --task ${taskId}\` finds it; once it has stopped, ${command} settles it`;
+}
+
 /**
  * Plan each pull request on its own, so one the stage cannot read does not cost the others their turn,
  * their label or their comment. The failures are one fault for the stage, however many there are.

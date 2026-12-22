@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { DISPATCH_REQUEST_FILE, resolvePiStopped } from '../commands.js';
+import type { DispatchTaskInput } from '../commands.js';
+import { createGrant } from '../core/authority.js';
+import { listReservations } from '../core/admission.js';
+import { writeFloor } from '../core/floor.js';
+import { getRun, listRuns, saveRun } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
+import { OPERATOR, sandbox } from '../core/testkit.js';
+import type { Sandbox } from '../core/testkit.js';
+import type { RuntimeId } from '../core/authority.js';
+import { STATUS_BLOCKED, STATUS_NEEDS_HUMAN } from './labels.js';
+import { newestReview, parsePrStatus, renderReviewMarker } from './markers.js';
+import { coordinatorCommands, runPass } from './pass.js';
+import type { PassReport } from './supervisor.js';
+import { commitAt, completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, replied, runToken, SHA } from './testkit.js';
+import type { LoopCommands } from './types.js';
+
+// A run the loop was running when it was killed stays recorded as `running`, and its time limit died
+// with the loop. These use the real run store, authority and recovery; only GitHub and the models are fakes.
+
+const REPO = 'example-org/larkspur';
+const HEAD = SHA('head-1');
+const task = (order: number): string => `loop-review-pr20-${HEAD.slice(0, 8)}-t${order}`;
+/** The process that dispatched a run: one that has exited, or this one. */
+const gone = () => ({ host: hostname(), pid: spawnSync(process.execPath, ['-e', '']).pid });
+const alive = () => ({ host: hostname(), pid: process.pid });
+
+let box: Sandbox;
+beforeEach(() => { box = sandbox(); writeFloor(FIXTURE_FLOOR); });
+afterEach(() => box.cleanup());
+
+/** A review pull request whose passes each run as a freshly started loop would. */
+function setup(maxAttempts: number, author: 'claude' | 'gpt' = 'claude') {
+  for (const runtime of ['pi-local', 'claude-local'] as const) {
+    createGrant(OPERATOR, { repos: [REPO], workClasses: ['loop-review', 'loop-sweep'], triggerSources: [`agentsys-loop:${REPO}`],
+      actions: ['review', 'author-changes', 'push-branch', 'open-pr'], runtimes: [runtime], profiles: ['default'],
+      perTask: { maxAttempts, maxConcurrentRuns: 1, maxPaidCallUsd: 0 }, aggregate: { windowHours: 24, maxDispatchesPerWindow: 40, maxConcurrentRuns: 9 }, reason: 'fixture' });
+  }
+  const store = new FakeStore();
+  store.addIssue({ number: 1, labels: ['effort', 'effort:home'] });
+  store.addIssue({ number: 20, labels: ['type:bug', 'auto', 'shaped', 'effort:home'] });
+  store.addPull({ number: 20, headRefOid: HEAD, headRefName: 'ticket/20' });
+  if (author === 'gpt') store.commitsBy.set(20, [commitAt(HEAD, '2026-01-01T00:00:00Z', 'feat: x\n\nCo-Authored-By: GPT 6 <noreply@openai.com>')]);
+  const fake = new FakeCommands((input) => replied(input, `Reviewed.\nREVIEW_RESULT head=${HEAD} findings=0 run=${runToken(input.prompt)}`));
+  const over: Partial<LoopCommands> = {
+    readiness: () => Promise.resolve(undefined), admissionPreview: (r, id, estimate) => fake.admissionPreview(r, id, estimate), dispatch: (i) => fake.dispatch(i),
+  };
+  const pass = (stages?: ['review'] | ['sweep']) => runPass({ store, commands: { ...coordinatorCommands(), ...over }, repo: new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 3 |'] })), rules: fixtureRules() },
+    { dryRun: false, ...(stages ? { stages } : {}) });
+  const item = (r: PassReport) => r.stages.find((s) => s.stage === 'review')!.items.find((i) => i.ref === 'PR #20')!;
+  const visible = (): string => (store.commentsBy.get(20) ?? []).filter((c) => parsePrStatus(c.body)).at(-1)?.body.split('<details>')[0]!.trim() ?? '';
+  const label = () => store.pulls[0]!.labels.filter((l) => l.startsWith('loop:'));
+  const opened = () => store.issues.filter((i) => i.title.startsWith('[loop]')).map((i) => i.title);
+  return { store, fake, pass, item, visible, label, opened };
+}
+
+/** A review run of one tier at the head, dispatched and never recorded as ended unless `over` says so. */
+function put(id: string, order: number, over: Partial<RunRecord> = {}, runtime: RuntimeId = 'pi-local', maxAttempts = 2): void {
+  const evidenceDir = join(box.root, 'evidence', id);
+  mkdirSync(evidenceDir, { recursive: true });
+  writeFileSync(join(evidenceDir, DISPATCH_REQUEST_FILE), JSON.stringify({ prompt: 'review it' }));
+  const base = completed({ taskId: task(order), runtime, actions: ['review'], settings: { model: 'm', effort: 'high' } } as unknown as DispatchTaskInput).run!;
+  saveRun({ ...base, id, repo: REPO, workClass: 'loop-review', evidenceDir, runtimeDispatched: true, status: 'running', startedAt: new Date(Date.now() - 60_000).toISOString(),
+    sessionId: `session-${id}`, admissionId: `res_${id}`, limits: { maxAttempts, maxConcurrentRuns: 1, maxPaidCallUsd: 0 },
+    loop: { stage: 'review', item: 'PR #20', workType: 'type:bug', stopLine: 3, head: HEAD, bodyDigest: createHash('sha256').update('').digest('hex'), independent: true }, ...over });
+  mkdirSync(join(box.root, 'reservations'), { recursive: true });
+  writeFileSync(join(box.root, 'reservations', `res_${id}.json`), JSON.stringify({ id: `res_${id}`, subscriptionId: runtime, taskId: over.taskId ?? task(order), runId: id,
+    estimate: { fiveHourPercent: 0, weeklyPercent: 1, uncertaintyPercent: 1, basis: 'operator-bound', detail: 'fixture' }, createdAt: new Date().toISOString(), state: over.status && over.status !== 'running' ? 'released' : 'held' }));
+}
+const ended = (): Partial<RunRecord> => ({ status: 'completed', endedAt: new Date(Date.now() - 30_000).toISOString() });
+const resolvePi = (runId: string) => resolvePiStopped(OPERATOR, { runId, confirmStopped: true, evidence: 'inspected the process group', reason: 'the loop was killed' });
+
+describe('a review the loop was killed during waits for a person, not for itself', () => {
+  /** The first reviewer was running when the loop was killed; the second has used its attempts. */
+  function killed(maxAttempts: number) {
+    const t = setup(maxAttempts);
+    put('run_killed', 1, { dispatchOwner: gone() }, 'pi-local', maxAttempts);
+    for (let n = 0; n < maxAttempts; n++) put(`run_spent${n}`, 2, ended(), 'pi-local', maxAttempts);
+    return t;
+  }
+
+  it('asks for a person from the first pass on, naming the command, with no silent wait', async (c) => {
+    const t = killed(2);
+    for (let n = 1; n <= 5; n++) {
+      const r = await t.pass();
+      assert.equal(t.item(r).decision, 'skip', `pass ${n}`);
+      assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+      assert.match(t.visible(), new RegExp(`agentsys status --task ${task(1)}.*agentsys resolve-pi`));
+      assert.doesNotMatch(t.visible(), /Nothing is needed from you|still going/);
+      assert.doesNotMatch(r.because, /to end\b/);
+    }
+    assert.equal(getRun('run_killed')!.status, 'running', 'nothing claims the run stopped');
+    assert.equal(t.fake.dispatched.length, 0);
+    assert.equal((t.store.commentsBy.get(20) ?? []).filter((m) => parsePrStatus(m.body)).length, 1);
+    c.diagnostic(`killed loop\n${t.visible()}`);
+  });
+
+  it('reviews again on the pass after the operator settles the run', async () => {
+    const t = killed(2);
+    await t.pass();
+    resolvePi('run_killed');
+    await t.pass();
+    assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
+    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
+  });
+
+  it('names the command on the last attempt too, and only the used attempts once it is settled', async (c) => {
+    const t = killed(1);
+    await t.pass();
+    assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+    assert.match(t.visible(), new RegExp(`used 1 of 1 permitted attempts.*agentsys status --task ${task(1)}.*agentsys resolve-pi`));
+    assert.doesNotMatch(t.visible(), /the loop goes on/, 'settling the run brings no attempt back');
+    c.diagnostic(`killed on its last attempt\n${t.visible()}`);
+    resolvePi('run_killed');
+    await t.pass();
+    assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+    assert.match(t.visible(), /used 1 of 1 permitted attempts/);
+    assert.doesNotMatch(t.visible(), /resolve-pi/);
+    assert.equal(t.fake.dispatched.length, 0);
+  });
+
+  it('says whose the run is while the other reviewer waits for a reset, and never holds that window as if it would end', async () => {
+    const t = setup(2);
+    put('run_killed', 1, { dispatchOwner: gone() });
+    t.fake.admission.set('pi-local', { reason: 'full', windows: [{ kind: 'weekly', thresholdPercent: 60, usedPercent: 100, reservedPercent: 0, marginPercent: 5, estimatePercent: 4, availablePercent: -45, fits: false, resetsAt: 'Nov 11, 11:30pm', hoursToReset: 3 }] });
+    await t.pass();
+    assert.deepEqual(t.label(), [STATUS_BLOCKED], 'the other reviewer comes back by itself');
+    assert.match(t.visible(), /agentsys resolve-pi/);
+    assert.match(t.visible(), /yours to settle/);
+    assert.doesNotMatch(t.visible(), /Nothing is needed from you/);
+    assert.equal(listReservations().find((r) => r.runId === 'run_killed')?.state, 'outstanding');
+  });
+
+  it('says it beside a same-family review as well', async () => {
+    const t = setup(2);
+    put('run_killed', 1, { dispatchOwner: gone() });
+    t.store.addComment(20, renderReviewMarker({ sha: HEAD, findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest: createHash('sha256').update('').digest('hex') }));
+    t.fake.refuse.add('pi-local');
+    await t.pass();
+    assert.deepEqual(t.label(), [STATUS_BLOCKED]);
+    assert.match(t.visible(), /agentsys resolve-pi.*yours to settle/s);
+    assert.doesNotMatch(t.visible(), /Nothing is needed from you/);
+  });
+
+  it('waits quietly for a run whose dispatcher is alive, on its last attempt too', async () => {
+    for (const maxAttempts of [2, 1]) {
+      box.cleanup(); box = sandbox(); writeFloor(FIXTURE_FLOOR);
+      const t = setup(maxAttempts);
+      put('run_live', 1, { dispatchOwner: alive() }, 'pi-local', maxAttempts);
+      for (let n = 0; n < maxAttempts; n++) put(`run_spent${n}`, 2, ended(), 'pi-local', maxAttempts);
+      for (let n = 0; n < 4; n++) {
+        const r = await t.pass();
+        assert.equal(t.item(r).decision, 'blocked');
+        if (n === 0) continue; // the first pass also posts the assessment
+        assert.equal(r.classification, 'waiting');
+        assert.match(r.because, new RegExp(`the run of task ${task(1)} on pi-local to end`));
+      }
+      assert.deepEqual(t.label(), [STATUS_BLOCKED]);
+      assert.match(t.visible(), /Nothing is needed from you/);
+      assert.deepEqual(t.opened(), []);
+      assert.equal(listReservations().find((r) => r.runId === 'run_live')?.state, 'held');
+    }
+  });
+
+  it('settles a local Claude run whose process ended without a person, and asks for one while that process lives', async () => {
+    const t = setup(2, 'gpt');
+    put('run_claude', 1, { dispatchOwner: gone() }, 'claude-local');
+    mkdirSync(join(box.root, 'claude-local'), { recursive: true });
+    const session = join(box.root, 'claude-local', 'session-run_claude.json');
+    writeFileSync(session, JSON.stringify({ pid: process.pid }));
+    for (let n = 0; n < 2; n++) {
+      await t.pass();
+      assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+      assert.match(t.visible(), /agentsys recover/);
+      assert.doesNotMatch(t.visible(), /resolve-pi/);
+    }
+    writeFileSync(session, JSON.stringify({ pid: gone().pid }));
+    await t.pass();
+    assert.notEqual(getRun('run_claude')!.status, 'running');
+    assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
+    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
+  });
+});
+
+it('a sweep the loop was killed during is left for a person by name, and the next ticket still runs', async () => {
+  const t = setup(2);
+  t.store.pulls = [];
+  t.store.issues = t.store.issues.filter((i) => i.number !== 20);
+  for (const number of [50, 51]) t.store.addIssue({ number, labels: ['type:bug', 'auto', 'shaped', 'effort:home'] });
+  t.store.addComment(50, '<!-- fixture-claim -->\nClaimed by: fixture-loop');
+  const sweep = (over: Partial<RunRecord>) => put('run_sweep', 1, { taskId: 'loop-sweep-50', workClass: 'loop-sweep', loop: { stage: 'sweep', item: '#50', workType: 'type:bug', stopLine: 3 }, ...over });
+  const reason = async () => (await t.pass(['sweep'])).stages[0]!.items.find((i) => i.ref === '#50')!.reason;
+  sweep({ dispatchOwner: alive() });
+  assert.equal(await reason(), 'claim outstanding; its run is in flight');
+  sweep({ dispatchOwner: gone() });
+  assert.match(await reason(), /^claim outstanding; .*nobody has confirmed stopped .*agentsys status --task loop-sweep-50.*agentsys resolve-pi/);
+  assert.ok(t.fake.dispatched.every((i) => i.taskId === 'loop-sweep-51'));
+  assert.ok(t.fake.dispatched.length > 0);
+  assert.equal(listRuns().find((r) => r.id === 'run_sweep')?.status, 'running');
+});

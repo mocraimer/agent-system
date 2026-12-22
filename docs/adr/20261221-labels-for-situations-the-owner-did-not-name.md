@@ -22,9 +22,11 @@ A pull request takes the label of whoever has to act next:
 - Every stop-line skip is `loop:ready`, including one with findings the loop will not fix, because the
   stop-line is where the owner told the loop to end. The status comment says first that findings stand, or
   that the loop never reviewed it.
-- Where one independent review tier has used its attempts, or may still be running, and no other can start
-  now, the pull request is `loop:blocked` and both reasons are named. It becomes `loop:needs-human` only
-  when every independent tier has used its attempts or waits on a run nobody has confirmed stopped.
+- Where one independent review tier has used its attempts, or has a run that has not ended, and no other can
+  start now, the pull request is `loop:blocked` and both reasons are named. It becomes `loop:needs-human`
+  only when every independent tier has used its attempts or waits on a run nobody has confirmed stopped.
+- A run counts as ending by itself only while its dispatcher is alive. The time limit is the dispatcher's own
+  timer, so a run left by a killed loop is one nobody has confirmed stopped, unless recovery can settle it.
 - Where more than one label applies, the first of working, blocked, needs-human, ready, skipped wins.
 - A pull request a stage could not read keeps the label and comment it had. The others still move.
 
