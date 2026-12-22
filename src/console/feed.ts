@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { digest, stateRoot } from '../core/store.js';
+import { readCurrent } from '../loop/current.js';
 import { loopDir, loopHolder, readState } from '../loop/pass.js';
 import { listArmed } from '../loop/runner.js';
 import type { ArmedLoop } from '../loop/runner.js';
@@ -256,7 +257,7 @@ export class Feed {
       const due = now - this.polled < this.options.watchedMs && !freshness.refreshing && now - held.lastStore >= this.options.storeMs;
       const key = JSON.stringify([
         freshness.revision, this.recordsReady, this.records.runs.length, this.records.scorecards.length,
-        ...['state.json', 'paused.json'].map((f) => fileStamp(join(loopDir(project.repo), f))),
+        ...['state.json', 'paused.json', 'current.json'].map((f) => fileStamp(join(loopDir(project.repo), f))),
         this.runsOf(project.repo).map((r) => r.status).join(),
       ]);
       held.freshness = freshness;
@@ -335,6 +336,7 @@ export class Feed {
       const state = readState(project.repo);
       const armed = this.armedFor(project);
       const pid = loopHolder(project.repo);
+      const current = readCurrent(project.repo, pid);
       return projectPicture({
         ...base,
         runs,
@@ -345,6 +347,7 @@ export class Feed {
           streaks: state.streaks,
           ...(armed ? { armed: { intervalSeconds: armed.intervalSeconds } } : {}),
           ...(pid !== undefined ? { pid } : {}),
+          ...(current ? { current } : {}),
         },
         passes: recentPasses(loopDir(project.repo), project.repo),
       });

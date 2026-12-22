@@ -204,6 +204,19 @@ describe('the loop says only what its records show', () => {
     assert.equal(loop({ loop: { armed, pid: 7 }, runs: [fact(run('fix', 'PR #1'))] }).state, 'between', 'a run another process dispatched');
   });
 
+  it('takes the pass, its stage and the next start from the loop\'s own record', () => {
+    const armed = { intervalSeconds: 900 };
+    const held = { version: 1 as const, pid: 41 };
+    // A pass with nothing dispatched yet: without the record it would read as between passes.
+    const current = { ...held, state: 'pass' as const, startedAt: minutesAgo(3), stage: 'assess', stageAt: minutesAgo(1) };
+    const planning = loop({ loop: { armed, pid: 41, lastPass, current } });
+    assert.deepEqual([planning.state, planning.passStartedAt, planning.stagesNow, planning.nextPassAt], ['in-pass', minutesAgo(3), ['assess'], undefined]);
+    const beside = loop({ loop: { armed, pid: 41, current }, runs: [fact(run('shape', '#1'))] });
+    assert.deepEqual(beside.stagesNow, ['shape', 'assess']);
+    const waiting = loop({ loop: { armed, pid: 41, lastPass, current: { ...held, state: 'waiting', nextPassAt: minutesAgo(-2) } } });
+    assert.deepEqual([waiting.state, waiting.passStartedAt, waiting.stagesNow, waiting.nextPassAt], ['between', undefined, [], minutesAgo(-2)]);
+  });
+
   it('names a stall by the stages whose streak reached the store\'s limit, leaving paused ones out', () => {
     const facts = { lastPass, streaks: { review: 3, fix: 1, shape: 53 } };
     assert.deepEqual(loop({ loop: facts, paused: { shape: { by: 'o', at: 'T' } } }).stall,

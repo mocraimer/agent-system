@@ -11,6 +11,7 @@ import type { LoopState, PassReport } from '../loop/supervisor.js';
 import { trustReport } from '../loop/trust.js';
 import type { StageName } from '../loop/types.js';
 import { STAGES } from '../loop/types.js';
+import type { LoopCurrent } from '../loop/current.js';
 import type { Board, BoardItem } from './facts.js';
 import type {
   HistoryPicture, ImprovePicture, LoopPicture, PassMark, PastRun, Pile, ProjectPicture, RunDetail, RunPicture, StationPicture, StoreFreshness, VariantPicture, WindowPicture,
@@ -199,6 +200,8 @@ export interface LoopFacts {
   armed?: { intervalSeconds: number };
   /** The live process holding this repository's loop lock. */
   pid?: number;
+  /** That process's own record of the pass it is in, or of its wait. */
+  current?: LoopCurrent;
 }
 
 export interface ProjectInput {
@@ -238,16 +241,20 @@ function pileOf(items: BoardItem[]): Pile | undefined {
 }
 
 function loopPicture(input: ProjectInput): LoopPicture {
-  const { lastPass, streaks, armed, pid } = input.loop;
+  const { lastPass, streaks, armed, pid, current } = input.loop;
+  const pass = current?.state === 'pass' ? current : undefined;
   const running = pid === undefined ? [] : input.runs.filter((f) => !f.lost && f.run.status === 'running' && f.run.dispatchOwner?.pid === pid);
-  const state: LoopPicture['state'] = pid !== undefined ? (running.length > 0 ? 'in-pass' : 'between') : armed ? 'off' : 'not-armed';
+  const state: LoopPicture['state'] = pid !== undefined ? (pass || running.length > 0 ? 'in-pass' : 'between') : armed ? 'off' : 'not-armed';
   const threshold = Number(input.policy?.limits.get('stalled after passes')?.value);
   const stalled = STAGES.map((s) => s.name).filter((s) => !input.paused[s] && (streaks?.[s] ?? 0) >= threshold);
+  // The loop's own word for the next pass; without it, an armed loop's interval after its last one.
+  const nextPassAt = current?.nextPassAt
+    ?? (armed && lastPass ? new Date(Date.parse(lastPass.endedAt) + armed.intervalSeconds * 1000).toISOString() : undefined);
   return {
     state,
-    stagesNow: STAGES.map((s) => s.name).filter((s) => running.some((f) => stageOf(f.run) === s)),
-    ...(state === 'between' && armed && lastPass
-      ? { nextPassAt: new Date(Date.parse(lastPass.endedAt) + armed.intervalSeconds * 1000).toISOString() } : {}),
+    ...(pass?.startedAt ? { passStartedAt: pass.startedAt } : {}),
+    stagesNow: STAGES.map((s) => s.name).filter((s) => s === pass?.stage || running.some((f) => stageOf(f.run) === s)),
+    ...(state === 'between' && nextPassAt ? { nextPassAt } : {}),
     ...(lastPass ? { lastPass: { endedAt: lastPass.endedAt, result: lastPass.classification, because: lastPass.because } } : {}),
     ...(stalled.length > 0
       ? { stall: { passes: Math.max(...stalled.map((s) => streaks![s]!)), stages: stalled, because: lastPass?.because ?? '' } } : {}),
