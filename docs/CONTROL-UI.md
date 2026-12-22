@@ -13,11 +13,11 @@ node dist/cli/main.js ui --repo ~/src/larkspur
 # or, after installing the package: agentsys ui --repo ~/src/larkspur
 ```
 
-The console shows every repository a loop is armed for, and each one named with
-`--repo`, which takes a target repository's checkout whose `origin` is the GitHub
-repository and may be repeated. They are trusted startup configuration: a request
-selects a project by its id and never names a repository or a path. With no
-project at all the UI opens on Advanced, the coordinator's own views.
+`--repo` names the store the console watches: the target repository's checkout,
+whose `origin` is the GitHub repository. It is trusted startup configuration; the
+browser never names a repository or a path. Without `--repo` the map has no
+line to draw and says how to start it; More opens on Advanced, the coordinator's
+own views.
 `--store-file <file.json>` reads a fixture store from a file instead of GitHub,
 for tests and design reviews; nothing it does reaches GitHub. Give one for each
 `--repo`, in the same order. The page shows the first project.
