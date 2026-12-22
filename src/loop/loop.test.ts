@@ -2258,6 +2258,7 @@ describe('apply-comment on a pull request the loop did not open', () => {
     assert.equal(d.commands.dispatched.length, 3, 'it tries again every pass');
     assert.equal(notes().length, 1);
     assert.match(notes()[0]!.body, /could not carry out your `apply-comment` label yet/);
+    assert.match(notes()[0]!.body, /^```\n.*window 1 is full\n```$/m, 'what stopped the run is quoted, not read as markdown');
     assert.deepEqual(store.pulls[0]!.labels, [APPLY_COMMENT_LABEL]);
 
     d.commands.onDispatch = writing(() => '');

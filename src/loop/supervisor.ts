@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
+import { fenced, STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { Store } from './github.js';
 import type { Fault, HeldBy, Item, PassStage, RuntimeProbe, StageName, StagePlan } from './types.js';
 
@@ -158,7 +158,9 @@ export function classify(
   if (stalls.length > 0) {
     return { classification: 'stalled', because: stalls.map((s) => `${s.subject} ${s.detail}`).join('; '), streaks, stalls };
   }
-  const blocked = stages.flatMap((s) => s.items.filter((i) => i.decision === 'blocked' || i.blocked !== undefined).map((i) => `${s.stage} ${i.ref}: ${i.result ?? i.reason}`));
+  const blocked = stages.flatMap((s) => s.items.filter((i) => i.decision === 'blocked' || i.blocked !== undefined)
+    // The status comment carries this line, and a runtime's own words belong in its fault's fenced evidence.
+    .map((i) => `${s.stage} ${i.ref}: ${i.heldBy ? `waits on ${i.heldBy.join(' and ')}, not ready` : i.result ?? i.reason}`));
   blocked.push(...faults.filter((f) => f.kind === 'error').map((f) => `${f.stage} ${f.subject}: ${f.detail}`));
   if (blocked.length > 0) return { classification: 'blocked', because: blocked.join('; '), streaks, stalls };
   const worked = stages.filter((s) => s.counts.queue > 0);
@@ -196,9 +198,7 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
     '',
     'Evidence:',
     '',
-    '```',
-    fault.evidence,
-    '```',
+    fenced(fault.evidence),
     '',
     'The loop updates this issue while the fault recurs and opens no second one for it. It closes this issue automatically after 2 consecutive complete passes in which the fault is absent.',
     ...(fault.probe ? ['Each pass starts the runtime once to ask, whether or not it has work for it, and counts the fault absent only when the runtime answers or the store configuration no longer names it.'] : []),
@@ -331,7 +331,11 @@ export function renderPassLog(report: PassReport): string {
     }
     for (const n of s.notes) lines.push(`   ${n}`);
   }
-  for (const f of report.faults) lines.push(`fault ${f.kind} in ${f.stage}: ${f.subject} — ${f.detail}`);
+  for (const f of report.faults) {
+    lines.push(`fault ${f.kind} in ${f.stage}: ${f.subject} — ${f.detail}`);
+    // Asked with nothing to dispatch, a runtime has no item whose reason would say it.
+    if (f.stage === 'runtime') lines.push(...f.evidence.split('\n').map((l) => `   ${l}`));
+  }
   lines.push(`pass ${report.passId}: ${report.classification} — ${report.because}`);
   return lines.join('\n');
 }

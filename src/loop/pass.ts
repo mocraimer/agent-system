@@ -129,7 +129,7 @@ function runtimeFaults(ctx: PassContext): Fault[] {
     if (!outcome || first.has(runtime)) continue;
     first.set(runtime, {
       stage: 'runtime', kind: 'error', subject: runtime, probe: { runtime, entry },
-      detail: `${runtime} is not ready: ${outcome.summary}`,
+      detail: `${runtime} is not ready; the evidence is its own words`,
       evidence: [outcome.summary, `Next: ${outcome.nextAction}`].join('\n'),
     });
   }

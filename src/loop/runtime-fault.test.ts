@@ -101,6 +101,21 @@ describe('a runtime that cannot start (ticket #11)', () => {
     assert.ok((item.blocked ?? item.reason).includes(CAUSE), 'the waiting item carries the runtime\'s cause');
   });
 
+  it('publishes its words only inside the issue\'s fenced evidence, and keeps them in the local pass log', async () => {
+    const { store, commands, repo } = setup(false);
+    const log: string[] = [];
+    const report = await runPass({ store, commands, repo, rules: fixtureRules(), log: (l) => log.push(l) }, { dryRun: false });
+    const issue = store.issues.find((x) => x.number === faultIssues(store)[0]!.target)!;
+    const [before, inside, after] = issue.body.split(/^```$/m);
+    assert.ok(inside!.includes(CAUSE));
+    assert.ok(!before!.includes('Failed to load') && !after!.includes('Failed to load'), issue.body);
+    const comments = [...store.commentsBy.values()].flat().map((c) => c.body);
+    assert.ok(comments.some((c) => c.includes('waits on pi-local, not ready')), 'the status comment says what the item waits on');
+    assert.deepEqual(comments.filter((c) => c.includes('Failed to load')), []);
+    assert.doesNotMatch(report.because, /Failed to load/);
+    assert.ok(log.join('\n').includes(CAUSE));
+  });
+
   // A review the loop could only have done by the author's own model family waits for an independent
   // tier: planning blocks it, so nothing is dispatched and nothing is acted on.
   it('stalls no stage through an item that planning blocked on the runtime', async () => {

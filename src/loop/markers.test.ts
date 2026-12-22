@@ -51,3 +51,10 @@ describe('useMarkerPrefix', () => {
     assert.deepEqual(parsed(rendered), Array(8).fill(undefined), 'another prefix reads none of them');
   });
 });
+
+describe('quoting another program\'s words', () => {
+  it('uses a fence that the text cannot close', () => {
+    assert.equal(markers.fenced('Error: plain'), '```\nError: plain\n```');
+    assert.equal(markers.fenced('a ```` b'), '`````\na ```` b\n`````');
+  });
+});
