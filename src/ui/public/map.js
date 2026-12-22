@@ -11,6 +11,9 @@ export const NARROW = 700;
 const STAGES = ['shape', 'assess', 'sweep', 'review', 'fix', 'merge', 'close', 'release', 'verify'];
 const HEAD = 36;
 const MIN_LANE = 124;
+/** The height a run takes under its station: with a word below it, and without. */
+const WORD_ROW = 60;
+const RUN_ROW = 36;
 
 export const bullet = (project, index) => h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, initial(project.name));
 
@@ -31,6 +34,7 @@ function loopLine(project, now) {
   const { loop } = project;
   if (loop.state === 'in-pass') return { text: `pass running${loop.passStartedAt ? ` ${span(now - Date.parse(loop.passStartedAt))}` : ''}`, on: true };
   if (loop.state === 'not-armed') return { text: 'loop not armed' };
+  if (loop.state === 'unknown') return { text: 'loop: not known now' };
   const last = loop.lastPass ? `last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago` : undefined;
   if (loop.state === 'off') return { text: 'loop not running', after: last, off: true };
   const due = loop.nextPassAt ? Date.parse(loop.nextPassAt) - now : 0;
@@ -85,13 +89,14 @@ export function faultFlag(project, now) {
   }, 'Fault', faults.count > 1 ? h('b', { class: 'flag-count' }, faults.count) : null, wait ? h('span', { class: 'flag-age' }, wait) : null);
 }
 
-export function headRows(project, index, now, { strip, width, compact, onMap } = {}) {
+export function headRows(project, index, now, { strip, width, compact, onMap, link = true } = {}) {
   const loop = loopLine(project, now);
   const store = storeLine(project, now);
   const stall = project.loop.stall;
   return [
     h('div', { class: 'name-row', 'data-key': 'name' },
-      bullet(project, index), h('h2', { dir: 'auto', 'data-tip': project.repo }, project.name),
+      bullet(project, index), h('h2', { dir: 'auto', 'data-tip': link ? `Open ${project.repo}` : project.repo },
+        link ? h('button', { class: 'project-link', type: 'button', 'data-key': `open-${project.id}`, 'data-go': `project/${encodeURIComponent(project.id)}`, 'aria-label': `Open project ${project.name}` }, project.name) : project.name),
       project.store.refreshing ? spinner('Reading the store now') : null),
     strip ? passStrip(project.passes, width, compact ? 24 : 34, { label: stripLabel(project), key: 'strip' }) : null,
     stall ? h('p', { class: 'stall-line', 'data-key': 'stall', 'data-tip': stall.because }, stallWords(stall)) : null,
@@ -131,9 +136,9 @@ function underStation(project, index, st, i, geo, ty, now, ctx) {
       style: { left: x - width / 2, top: cy - 15, width },
       'aria-label': runName(run, now), 'data-tip': [run.ref && itemNumber(run.ref), run.doing || run.title || runName(run, now)].filter(Boolean).join(' · '),
     }, capsuleFace(run, now)));
-    if (word) out.push(h('span', { class: `tag ${times.over && !state ? 'run-over' : run.state}`, 'data-key': `word-${run.id}`, style: { left: x, top: cy + 17 } }, word));
-    y = cy + 19 + (word ? 15 : 0);
-    cy += word ? 53 : 34;
+    if (word) out.push(h('span', { class: `tag ${times.over && !state ? 'run-over' : run.state}`, 'data-key': `word-${run.id}`, style: { left: x, top: cy + 19 } }, word));
+    y = cy + 19 + (word ? 19 : 0);
+    cy += word ? WORD_ROW : RUN_ROW;
   });
   if (runs.length > 3) {
     out.push(h('button', {
@@ -317,7 +322,7 @@ function lane(project, index, geo, top, height, now, ctx) {
     const runs = [...st.runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).slice(0, 3);
     runs.slice(1).forEach((_, n) => {
       const above = runTimes(runs[n], now);
-      y += runWord(runs[n], above) || above.over ? 53 : 34;
+      y += runWord(runs[n], above) || above.over ? WORD_ROW : RUN_ROW;
       const b = col * 0.3;
       const from = X(i) - col * 0.62;
       group.push(s('path', { class: 'siding-track', d: `M${from} ${ty}C${from + b * 0.5} ${ty} ${from + b * 0.4} ${ty + y} ${from + b} ${ty + y}L${X(i)} ${ty + y}` }));
@@ -378,9 +383,10 @@ function lane(project, index, geo, top, height, now, ctx) {
   }
   if (quiet || unread) {
     const words = unread ? (project.records === 'reading' ? 'reading records…' : 'store not read yet') : 'all quiet';
-    html.push(h('p', { class: 'lane-word', 'data-key': `word-${project.id}`, style: { left: (LW + W) / 2, top: top + (ty - top) / 2 - 10 } }, words));
+    // Over the working part of the line, where the eye looks for flags.
+    html.push(h('p', { class: 'lane-word', 'data-key': `word-${project.id}`, style: { left: (depot + (stopX ?? endX)) / 2, top: ty - 42 } }, words));
   }
-  if (index) svg.push(s('line', { class: 'lane-rule', x1: 14, x2: W, y1: top + 0.5, y2: top + 0.5 }));
+  if (top > HEAD) svg.push(s('line', { class: 'lane-rule', x1: 14, x2: W, y1: top + 0.5, y2: top + 0.5 }));
   return { svg, html };
 }
 
@@ -392,7 +398,7 @@ export function geometry(width) {
   return { W: width, LW, col, X: (i) => LW + (i + 0.45) * col };
 }
 
-export function drawMap({ width, height, projects, now, selected }) {
+export function drawMap({ width, height, projects, now, selected, offset = 0 }) {
   if (!projects.length) return [emptyMap()];
   const geo = geometry(width);
   const { X, col } = geo;
@@ -410,7 +416,8 @@ export function drawMap({ width, height, projects, now, selected }) {
   });
   let top = HEAD;
   projects.forEach((project, index) => {
-    const drawn = lane(project, index, geo, top, heights[index], now, ctx);
+    // `offset` keeps a line's own colour when it is drawn without the others.
+    const drawn = lane(project, index + offset, geo, top, heights[index], now, ctx);
     top += heights[index];
     svg.push(...drawn.svg);
     html.push(...drawn.html);

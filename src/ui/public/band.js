@@ -1,10 +1,9 @@
 /* The bottom band: the last three hours of runs on one axis, one group of lanes per project, now at the right. */
 import { clock, h, initial, MINUTE, span } from './draw.js';
-import { itemNumber } from './marks.js';
+import { END_WORDS, itemNumber } from './marks.js';
 import { lineClass } from './map.js';
 
 export const BAND_HOURS = 3;
-const END_WORDS = { running: 'running', confirmed: 'done', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'end unknown' };
 
 /** Put each run on the first row where it does not touch another. */
 function pack(runs, maxRows) {

@@ -1,0 +1,161 @@
+/*
+ * Everything recorded about one item, a merged pull request too: where it
+ * stands, the evidence, its scorecards and verdicts, the attempts and the build
+ * that made them, what this kind of work has earned, and freezing it as a case.
+ */
+import { api, apiText, projectPath } from './api.js';
+import { documents, facts } from './decide.js';
+import { age, h, initial } from './draw.js';
+import { freezeForm } from './forms.js';
+import { lineClass } from './map.js';
+import { spinner } from './marks.js';
+
+let ctx;
+let open;
+
+export function start(context) { ctx = context; }
+export const isOpen = () => Boolean(open);
+export function close() { open = undefined; }
+export const selected = () => (open ? { project: open.project } : undefined);
+
+export function show({ project, ref }) {
+  open = { project, ref, files: new Map(), texts: new Map(), raw: false, focusTitle: true };
+  void read();
+}
+
+async function read() {
+  const at = open;
+  at.error = undefined;
+  try {
+    const [data, view] = await Promise.all([
+      api(projectPath(at.project, `console/inspect?ref=${encodeURIComponent(at.ref)}`)),
+      api(projectPath(at.project, 'console/view')).catch(() => undefined),
+    ]);
+    Object.assign(at, { data, verdicts: (view?.board.verdicts || []).filter((v) => data.item.cards.includes(v.cardId)) });
+    if (open === at) ctx.render();
+    if (data.run) {
+      at.evidence = await api(`/api/evidence/runs/${encodeURIComponent(data.run.id)}`).then((r) => r.files || [], () => []);
+    }
+  } catch (error) {
+    at.error = error.message;
+  }
+  if (open === at) ctx.render();
+}
+
+async function readFile(name, url) {
+  const at = open;
+  if (at.texts.has(name)) at.texts.delete(name);
+  else at.texts.set(name, await apiText(url).catch((error) => error.message));
+  if (open === at) ctx.render();
+}
+
+export function click(element) {
+  const what = element.dataset.do;
+  if (what === 'file') return void readFile(element.dataset.name, element.dataset.url);
+  if (what === 'raw') open.raw = !open.raw;
+  else if (what === 'refresh') void read();
+  else if (what === 'decide') {
+    const { stage } = open.data.item;
+    return ctx.openDecide({ project: open.project, stage, at: open.data.item.held ? 'held' : 'pile', ref: open.ref }, element);
+  }
+  ctx.render();
+}
+
+export function afterDraw(root) {
+  if (!open?.focusTitle) return;
+  const title = root.querySelector('h1[tabindex]');
+  if (title && (open.data || open.error)) {
+    open.focusTitle = false;
+    title.focus({ preventScroll: true });
+  }
+}
+
+const section = (key, heading, ...children) => h('section', { 'data-key': key }, h('h2', null, heading), ...children);
+const nothing = (words) => h('p', { class: 'dim' }, words);
+const STATUS = { passed: 'ok', completed: 'ok', success: 'ok', failed: 'bad', error: 'bad' };
+const chip = (word) => h('span', { class: `status ${STATUS[word] || ''}` }, word);
+const tally = (t) => `${t.accepted} · ${t['rework-needed']} · ${t.rejected}`;
+
+function scorecards(data, verdicts) {
+  if (!data.cards.length) return nothing('No scorecard is about this item yet.');
+  return h('ul', { class: 'cards-list' }, data.cards.map((c) => h('li', { 'data-key': c.id },
+    h('p', null, h('b', null, c.loop?.stage || 'run'), ` ${c.tier} `, chip(c.finalStatus), h('span', { class: 'posted' }, `${age(ctx.now() - Date.parse(c.createdAt))} ago`)),
+    h('p', { class: 'mono dim' }, c.id, ' · prompt ', c.prompt ? `${c.prompt.template} ${c.prompt.short}` : 'not recorded'),
+    h('p', { class: 'dim' }, c.checks.length ? c.checks.map((k) => `${k.name}: ${k.outcome}`).join(', ') : 'no checks recorded'),
+    verdicts.filter((v) => v.cardId === c.id).map((v) => h('p', { class: `verdict-line ${v.source}`, 'data-key': `${v.source}-${v.detail}` },
+      h('span', { class: `source ${v.source}` }, v.source), ` ${v.verdict}${v.superseded ? ', superseded and kept' : ''}`, h('span', { class: 'dim' }, ` ${v.detail}`))))));
+}
+
+function attempts(data) {
+  if (!data.attempts?.length) return nothing('No recorded attempt for this item.');
+  return h('ul', { class: 'cards-list' }, data.attempts.map((run) => h('li', { 'data-key': run.id },
+    h('p', null, h('b', { class: 'mono' }, run.id), ' runtime ', chip(run.status), ' delivery ', chip(run.delivery?.status || 'unknown'),
+      run.delivery?.source === 'operator-attested' ? ' attested by the operator, not automatic proof' : ''),
+    h('p', { class: 'dim' }, `${run.delivery?.by ? `Attested by ${run.delivery.by}. ` : ''}${run.delivery?.reason || 'No verified delivery recorded.'}`),
+    h('p', { class: 'mono dim' }, `build ${run.build?.digest || 'unknown'} · dispatched ${run.runtimeDispatched === undefined ? 'unknown' : run.runtimeDispatched ? 'yes' : 'no'}`))));
+}
+
+function trust(data) {
+  const { trust: t } = data;
+  const columns = ['Stage', 'Runs', 'Independent', 'Reviews', 'Findings', 'Fix rounds (PRs cleaned)', 'Escalations', 'Merges to dev', 'Derived ✓ · ↻ · ✗', 'Explicit ✓ · ↻ · ✗'];
+  return [
+    h('p', null, h('b', null, `Stop-line in force: rung ${t.stopLine}`), h('span', { class: 'dim' }, ` · ${t.stopLineSource}`)),
+    t.rows.length ? h('div', { class: 'table-scroll', tabindex: 0 }, h('table', { class: 'records' },
+      h('thead', null, h('tr', null, columns.map((c) => h('th', null, c)))),
+      h('tbody', null, t.rows.map((r) => h('tr', { 'data-key': r.stage }, [r.stage, r.runs, r.independentReviews, r.reviews, r.findings, `${r.fixRounds} (${r.pullsCleaned})`, r.escalations, r.mergesToDev, tally(r.verdicts.derived), tally(r.verdicts.explicit)].map((v) => h('td', null, v)))))))
+      : nothing('No scorecard records loop work of this type yet.'),
+    h('p', { class: 'dim' }, 'Counts only. Derived verdicts are read from what was done on GitHub; explicit ones are what you said. Neither is folded into the other.'),
+  ];
+}
+
+function files(data) {
+  if (!data.run) return nothing('No run recorded for this item.');
+  if (!open.evidence) return spinner('Reading the run’s files');
+  if (!open.evidence.length) return nothing(`Run ${data.run.id} left no file.`);
+  return h('ul', { class: 'files' }, open.evidence.map((file) => h('li', { 'data-key': file.name },
+    h('button', { class: 'link', type: 'button', 'data-do': 'file', 'data-name': file.name, 'data-url': file.url, 'aria-expanded': open.texts.has(file.name) ? 'true' : 'false' }, `${file.name} · ${file.bytes} bytes`),
+    open.texts.has(file.name) ? h('pre', { class: 'output', tabindex: 0 }, open.texts.get(file.name)) : null)));
+}
+
+export function draw() {
+  const picture = ctx.picture();
+  const project = picture?.projects.find((p) => p.id === open.project);
+  if (!project) return [];
+  const index = picture.projects.indexOf(project);
+  const { data } = open;
+  const top = h('header', { class: 'panel-top', 'data-key': 'top' },
+    h('span', { class: `bullet ${lineClass(index)}`, 'aria-hidden': 'true' }, initial(project.name)),
+    h('span', { class: 'panel-where', dir: 'auto' }, `${project.name} · ${open.ref} · record`),
+    h('button', { type: 'button', class: 'close', 'data-key': 'close', 'data-act': 'close', 'aria-label': 'Close' }, '×'));
+  if (!data) {
+    return [top, h('div', { class: 'sheet', 'data-key': 'sheet' }, open.error
+      ? [h('h1', { tabindex: -1 }, open.ref), h('p', { class: 'refusal', role: 'alert' }, `The record could not be read: ${open.error}`),
+        h('button', { type: 'button', class: 'secondary', 'data-do': 'refresh' }, 'Try again')]
+      : h('div', { class: 'loading', 'aria-label': 'Reading the record' }, h('i'), h('i'), h('i')))];
+  }
+  const { item } = data;
+  const evidence = documents(data, item);
+  return [top, h('div', { class: 'panel-body', 'data-key': 'body' }, h('div', { class: 'sheet-column', 'data-key': 'column' },
+    h('div', { class: 'sheet record', 'data-key': `sheet-${open.ref}`, tabindex: -1 },
+      h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, item.title),
+      h('p', { class: 'standing', 'data-key': 'standing' }, h('b', null, item.column), h('span', { dir: 'auto' }, ` · ${item.because}`)),
+      item.waitsFor ? h('p', { class: 'dim', 'data-key': 'waits' }, `Waits for ${item.waitsFor}`) : null,
+      h('p', { class: 'record-links', 'data-key': 'links' },
+        item.action && item.station && item.action !== 'open' ? h('button', { type: 'button', class: 'primary', 'data-do': 'decide' }, 'Decide') : null,
+        h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub ↗')),
+      h('ul', { class: 'facts', 'data-key': 'facts', 'aria-label': 'Evidence' }, facts(data, item, ctx.now())),
+      h('div', { class: 'record-docs', 'data-key': 'docs' }, evidence.length ? evidence : nothing('No current proposal, assessment or review is recorded for it.')),
+      section('cards', 'Scorecards and verdicts', scorecards(data, open.verdicts)),
+      section('files', 'Files of the newest run', files(data)),
+      section('attempts', 'Attempts and build',
+        h('p', { class: data.buildIdentity?.loadedMatchesDisk === false ? 'refusal' : 'dim' }, data.buildIdentity?.loadedMatchesDisk === false
+          ? 'The running build differs from the files on disk. Check the loaded identity before drawing a conclusion.'
+          : 'Loaded and selected build identities are reported separately; unknown is not a match.'),
+        attempts(data),
+        h('button', { type: 'button', class: 'link', 'data-do': 'raw', 'aria-expanded': open.raw ? 'true' : 'false' }, open.raw ? 'Hide raw' : 'Show raw'),
+        open.raw ? h('pre', { class: 'output', tabindex: 0 }, JSON.stringify(data.buildIdentity || {}, null, 2)) : null),
+      section('trust', `What ${data.trust.workType} has earned`, trust(data)),
+      h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'),
+        h('p', { class: 'dim' }, 'Pins this item’s inputs with the outcome you expect into a new frozen suite version, to replay against another prompt or tier.'),
+        h('div', { 'data-keep': true }, freezeForm(project.id, item))))))];
+}

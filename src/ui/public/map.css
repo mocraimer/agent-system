@@ -30,6 +30,9 @@
 .line-head { position: absolute; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; font-family: var(--cond); }
 .name-row { display: flex; align-items: center; gap: 8px; max-width: 100%; height: 30px; }
 .name-row h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 23px; font-weight: 700; }
+.project-link { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; vertical-align: top; }
+.project-link:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.project-link:focus-visible { outline-offset: -2px; }
 .line-head.compact { gap: 1px; }
 .line-head.compact h2 { font-size: 19px; }
 .line-head.compact .stall-line { font-size: 14px; }
@@ -187,10 +190,11 @@
 .band.many .bullet { margin-top: -8px; width: 16px; height: 16px; font-size: 12px; }
 .past { position: absolute; display: block; height: 16px; overflow: hidden; border-radius: 4px; padding: 0; font: 600 12px/16px var(--cond); white-space: nowrap; }
 .past.running { background: var(--run-fill); color: #fff; border-radius: 4px 1px 1px 4px; }
+/* Each ending has its own shape as well as its colour. */
 .past.confirmed { background: var(--ok-fill); }
-.past.unconfirmed { background: repeating-linear-gradient(135deg, var(--sunk) 0 3px, var(--faint) 3px 7px); box-shadow: inset 0 0 0 1.5px var(--edge); }
-.past.stopped { background: light-dark(#6b675e, #8b95a5); color: light-dark(#fff, #10141a); }
-.past.lost { background: var(--you); color: var(--you-ink); }
+.past.unconfirmed { box-shadow: inset 0 0 0 2px var(--edge); }
+.past.stopped { background: repeating-linear-gradient(135deg, var(--edge) 0 2.5px, transparent 2.5px 6px); box-shadow: inset 0 0 0 1px var(--edge); }
+.past.lost { border-radius: 4px 0 0 4px; background: linear-gradient(var(--you), var(--you)) left / calc(100% - 7px) 100% no-repeat, linear-gradient(to bottom right, var(--you) 49%, transparent 51%) right / 7.5px 100% no-repeat; }
 .past.uncertain { border: 1.5px dashed var(--edge); line-height: 13px; color: var(--mute); }
 .band-more { position: absolute; right: 4px; top: 2px; font-size: 12px; color: var(--mute); }
 .band-empty { position: absolute; top: 0; transform: translateX(-50%); padding: 0 10px; background: var(--ground); font-size: 14px; color: var(--mute); white-space: nowrap; }
@@ -244,7 +248,7 @@
 .ghost-lines circle { fill: var(--ground); stroke: var(--faint); stroke-width: 4; }
 
 /* ---------------------------------------------------------------- narrow: each line turned on its side */
-@media (min-width: 701px) and (max-width: 1199px) {
+@media (min-width: 701px) and (max-width: 1279px) {
   /* The first stage's name needs the corner: the key keeps its mark and its name, not its words. */
   .key-button { gap: 0; left: 10px; width: 24px; padding: 0 0 0 3px; overflow: hidden; font-size: 0; }
   .key-button::before { flex: none; font-size: 12px; }

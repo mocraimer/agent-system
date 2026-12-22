@@ -81,8 +81,15 @@ a { color: var(--run); }
 .connect h2 { font: 700 22px var(--cond); }
 
 main { flex: 1 0 0; min-height: 0; display: flex; flex-direction: column; }
-body.with-panel main { margin-right: var(--panel-width); }
 :root { --panel-width: clamp(580px, 53vw, 920px); }
+body.with-panel main { margin-right: var(--panel-width); }
+body.covered main { margin-right: 0; }
+body.covered .side-panel { top: 280px; width: 100vw; border-top: 2px solid var(--edge); border-left: 0; animation: none; }
+body.covered .map { flex: none; width: 100%; height: 226px; }
+body.covered .home { flex: none; }
+body.covered .rail, body.covered .band, body.covered .key-button { display: none !important; }
+.view { flex: 1 0 0; min-height: 0; overflow: hidden auto; }
+.below { position: fixed; z-index: 25; bottom: 10px; left: 50%; transform: translateX(-50%); padding: 0 16px; height: 36px; border-radius: 18px; background: var(--ink); color: var(--ground); font: 700 15px var(--cond); box-shadow: var(--shadow); white-space: nowrap; }
 
 .tip { position: fixed; z-index: 60; pointer-events: none; max-width: 280px; padding: 6px 10px; border-radius: 6px; background: var(--ink); color: var(--ground); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 
@@ -94,15 +101,18 @@ body.with-panel main { margin-right: var(--panel-width); }
 @media (min-width: 701px) and (max-height: 640px) {
   html, body { height: auto; min-height: 100%; }
   main { flex: none; height: 620px; }
-  .more-view { overflow: visible; }
+  main:has(.view:not([hidden])) { height: auto; }
+  .view { flex: none; overflow: visible; }
 }
 @media (max-width: 700px) {
   .bar { gap: 4px; padding: 0 8px; }
   .brand-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .views button { padding: 0 10px; height: 44px; border-radius: 22px; }
-  .views button:disabled { display: none; }
+  .views { gap: 0; }
+  .views button { padding: 0 7px; height: 44px; border-radius: 22px; font-size: 15px; }
+  .waiting-oldest { display: none; }
+  .view { flex: 1 0 auto; overflow: visible; }
   .waiting { gap: 6px; padding: 0 4px; height: 44px; font-size: 15px; }
   .waiting-words { display: none; }
-  .theme { width: 44px; height: 44px; }
+  .theme { width: 40px; height: 44px; margin-right: -4px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

@@ -7,10 +7,14 @@ import * as decide from './decide.js';
 import { drawGauges } from './gauges.js';
 import { drawKey } from './key.js';
 import { drawMap, geometry, oldestWaiting } from './map.js';
-import { createMore } from './more.js';
+import * as improve from './improve.js';
+import * as more from './more.js';
+import * as project from './project.js';
+import * as record from './record.js';
 import * as run from './run.js';
 import * as station from './station.js';
 import { drawStrips } from './strips.js';
+import * as time from './time.js';
 
 const $ = (selector) => document.querySelector(selector);
 const mapEl = $('#map');
@@ -27,24 +31,55 @@ let history;
 let skew = 0;
 let failures = 0;
 let connected = false;
-let view = 'map';
-/** More was asked for before there was a picture to show it from. */
-let moreDue = false;
+/** The view on screen: its name and, for a project, which one. */
+let route = { view: 'map' };
+/** A view asked for before there was a picture to show it from, or an old address that opens a decision. */
+let due = {};
 let keyOpen = false;
 let returnTo;
-let more;
 
 const now = () => Date.now() + skew;
+const offline = () => failures >= 3;
+
+/**
+ * The picture as it may be shown. While the console does not answer, nothing read
+ * earlier claims to be current: the stores read as old and the loops as unknown.
+ */
+let stale;
+function current() {
+  if (!offline() || !picture) return picture;
+  if (stale?.of !== picture) {
+    stale = {
+      of: picture,
+      picture: {
+        ...picture,
+        projects: picture.projects.map((p) => (p.store.state === 'none' ? p : {
+          ...p, store: { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' }, loop: { state: 'unknown', stagesNow: [], stall: p.loop.stall },
+        })),
+      },
+    };
+  }
+  return stale.picture;
+}
+
+const VIEWS = { project, time, improve, more };
 const context = {
-  picture: () => picture,
+  picture: current,
+  history: () => history,
   now,
   render,
   poll,
+  offline,
+  go,
   say: (words) => { $('#say').textContent = words; },
-  openRecord(project, ref) { closePanel(); setView('more'); more.inspect(project, ref); },
+  openRecord(projectId, ref) { openPanel(document.activeElement, () => record.show({ project: projectId, ref })); },
+  openDecide(args, element) { openPanel(element, () => decide.show(args)); },
+  openRun(args, element) { openPanel(element, () => run.show(args)); },
 };
-for (const panel of [decide, run, station]) panel.start(context);
-const panel = () => (decide.isOpen() ? decide : run.isOpen() ? run : undefined);
+const PANELS = [decide, run, record];
+for (const module of [...PANELS, station, ...Object.values(VIEWS)]) module.start(context);
+const panel = () => PANELS.find((module) => module.isOpen());
+const viewElement = () => $(`#${route.view}-view`);
 
 /* ---------------------------------------------------------------- drawing */
 
@@ -68,17 +103,30 @@ function header() {
 
 function banner() {
   const el = $('#offline');
-  el.hidden = failures < 3;
-  if (!el.hidden) el.textContent = `Console not answering${picture ? `. Showing what was read at ${clock(picture.at)}` : ''}.`;
+  el.hidden = !offline();
+  if (!el.hidden) el.textContent = `Console not answering${picture ? `. What is shown was read at ${clock(picture.at)} and may have changed` : ''}. Trying again.`;
 }
 
-function drawHome() {
-  if (!picture) return;
-  const { projects, windows } = picture;
-  const time = now();
+/**
+ * On a narrower window an open panel covers the map instead of squeezing it;
+ * the line it is about stays in full above it.
+ */
+function coveredProject() {
+  const open = panel();
+  const { innerWidth: width, innerHeight: height } = window;
+  if (!open || width <= 700 || width >= 1280 || height < 640) return undefined;
+  return open.selected?.()?.project;
+}
+
+function drawHome(covered) {
+  const shown = current();
+  if (!shown) return;
+  const { windows } = shown;
+  const projects = covered ? shown.projects.filter((p) => p.id === covered) : shown.projects;
+  const at = now();
   const small = narrow.matches;
   document.body.classList.toggle('narrow', small);
-  patch(railEl, drawGauges(windows, time, { horizontal: small }));
+  patch(railEl, drawGauges(windows, at, { horizontal: small }));
   railEl.hidden = !windows.length;
   bandEl.hidden = !projects.length;
   bandEl.classList.toggle('many', projects.length > 3);
@@ -86,11 +134,26 @@ function drawHome() {
   const height = mapEl.clientHeight;
   // A hidden or collapsing window has nothing to lay out.
   if (width < 200) return;
-  if (small) patch(mapEl, projects.length ? drawStrips({ width, projects, now: time }) : drawMap({ width, height, projects, now: time }));
-  else patch(mapEl, drawMap({ width, height, projects, now: time, selected: decide.selected() }));
-  if (projects.length) {
-    patch(bandEl, drawBand({ history, projects, now: time, width: bandEl.clientWidth, left: small ? 40 : geometry(width).LW }));
+  const offset = covered ? shown.projects.findIndex((p) => p.id === covered) : 0;
+  if (small) patch(mapEl, projects.length ? drawStrips({ width, projects, now: at }) : drawMap({ width, height, projects, now: at }));
+  else patch(mapEl, drawMap({ width, height, projects, now: at, selected: decide.selected(), offset }));
+  if (projects.length && !covered) {
+    patch(bandEl, drawBand({ history, projects, now: at, width: bandEl.clientWidth, left: small ? 40 : geometry(width).LW }));
   }
+}
+
+/** A short or narrow window says that there is more below, and how much of it waits. */
+function hintBelow() {
+  const hint = $('#below');
+  hint.hidden = true;
+  if (!connected || panel() || keyOpen || (window.innerHeight >= 700 && window.innerWidth >= 700)) return;
+  const scroller = [document.scrollingElement, mapEl, viewElement()].find((el) => el && !el.closest('[hidden]') && el.scrollHeight - el.clientHeight - el.scrollTop > 40 && window.getComputedStyle(el).overflowY !== 'hidden');
+  if (!scroller) return;
+  const floor = window.innerHeight - 12;
+  const waiting = [...$('#main').querySelectorAll('[data-act="pile"]')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().top > floor).length;
+  hint.hidden = false;
+  hint.textContent = waiting ? `↓ ${waiting} more waiting below` : '↓ more below';
+  hint.onclick = () => scroller.scrollBy({ top: scroller.clientHeight * 0.8, behavior: 'smooth' });
 }
 
 let drawing = false;
@@ -99,17 +162,27 @@ function render() {
   drawing = true;
   header();
   banner();
-  if (view === 'map') drawHome();
-  const current = panel();
-  panelEl.hidden = !current;
-  document.body.classList.toggle('with-panel', Boolean(current));
-  patch(panelEl, current ? current.draw() : []);
-  current?.afterDraw(panelEl);
+  const open = panel();
+  panelEl.hidden = !open;
+  const covered = coveredProject();
+  // Only the map makes room beside a panel; the other views keep their width under it.
+  document.body.classList.toggle('with-panel', Boolean(open) && route.view === 'map');
+  document.body.classList.toggle('covered', Boolean(covered));
+  if (route.view === 'map') drawHome(covered);
+  else if (picture) {
+    const root = viewElement();
+    const module = VIEWS[route.view];
+    patch(root, module.draw(root.clientWidth));
+    module.afterDraw?.(root);
+  }
+  patch(panelEl, open ? open.draw() : []);
+  open?.afterDraw(panelEl);
   const pop = station.isOpen() ? station.draw() : null;
   popEl.hidden = !pop;
   patch(popEl, pop);
   if (pop) station.afterDraw(popEl);
   if (tipOwner && !tipOwner.isConnected) hideTip();
+  hintBelow();
   drawing = false;
 }
 
@@ -141,12 +214,10 @@ function poll() {
       const answer = await api(`/api/live${picture ? `?since=${encodeURIComponent(picture.revision)}` : ''}`);
       skew = Date.parse(answer.at) - Date.now();
       failures = 0;
-      if (!answer.unchanged) {
-        picture = answer;
-        decide.changed();
-      } else picture = { ...picture, at: answer.at };
+      picture = answer.unchanged ? { ...picture, at: answer.at } : answer;
+      // Each decides for itself whether it has something to read again; a read skipped now is made on a later poll.
+      for (const module of [...PANELS, ...Object.values(VIEWS)]) if (module === VIEWS[route.view] || module.isOpen?.()) module.polled?.();
       void readHistory();
-      run.polled();
     } catch (error) {
       if (error.status === 401) return disconnected(error);
       failures++;
@@ -168,6 +239,7 @@ function disconnected(error) {
   box.hidden = false;
   $('#main').hidden = true;
   $('#waiting').hidden = true;
+  $('#below').hidden = true;
   box.replaceChildren(h('h2', null, 'Connect to the local UI'), h('p', null, error.message),
     h('p', { class: 'dim' }, 'Use the bootstrap URL printed by agentsys ui. Setup and configuration remain CLI-only.'));
 }
@@ -181,26 +253,54 @@ async function begin() {
   connected = true;
   $('#connect').hidden = true;
   $('#main').hidden = false;
-  more ||= createMore($('#more-view'), () => picture?.projects || []);
-  // A new session re-reads a More that is already open.
-  moreDue ||= Boolean(picture);
+  // A new session re-reads what is already on screen.
+  due.show = true;
   await poll();
-  if (view === 'more' && moreDue) more.show();
-  moreDue = false;
+  arrive();
 }
 
 /* ---------------------------------------------------------------- views and panels */
 
+/** Addresses, the old page's included, to the view that now holds what they held. */
+const ADDRESSES = {
+  '': 'map', map: 'map', board: 'map', inbox: 'map', project: 'project', activity: 'project', steer: 'project',
+  time: 'time', improve: 'improve', more: 'more', inspect: 'more', advanced: 'more',
+};
+
+function readAddress() {
+  const [name, ...rest] = window.location.hash.slice(1).split('/');
+  const view = ADDRESSES[name] || 'map';
+  const arg = rest.length ? decodeURIComponent(rest.join('/')) : name === 'inspect' ? 'records' : undefined;
+  setView({ view, arg });
+  if (name === 'inbox') due.oldest = true;
+  arrive();
+}
+
+/** What could not be done before there was a picture. */
+function arrive() {
+  if (!picture || !connected) return;
+  if (due.show) { due.show = false; VIEWS[route.view]?.show(route.arg); render(); }
+  if (due.oldest) { due.oldest = false; openOldest($('#waiting')); }
+}
+
 function setView(next) {
-  view = next;
-  for (const button of document.querySelectorAll('[data-view]')) {
-    if (button.dataset.view === view) button.setAttribute('aria-current', 'page');
+  const moved = next.view !== route.view || next.arg !== route.arg;
+  route = next;
+  for (const button of document.querySelectorAll('.views [data-go]')) {
+    if (button.dataset.go === route.view) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
-  $('#map-view').hidden = view !== 'map';
-  $('#more-view').hidden = view !== 'more';
-  if (view !== 'map') { closeEverything(); render(); }
-  else render();
+  for (const name of ['map', ...Object.keys(VIEWS)]) $(`#${name}-view`).hidden = name !== route.view;
+  if (!moved) return;
+  closeEverything();
+  due.show = true;
+}
+
+function go(path) {
+  window.history.pushState(null, '', path === 'map' ? window.location.pathname : `#${path}`);
+  readAddress();
+  render();
+  window.scrollTo(0, 0);
 }
 
 const focusKey = (key, root = document) => key && root.querySelector(`[data-key="${window.CSS.escape(key)}"]`)?.focus();
@@ -214,8 +314,7 @@ function closeKey() {
 
 function closePanel() {
   if (!panel()) return;
-  decide.close();
-  run.close();
+  for (const module of PANELS) module.close();
   render();
   focusKey(returnTo);
   // The opener may be gone with the last item of its pile.
@@ -225,8 +324,7 @@ function closePanel() {
 function closeEverything() {
   closeKey();
   station.close();
-  decide.close();
-  run.close();
+  for (const module of PANELS) module.close();
 }
 
 /** Open a panel over the map, remembering where the keyboard was. */
@@ -235,8 +333,7 @@ function openPanel(element, open) {
   station.close();
   closeKey();
   hideTip();
-  decide.close();
-  run.close();
+  for (const module of PANELS) module.close();
   open();
   render();
 }
@@ -247,40 +344,38 @@ function openPile(element) {
 }
 
 function openOldest(element) {
-  const oldest = oldestWaiting(picture.projects) || { project: picture.projects.find((p) => p.waiting.count) };
-  const { project, ref } = oldest;
-  if (!project) return;
-  if (view !== 'map') setView('map');
+  const { projects } = current();
+  const oldest = oldestWaiting(projects) || { project: projects.find((p) => p.waiting.count) };
+  const { project: holder, ref } = oldest;
+  if (!holder) return;
+  if (route.view !== 'map') go('map');
   const holds = (pile) => pile && (!ref || pile.refs.includes(ref));
   let target;
-  for (const st of project.stations) {
+  for (const st of holder.stations) {
     if (holds(st.pile)) target ||= { stage: st.stage, at: 'pile' };
     else if (holds(st.held)) target ||= { stage: st.stage, at: 'held' };
   }
-  if (holds(project.faults)) target ||= { at: 'faults' };
-  if (target) openPanel(element, () => decide.show({ project: project.id, ref, ...target }));
+  if (holds(holder.faults)) target ||= { at: 'faults' };
+  if (target) openPanel(element, () => decide.show({ project: holder.id, ref, ...target }));
 }
 
+/** The panel or view an event happened in. */
+const owner = (element) => (popEl.contains(element) ? station : panelEl.contains(element) ? panel() : VIEWS[route.view]);
+
 document.addEventListener('click', (event) => {
-  const element = event.target.closest('[data-act], [data-do], [data-view]');
+  const element = event.target.closest('[data-act], [data-do], [data-go]');
   if (!element) {
     if (station.isOpen() && !popEl.contains(event.target)) { station.close(); render(); }
     if (keyOpen && !keyEl.firstChild.contains(event.target)) closeKey();
     return;
   }
-  if (element.closest('#more-view')) return;
-  const { act, do: doing, view: to } = element.dataset;
-  if (to) {
-    setView(to);
-    // Before the first picture there is no telling which projects exist; the start shows it then.
-    if (to === 'more' && picture) more.show();
-    else if (to === 'more') moreDue = true;
-    return;
-  }
-  if (doing) return void (popEl.contains(element) ? station.click(element) : panel()?.click(element));
+  const { act, do: doing, go: to } = element.dataset;
+  if (to) return go(to);
+  if (doing) return void owner(element)?.click(element);
   if (act === 'pile') openPile(element);
   else if (act === 'oldest') openOldest(element);
   else if (act === 'run') openPanel(element, () => run.show({ project: element.dataset.project, run: element.dataset.run }));
+  else if (act === 'record') openPanel(element, () => record.show({ project: element.dataset.project, ref: element.dataset.ref }));
   else if (act === 'station') {
     closeKey();
     station.show(element.dataset, element);
@@ -299,7 +394,7 @@ document.addEventListener('click', (event) => {
   } else if (act === 'theme') switchTheme();
 });
 
-document.addEventListener('input', (event) => { if (panelEl.contains(event.target)) panel()?.input?.(event.target); });
+for (const type of ['input', 'change']) document.addEventListener(type, (event) => owner(event.target)?.input?.(event.target));
 
 document.addEventListener('keydown', (event) => {
   // A held Enter must not act twice, on this item or the next.
@@ -307,6 +402,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     hideTip();
     if (keyOpen) { closeKey(); focusKey('key-button'); }
+    else if (!panel() && !station.isOpen() && VIEWS[route.view]?.escape?.()) return;
     else if (station.isOpen()) {
       const back = station.opener();
       station.close();
@@ -315,8 +411,8 @@ document.addEventListener('keydown', (event) => {
     } else closePanel();
     return;
   }
-  if (event.ctrlKey || event.metaKey || event.altKey || !decide.isOpen()) return;
-  if (decide.key(event)) event.preventDefault();
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if ((decide.isOpen() ? decide : !panel() && VIEWS[route.view])?.key?.(event)) event.preventDefault();
 });
 
 /* ---------------------------------------------------------------- hints and theme */
@@ -360,12 +456,16 @@ function switchTheme() {
 
 let resizing;
 const redraw = () => { window.cancelAnimationFrame(resizing); resizing = window.requestAnimationFrame(render); };
-new window.ResizeObserver(redraw).observe(mapEl);
+const sizes = new window.ResizeObserver(redraw);
+for (const name of ['#map', '#project-view', '#time-view', '#improve-view', '#more-view']) sizes.observe($(name));
+document.addEventListener('scroll', hintBelow, true);
 window.addEventListener('resize', () => { station.close(); redraw(); });
 // Ages and elapsed times move on their own.
 window.setInterval(() => { if (!document.hidden) render(); }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && connected) void poll(); });
 document.fonts?.ready.then(render);
 // A new bootstrap link pasted into a tab already on this page changes only the hash, which does not reload it.
-window.addEventListener('hashchange', () => { if (/(?:^|#)bootstrap=/.test(window.location.hash)) void begin(); });
+window.addEventListener('hashchange', () => { if (/(?:^|#)bootstrap=/.test(window.location.hash)) void begin(); else { readAddress(); render(); } });
+window.addEventListener('popstate', () => { if (!/(?:^|#)bootstrap=/.test(window.location.hash)) { readAddress(); render(); } });
+if (!/(?:^|#)bootstrap=/.test(window.location.hash)) readAddress();
 void begin();

@@ -16,6 +16,34 @@ export const ASKS = {
 export const MIXED = { verb: 'Decide', question: 'What happens next?' };
 export const askWords = (ask) => ASKS[ask] || MIXED;
 
+/** What pressing does, under the flag's own word: the button and the flag say the same thing. */
+const DOES = {
+  'apply-shaped': 'applies shaped', 'apply-auto': 'applies auto', merge: 'merges now', 'close-completed': 'closes as completed',
+  'release-claim': 'releases the claim', 'dismiss-fault': 'dismisses the notice', 'answer-escalation': 'posts your answer', open: 'on GitHub ↗',
+};
+const ASK_OF = { 'apply-shaped': 'approve', 'apply-auto': 'let-build', merge: 'merge', 'close-completed': 'close', 'release-claim': 'release-claim', 'dismiss-fault': 'read-fault', 'answer-escalation': 'answer', open: 'look' };
+export const actionWords = (ask, action) => (action === 'close-not-planned'
+  ? { label: 'Close as not planned' }
+  : { label: askWords(ask || ASK_OF[action]).verb, note: DOES[action] });
+
+/** How a run ended, in words; each also has its own shape wherever it is drawn. */
+export const END_WORDS = { running: 'running', confirmed: 'done', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'end unknown' };
+
+/**
+ * A run as a dot, the same shapes as its bar on a time axis: solid confirmed,
+ * hollow unconfirmed, hatched stopped, cut end lost, dashed uncertain.
+ */
+export function endDot(end, cx, cy, r, tip) {
+  const attributes = { class: `end-dot ${end}`, 'data-tip': tip };
+  if (end === 'lost') return s('path', { ...attributes, d: `M${cx - r} ${cy - r}H${cx + r * 1.2}L${cx - r * 0.1} ${cy + r}H${cx - r}Z` });
+  if (end === 'stopped') {
+    return s('g', attributes,
+      s('circle', { cx, cy, r }),
+      s('path', { d: `M${cx - r * 0.7} ${cy + r * 0.7}L${cx + r * 0.7} ${cy - r * 0.7}M${cx - r} ${cy}L${cx} ${cy - r}M${cx} ${cy + r}L${cx + r} ${cy}` }));
+  }
+  return s('circle', { ...attributes, cx, cy, r });
+}
+
 export const PROVIDERS = { claude: 'Claude', openai: 'OpenAI', other: 'Other' };
 export const itemNumber = (ref) => String(ref || '').replace(/^PR /, '');
 

@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/map.css">
   <link rel="stylesheet" href="/panels.css">
-  <link rel="stylesheet" href="/old.css">
+  <link rel="stylesheet" href="/views.css">
   <script src="/theme.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
@@ -21,11 +21,10 @@
       <span class="brand-name">Agent system<span class="sr"> control</span></span>
     </h1>
     <nav class="views" aria-label="Views">
-      <button type="button" data-view="map" aria-current="page">Map</button>
-      <!-- Time and Improve are the next part: their views take these two buttons over. -->
-      <button type="button" data-view="time" disabled>Time</button>
-      <button type="button" data-view="improve" disabled>Improve</button>
-      <button type="button" data-view="more">More</button>
+      <button type="button" data-go="map" aria-current="page">Map</button>
+      <button type="button" data-go="time">Time</button>
+      <button type="button" data-go="improve">Improve</button>
+      <button type="button" data-go="more">More</button>
     </nav>
     <div class="spacer"></div>
     <button type="button" id="waiting" class="waiting" data-act="oldest" data-key="waiting" hidden></button>
@@ -51,9 +50,13 @@
       <section id="band" class="band" aria-label="Runs of the last hours" hidden></section>
       <button type="button" id="key-button" class="key-button" data-act="key" data-key="key-button" aria-expanded="false">What the marks mean</button>
     </div>
-    <div id="more-view" class="more-view" hidden></div>
+    <div id="project-view" class="view project-view" hidden></div>
+    <div id="time-view" class="view time-view" hidden></div>
+    <div id="improve-view" class="view improve-view" hidden></div>
+    <div id="more-view" class="view more-view" hidden></div>
   </main>
   <aside id="panel" class="side-panel" aria-label="Details" hidden></aside>
+  <button type="button" id="below" class="below" hidden></button>
   <div id="pop" class="pop-host" hidden></div>
   <div id="key" class="key-host" hidden></div>
   <div id="tip" class="tip" role="tooltip" hidden></div>

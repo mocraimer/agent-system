@@ -3,13 +3,14 @@ import { api, apiText, post, projectPath } from './api.js';
 import { age, clock, h, initial, s, span } from './draw.js';
 import { freezeForm } from './forms.js';
 import { lineClass } from './map.js';
-import { glyph, PROVIDERS, spinner } from './marks.js';
+import { endDot, glyph, PROVIDERS, spinner } from './marks.js';
 
 let ctx;
 let open;
 
 export function start(context) { ctx = context; }
 export const isOpen = () => Boolean(open);
+export const selected = () => (open ? { project: open.project } : undefined);
 export function close() { open = undefined; }
 
 export function show({ project, run }) {
@@ -91,6 +92,20 @@ export function afterDraw(root) {
 
 const END_WORDS = { running: 'running', confirmed: 'done and confirmed', unconfirmed: 'ended, not confirmed', stopped: 'stopped', lost: 'lost', uncertain: 'ended, nobody knows how' };
 
+/** One line when what was asked is what ran; a difference is marked. */
+function settings(run, running, now) {
+  const { requested, ran } = run.settings;
+  const started = `started ${clock(run.startedAt)} (${age(now - Date.parse(run.startedAt))} ago)`;
+  const differ = requested && ran && requested !== ran;
+  const words = differ ? null : ran ? `${ran}${requested ? ', as asked' : ''}` : requested ? `${requested} asked${running ? ', what ran is reported when it ends' : ', what ran was not recorded'}` : 'not recorded';
+  return h('section', { class: 'settings-line', 'data-key': 'settings', 'aria-label': 'Settings' },
+    h('h2', null, 'Settings'),
+    differ ? h('p', { class: 'differ', 'data-key': 'differ' },
+      h('span', null, 'asked ', requested), h('b', { 'aria-label': 'but' }, '≠'), h('span', null, 'ran ', h('strong', null, ran)))
+      : h('p', { 'data-key': 'same' }, words),
+    h('p', { class: 'dim', 'data-key': 'started' }, started));
+}
+
 /** Elapsed, on one time line with a dot for every past run of the same stage and model. */
 function timeline(run, elapsed) {
   const past = run.past || [];
@@ -103,17 +118,18 @@ function timeline(run, elapsed) {
     const column = Math.round(x(p.ms) / 9);
     const level = stacks.get(column) || 0;
     stacks.set(column, level + 1);
-    return s('circle', { class: `dot ${p.end}`, cx: column * 9, cy: 52 - level * 9, r: 3.6, 'data-tip': `${span(p.ms)}, ${END_WORDS[p.end]}` });
+    return endDot(p.end, column * 9, 52 - level * 9, 3.8, `${span(p.ms)}, ${END_WORDS[p.end]}`);
   });
+  // The drawing starts at its highest dot: no empty band under the time above it.
   const top = 62 - Math.max(1, ...stacks.values()) * 9;
   return s('svg', {
-    class: 'timeline', viewBox: `0 ${Math.min(0, top - 16)} ${W} ${96 - Math.min(0, top - 16)}`, role: 'img',
+    class: 'timeline', viewBox: `0 ${top - 7} ${W} ${103 - top}`, role: 'img',
     'aria-label': `${span(elapsed)} elapsed${usual ? `, usual ${span(usual)} over ${run.usual.runs} runs` : ', no usual time yet'}`,
   },
   dots,
   s('rect', { class: 'time-track', x: 6, y: 62, width: W - 12, height: 12, rx: 6 }),
   s('rect', { class: 'time-now', x: 6, y: 62, width: Math.max(12, x(elapsed) - 6), height: 12, rx: 6 }),
-  usual ? [s('line', { class: 'usual-mark', x1: x(usual), x2: x(usual), y1: Math.max(0, top - 2), y2: 80 }),
+  usual ? [s('line', { class: 'usual-mark', x1: x(usual), x2: x(usual), y1: top - 4, y2: 80 }),
     s('text', { class: 'usual-word', x: Math.min(W - 40, Math.max(34, x(usual))), y: 93 }, `usual ${span(usual)}`)] : null,
   s('text', { class: 'edge-word', x: 6, y: 93 }, '0'),
   usual && x(usual) > W - 100 ? null : s('text', { class: 'edge-word end', x: W - 4, y: 93 }, span(longest)));
@@ -166,12 +182,7 @@ export function draw() {
     run.steps?.length ? h('ol', { class: 'steps', 'data-key': 'steps', 'aria-label': 'Last steps, newest first' },
       run.steps.map((step, i) => h('li', { 'data-key': `${step.at}-${i}` }, h('time', null, clock(step.at)), h('span', { dir: 'auto' }, step.what)))) : null,
     run.summary ? h('p', { class: 'summary', 'data-key': 'summary', dir: 'auto' }, run.summary) : null,
-    h('section', { 'data-key': 'settings' },
-      h('h2', null, 'Settings'),
-      h('dl', { class: 'settings' },
-        h('dt', null, 'asked'), h('dd', null, run.settings.requested || 'not recorded'),
-        h('dt', null, 'ran'), h('dd', null, run.settings.ran || (running ? 'reported when it ends' : 'not recorded')),
-        h('dt', null, 'started'), h('dd', null, `${clock(run.startedAt)} (${age(ctx.now() - Date.parse(run.startedAt))} ago)`))),
+    settings(run, running, ctx.now()),
     run.files?.length ? h('section', { 'data-key': 'files' }, h('h2', null, 'Files'),
       h('ul', { class: 'files' }, run.files.map((name) => h('li', { 'data-key': name },
         h('button', { class: 'link', type: 'button', 'data-do': 'file', 'data-name': name, 'aria-expanded': open.files.has(name) ? 'true' : 'false' }, name),
