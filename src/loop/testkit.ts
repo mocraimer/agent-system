@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { UsageEstimate, WindowVerdict } from '../core/admission.js';
 import type { AuthorityDecision, DispatchRequest } from '../core/authority.js';
+import type { Outcome } from '../core/outcome.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js';
 import type { Repo } from './git.js';
@@ -380,7 +381,7 @@ export class FakeCommands implements LoopCommands {
     if (denied) return { allowed: false, outcome: { kind: 'awaiting-approval', taskId: req.taskId, summary: `no grant covers ${denied}`, nextAction: 'grant it' } };
     return { allowed: true, authority: { type: 'grant', id: 'grant_fixture', version: 1 }, limits: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 0 } };
   }
-  readiness(runtime: string) {
+  readiness(runtime: string): Promise<Outcome | undefined> {
     return Promise.resolve(this.unready.has(runtime) ? { kind: 'setup-blocked' as const, summary: `${runtime} unready`, nextAction: 'fix it' } : undefined);
   }
   admissionPreview(runtime: string, _taskId?: string, _estimate?: UsageEstimate): Promise<{ admitted: boolean; reason?: string; windows?: WindowVerdict[] }> {

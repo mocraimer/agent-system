@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import type { RuntimeId } from '../../core/authority.js';
 import type { ReviewerRelationship } from '../../eval/scorecard.js';
 import {
-  authorFamily, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, whyNot,
+  authorFamily, heldBy, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, whyNot,
   worktreeDir,
 } from '../context.js';
+import type { Unavailable } from '../context.js';
 import type { Comment, PullCommit, PullRequest, StoreReader } from '../github.js';
 import {
   LOOP_SIGNATURE, markerAt, newestReview, newestReviewRestart, parseFixMarkers, parseReviewMarkers, renderReviewMarker, reviewMatchesBody,
@@ -12,7 +14,7 @@ import type { Family, LoopPolicy, ReviewTier } from '../policy.js';
 import { familyOf, optionalNumericLimit, reviewTiersFor, rung, tierLabel } from '../policy.js';
 import { reviewPrompt } from '../prompts.js';
 import { renderReviewComment, reviewNext, reviewSummary } from '../review-comment.js';
-import type { ActResult, Fault, Item, PassContext, StagePlan } from '../types.js';
+import type { ActResult, Fault, HeldBy, Item, PassContext, StagePlan } from '../types.js';
 import { REVIEW_AGAIN_LABEL, STATUS_SKIPPED, STATUS_STOPPED, STATUS_WORKING } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
 
@@ -248,7 +250,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
         });
       }
       if (!reachable.tier) {
-        plan.items.push({ ref, stopLine, decision: { kind: 'blocked', reason: `reviewed at head, not independent; no independent tier reachable (${reachable.reasons.join('; ')})` } });
+        plan.items.push({ ref, stopLine, decision: { kind: 'blocked', reason: `reviewed at head, not independent; no independent tier reachable (${reachable.reasons.join('; ')})`, ...reachable.held } });
         continue;
       }
     }
@@ -285,20 +287,22 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
       const reachable = await firstReachable(ctx, tiers, `loop-review-pr${pr.number}-${short(pr.headRefOid)}`);
       item.decision = reachable.tier
         ? { kind: 'dispatch', detail: `${item.decision.detail}; would review on ${tierLabel(reachable.tier)}, independent=${independentOf(reachable.tier, family) ? 'yes' : 'no'}` }
-        : { kind: 'blocked', reason: `tier unavailable: ${reachable.reasons.join('; ')}` };
+        : { kind: 'blocked', reason: `tier unavailable: ${reachable.reasons.join('; ')}`, ...reachable.held };
     }
   }
   return plan;
 }
 
-async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; reasons: string[] }> {
+async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; reasons: string[]; held: HeldBy }> {
   const reasons: string[] = [];
+  const refused: Unavailable[] = [];
   for (const tier of tiers) {
     const available = await tierAvailability(ctx, 'review', tier, `${taskBase}-t${tier.order}`, [...REVIEW_ACTIONS], 'review-pr');
-    if (available.ok) return { tier, reasons };
+    if (available.ok) return { tier, reasons, held: {} };
+    refused.push(available);
     reasons.push(`${tierLabel(tier)}: ${available.reason}`);
   }
-  return { reasons };
+  return { reasons, held: heldBy(refused) };
 }
 
 async function reviewOne(
@@ -317,6 +321,7 @@ async function reviewOne(
   const faults: Fault[] = [];
   try {
     const unreachable: string[] = [];
+    const held = new Set<RuntimeId>();
     // Independent rows first, in the table's order; the author's family only after all of them.
     const ordered = [...tiers.filter((t) => independentOf(t, family)), ...tiers.filter((t) => !independentOf(t, family))];
     for (const tier of ordered) {
@@ -342,6 +347,7 @@ async function reviewOne(
         const couldNotStart = !result.runtimeDispatched || result.outcome.kind === 'quota-waiting' || result.outcome.kind === 'setup-blocked'
           || (result.outcome.kind === 'checks-failed' && result.outcome.promptNotSent === true);
         unreachable.push(`${tierLabel(tier)}: ${whyNot(result)}`);
+        for (const runtime of result.heldBy ?? []) held.add(runtime);
         if (couldNotStart) continue;
         return { produced: false, summary: `the review on ${tierLabel(tier)} ran and produced nothing`, blocked: `review failed: ${whyNot(result)}`, faults };
       }
@@ -422,7 +428,7 @@ async function reviewOne(
       const fellBack = independent ? '' : ` — not independent; every independent tier was unreachable (${unreachable.join('; ')})`;
       return { produced: true, summary: `/review-pr completed; loop record comment ${commentId}: findings=${findings} on ${tierLabel(tier)}${fellBack}`, faults };
     }
-    return { produced: false, summary: 'no tier produced a review', blocked: `tier unavailable: ${unreachable.join('; ')}`, faults };
+    return { produced: false, summary: 'no tier produced a review', blocked: `tier unavailable: ${unreachable.join('; ')}`, ...(held.size > 0 ? { heldBy: [...held] } : {}), faults };
   } finally {
     await ctx.repo.removeWorktree(dir);
   }

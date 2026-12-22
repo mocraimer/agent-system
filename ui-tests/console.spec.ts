@@ -1,12 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitRepo } from '../dist/loop/git.js';
 import { FileStore } from '../dist/console/file-store.js';
 import { consoleTarget, readBoard } from '../dist/console/service.js';
 import {
-  consoleFixture, emptyStore, fixtureCards, lastPass, populatedStore, startConsole,
+  consoleFixture, emptyStore, fixtureCards, lastPass, populatedStore, startConsole, stopConsole,
 } from './console-fixture.js';
 import type { ConsoleFixture } from './console-fixture.js';
 
@@ -90,8 +90,7 @@ test('the real entry point puts the decision queue beside current evidence, whil
       await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     }
   } finally {
-    child.kill('SIGTERM');
-    rmSync(root, { recursive: true, force: true });
+    await stopConsole(child, root);
   }
 });
 
@@ -111,8 +110,7 @@ test('an empty store with an idle loop renders as Nothing to do', async ({ page 
     await page.getByRole('button', { name: /^Inbox/ }).click();
     await expect(page.getByText('Inbox zero. Nothing waits on you.')).toBeVisible();
   } finally {
-    child.kill('SIGTERM');
-    rmSync(root, { recursive: true, force: true });
+    await stopConsole(child, root);
   }
 });
 
@@ -136,8 +134,7 @@ test('a failed store read shows the last snapshot with its age, not an empty boa
     await expect(page.locator('.decision-action button[data-action]').first()).toBeDisabled();
     await page.screenshot({ path: join(SHOTS, 'board-stale.png') });
   } finally {
-    child.kill('SIGTERM');
-    rmSync(root, { recursive: true, force: true });
+    await stopConsole(child, root);
   }
 });
 
@@ -160,7 +157,6 @@ test('a bootstrap link pasted into an open tab connects without a reload, and a 
     await expect(second.getByText('This link was already used.')).toBeVisible();
     await second.close();
   } finally {
-    child.kill('SIGTERM');
-    rmSync(root, { recursive: true, force: true });
+    await stopConsole(child, root);
   }
 });

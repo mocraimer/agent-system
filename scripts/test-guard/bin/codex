@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for a real agent CLI while the tests run; see ../register.mjs.
+echo "Error: test guard: a test started ${0##*/}. Give the test a fake of its own; no test may start the real one." >&2
+exit 97

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { PiAdapter } from '../adapters/pi.js';
 import { GhStore } from './github.js';
 
 /** Exercise the production gh subprocess boundary without a network or login. */
@@ -197,5 +198,48 @@ for (const page of data.pages) {
   it('throws where the history cannot be read, which is not the same as nobody having applied it', async () => {
     respond([], 'HTTP 502: Bad Gateway');
     await assert.rejects(() => new GhStore('owner/repo').labelActor(750, 'apply-comment'), /HTTP 502/);
+  });
+});
+
+describe('text that leaves this machine', () => {
+  let dir: string;
+  const kept = { PATH: process.env['PATH'], HOME: process.env['HOME'] };
+  const sent = (): string => (JSON.parse(readFileSync(join(dir, 'body.json'), 'utf8')) as { body: string }).body;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-write-'));
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'gh'), `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'body.json'))}, require('node:fs').readFileSync(0, 'utf8'));
+process.stdout.write('7');
+`, { mode: 0o700 });
+    process.env['PATH'] = `${join(dir, 'bin')}:${kept.PATH ?? ''}`;
+    process.env['HOME'] = '/home/operator';
+  });
+  afterEach(() => {
+    for (const [name, value] of Object.entries(kept)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // The recorded line, with placeholder names; Pi prints the extension's whole path.
+  const line = (home: string) => `Error: Failed to load extension "${home}/pi-plugins/packages/extensions/btw/index.ts": requires Pi 1.0.0 or newer; running Pi is 0.99.2.`;
+
+  it('names no home directory in any comment or issue, and keeps the rest of the line word for word', async () => {
+    const store = new GhStore('owner/repo');
+    const body = `Pi exited at startup: ${line('/home/operator')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is /home/operator.`;
+    const published = `Pi exited at startup: ${line('~')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is ~.`;
+    for (const write of [
+      () => store.createComment(1, body), () => store.updateComment(1, body),
+      () => store.createIssue({ title: 't', body, labels: [] }), () => store.updateIssueBody(1, body),
+    ]) {
+      await write();
+      assert.equal(sent(), published);
+    }
+  });
+
+  it('covers the path of a skill that Pi does not have on disk', async () => {
+    const missing = await new PiAdapter('pi', join(homedir(), '.pi/agent/git/manifest-dev')).checkReadiness('review-pr');
+    await new GhStore('owner/repo').createComment(1, missing!.summary);
+    assert.match(sent(), /skill at ~\/\.pi\/agent\/git\/manifest-dev\/.*SKILL\.md\.$/);
   });
 });

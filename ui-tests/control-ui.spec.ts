@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createCoordinatorCommands } from '../dist/commands.js';
 import { startUiServer } from '../dist/ui/server.js';
+import { stopConsole } from './console-fixture.js';
 import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../src/adapters/types.js';
 import type { Outcome } from '../src/core/outcome.js';
 import type { UsageResult } from '../src/core/usage.js';
@@ -235,8 +236,7 @@ test('boots the real local UI and navigates its operator surfaces', async ({ pag
     await page.getByRole('button', { name: 'Evidence' }).click();
     await expect(page.getByText('No required checks are configured; acceptance is unavailable.')).toBeVisible();
   } finally {
-    child.kill('SIGTERM');
-    rmSync(state, { recursive: true, force: true });
+    await stopConsole(child, state);
   }
 });
 

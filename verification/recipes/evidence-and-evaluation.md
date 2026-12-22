@@ -17,7 +17,7 @@ suites compare configurations case by case, and their controls prove the scorer'
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/core/evidence.test.js dist/core/review.test.js dist/core/validate.test.js dist/eval/*.test.js dist/loop/attest.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/core/evidence.test.js dist/core/review.test.js dist/core/validate.test.js dist/eval/*.test.js dist/loop/attest.test.js`
 Proves: check deferral never reads as a pass, verdict sources stay apart, suites freeze by digest,
 and delivery attestation refuses a mismatched run, head or body.
 

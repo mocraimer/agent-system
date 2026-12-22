@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { promisify } from 'node:util';
+import { pathWithStubPi } from '../core/testkit.js';
 
 const run = promisify(execFile);
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'main.js');
@@ -25,7 +26,7 @@ let state = '';
 async function agentsys(...args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
     const { stdout, stderr } = await run(process.execPath, [CLI, ...args], {
-      env: { ...process.env, AGENTSYS_STATE: state },
+      env: { ...process.env, AGENTSYS_STATE: state, PATH: pathWithStubPi(state) },
       timeout: 180_000,
       maxBuffer: 16 * 1024 * 1024,
     });

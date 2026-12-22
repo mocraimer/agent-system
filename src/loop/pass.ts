@@ -6,6 +6,7 @@ import { admit } from '../core/admission.js';
 import { authorizeDispatch } from '../core/authorize.js';
 import { integrationBase } from '../core/floor.js';
 import type { Outcome } from '../core/outcome.js';
+import type { RuntimeId } from '../core/authority.js';
 import { listRuns } from '../core/run.js';
 import { alive, killGroup } from '../core/proc.js';
 import { newId, readJson, stateRoot, writeJson } from '../core/store.js';
@@ -26,7 +27,7 @@ import { readPauses } from '../console/pauses.js';
 import type { SnapshotSource } from '../console/snapshot.js';
 import { renderMessage, transition } from './notify.js';
 import type { Messenger } from './notify.js';
-import { limit, numericLimit, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
+import { limit, namesRuntime, numericLimit, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
 import { loadQueueRules } from './queues.js';
 import type { QueueRules } from './queues.js';
 import { planAssess } from './stages/assess.js';
@@ -44,7 +45,7 @@ import type { LoopState, PassReport, StageReport } from './supervisor.js';
 import {
   classify, emptyState, postStatus, renderPassLog, renderStatus, reportFaults, stageReport,
 } from './supervisor.js';
-import type { ActResult, Fault, LoopCommands, PassContext, PassOptions, ReviewedState, StageName, StagePlan } from './types.js';
+import type { ActResult, Fault, LoopCommands, PassContext, PassOptions, ReviewedState, RuntimeProbe, StageName, StagePlan } from './types.js';
 import { STAGES } from './types.js';
 import { workerEnvironment } from '../core/worker-env.js';
 
@@ -102,11 +103,48 @@ export function acquireLoopLock(slug: string): () => void {
   };
 }
 
+/**
+ * Ask again about every runtime whose fault is on record, unless a stage already did.
+ * With nothing to dispatch no stage asks, and a runtime nobody asked about has not been
+ * shown to start. The question is the one it failed: Pi can start and still lack a skill.
+ */
+async function recheckRuntimes(ctx: PassContext, known: LoopState['faults']): Promise<void> {
+  for (const { probe } of Object.values(known)) {
+    if (!probe || !namesRuntime(ctx.policy, probe.runtime)) continue;
+    try {
+      await ctx.readiness(probe.runtime, probe.entry);
+    } catch (err) {
+      ctx.log(`${probe.runtime}: could not be asked whether it starts: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+/**
+ * One fault per runtime that could not start. Its subject is the runtime alone, so
+ * later passes update the same issue.
+ */
+function runtimeFaults(ctx: PassContext): Fault[] {
+  const first = new Map<RuntimeId, Fault>();
+  for (const { runtime, entry, outcome } of ctx.readinessAnswers) {
+    if (!outcome || first.has(runtime)) continue;
+    first.set(runtime, {
+      stage: 'runtime', kind: 'error', subject: runtime, probe: { runtime, entry },
+      detail: `${runtime} is not ready; the evidence is its own words`,
+      evidence: [outcome.summary, `Next: ${outcome.nextAction}`].join('\n'),
+    });
+  }
+  return [...first.values()];
+}
+
+/** Whether this pass shows a runtime's fault gone: it answered ready, or the policy no longer names it. */
+const showsRepaired = (ctx: PassContext | undefined, probe: RuntimeProbe): boolean => ctx !== undefined
+  && (!namesRuntime(ctx.policy, probe.runtime)
+    || ctx.readinessAnswers.some((a) => a.runtime === probe.runtime && a.entry === probe.entry && !a.outcome));
+
 /* ------------------------------------------------------------ production wiring */
 
 /** The coordinator's own dispatch, authority, admission and scorecard paths, as the loop uses them. */
 export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (line: string) => void = () => {}): LoopCommands {
-  const readiness = new Map<string, Promise<Outcome | undefined>>();
   const guarded = (what: string, fn: () => unknown): void => {
     try {
       fn();
@@ -117,11 +155,7 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
   return {
     dispatch: (input) => dispatchTask(input, factory),
     authorize: authorizeDispatch,
-    readiness: (runtime, entry = 'prompt') => {
-      const key = `${runtime}:${entry}`;
-      if (!readiness.has(key)) readiness.set(key, factory(runtime).checkReadiness(entry));
-      return readiness.get(key)!;
-    },
+    readiness: (runtime, entry = 'prompt') => factory(runtime).checkReadiness(entry),
     admissionPreview: async (runtime, taskId, estimate) => {
       const adapter = factory(runtime);
       const decision = await admit({
@@ -363,6 +397,11 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     }
   }
 
+  if (ctx) {
+    if (!options.dryRun && !deps.signal?.aborted) await recheckRuntimes(ctx, state.faults);
+    faults.push(...runtimeFaults(ctx));
+  }
+
   // A pass cut short by a stop request is not evidence about the stages: the items
   // it did not start would read as a stall, and a process killed by the stop as an
   // error. It keeps the streaks it found and reports only breaches, which are real
@@ -393,7 +432,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     try {
       const faultLabels = statusHome ? [statusHome] : [];
       const isCompletePass = !options.stages && !stopped;
-      for (const line of await reportFaults(deps.store, next, reportable, passId, at, faultLabels, isCompletePass)) log(line);
+      for (const line of await reportFaults(deps.store, next, reportable, passId, at, faultLabels, isCompletePass, (probe) => showsRepaired(ctx, probe))) log(line);
     } catch (err) {
       log(`supervisor: could not report faults: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -511,7 +550,9 @@ async function buildContext(
   const comments = new Map<number, Promise<Comment[]>>();
   const commits = new Map<number, Promise<PullCommit[]>>();
   const issueCache = new Map<number, Promise<Issue | undefined>>();
-  const memo = <T>(cache: Map<number, Promise<T>>, n: number, read: () => Promise<T>): Promise<T> => {
+  const readiness = new Map<string, Promise<Outcome | undefined>>();
+  const readinessAnswers: Array<RuntimeProbe & { outcome: Outcome | undefined }> = [];
+  const memo = <K, T>(cache: Map<K, Promise<T>>, n: K, read: () => Promise<T>): Promise<T> => {
     if (!cache.has(n)) cache.set(n, read());
     return cache.get(n)!;
   };
@@ -536,6 +577,12 @@ async function buildContext(
     comments: (n) => memo(comments, n, () => deps.store.comments(n)),
     commits: (n) => memo(commits, n, () => deps.store.pullCommits(n)),
     issue: (n) => memo(issueCache, n, () => deps.store.issue(n)),
+    readiness: (runtime, entry) => memo(readiness, `${runtime}:${entry}`, async () => {
+      const outcome = await deps.commands.readiness(runtime, entry);
+      readinessAnswers.push({ runtime, entry, outcome });
+      return outcome;
+    }),
+    readinessAnswers,
     forget: (n) => { comments.delete(n); commits.delete(n); issueCache.delete(n); },
     log: meta.log,
   };

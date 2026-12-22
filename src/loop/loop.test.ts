@@ -647,7 +647,7 @@ describe('the fix stage', () => {
       repo: d.repo, store, commands: d.commands, issues: store.issues, merged: [],
       pulls: [{ ...store.pulls[0]! }], triggerSource: `agentsys-loop:${store.repo}`, stateDir: join(box.root, 'loop'),
       comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
-      forget: () => {}, log: () => {},
+      forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
     };
     const plan = await planFix(ctx);
     assert.equal(plan.items[0]!.decision.kind, 'dispatch', 'the digest matches when planned');
@@ -2258,6 +2258,7 @@ describe('apply-comment on a pull request the loop did not open', () => {
     assert.equal(d.commands.dispatched.length, 3, 'it tries again every pass');
     assert.equal(notes().length, 1);
     assert.match(notes()[0]!.body, /could not carry out your `apply-comment` label yet/);
+    assert.match(notes()[0]!.body, /^```\n.*window 1 is full\n```$/m, 'what stopped the run is quoted, not read as markdown');
     assert.deepEqual(store.pulls[0]!.labels, [APPLY_COMMENT_LABEL]);
 
     d.commands.onDispatch = writing(() => '');

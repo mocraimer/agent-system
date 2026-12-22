@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { LOOP_SIGNATURE, newestDeclinedKey, renderDeclinedMarker } from './markers.js';
+import { fenced, LOOP_SIGNATURE, newestDeclinedKey, renderDeclinedMarker } from './markers.js';
 import { pullRefNumber } from './labels.js';
 import type { Item, PassContext, StagePlan } from './types.js';
 
@@ -67,13 +67,15 @@ export async function answerAsks(ctx: PassContext, plan: StagePlan): Promise<voi
       blocked: `The loop could not carry out your \`${label}\` label yet.`,
       failed: `The loop tried to carry out your \`${label}\` label and did not finish.`,
     }[outcome.kind];
+    // What stopped a run can be another program's words, which are quoted and not read as markdown.
+    const said = outcome.kind === 'declined' ? sentence(outcome.reason) : fenced(outcome.reason);
     const fate = item.ask.final
       ? `The \`${label}\` label has been taken back; nothing here will change what the loop does with it.`
       : item.ask.comment === undefined
         ? `The \`${label}\` label is still on. Remove it if you no longer want it.`
         : `The \`${label}\` label is still on. The loop looks at this pull request every pass and carries your comment out once this changes. Remove the label to withdraw it.`;
     try {
-      if (await answerOnce(ctx, number, label, key, `${lead}\n\n${sentence(outcome.reason)}\n\n${fate}`)) {
+      if (await answerOnce(ctx, number, label, key, `${lead}\n\n${said}\n\n${fate}`)) {
         ctx.log(`answered: PR #${number} told why its ${label} label was not carried out (${outcome.kind})`);
       }
     } catch (err) {

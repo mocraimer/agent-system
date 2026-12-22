@@ -19,6 +19,12 @@ let prefix = 'agentsys';
 // `useMarkerPrefix` at the end of this file; a new one must be assigned there
 // too. markers.test.ts fails for any that is not.
 
+/** Another program's text as a code block, with a fence longer than any run of backticks in it. */
+export function fenced(text: string): string {
+  const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `${fence}\n${text}\n${fence}`;
+}
+
 /** Opening of the coordinator's review bookkeeping marker. */
 export let REVIEW_MARKER_PREFIX = '';
 

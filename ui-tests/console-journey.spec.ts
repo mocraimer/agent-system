@@ -95,6 +95,12 @@ async function inboxAction(page: Page, ref: string, action: string, before?: (ro
   await expect(page.locator('#toast')).toContainText(ref);
 }
 
+/** The item is gone from the inbox as reloaded: while it loads, no row is there and any absence would pass. */
+async function expectLeftInbox(page: Page, ref: string): Promise<void> {
+  await expect(page.getByRole('heading', { name: /^Needs you \(\d+\)$/ })).toBeVisible();
+  await expect(page.locator(`.inbox-row[data-ref="${ref}"]`)).toHaveCount(0);
+}
+
 test.use({ viewport: { width: 1280, height: 800 } });
 
 test('every inbox action goes through the command layer, records what it did, and the item leaves on refresh', async ({ page }) => {
@@ -130,12 +136,12 @@ test('every inbox action goes through the command layer, records what it did, an
       await row.locator('select[name="verdict"]').selectOption('accepted');
       await row.locator('input[name="reason"]').fill('a clean proposal');
     });
-    await expect(page.locator('.inbox-row[data-ref="#318"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#318');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'add-labels', target: 318, detail: 'shaped' });
     expect(getScorecard('card_loop-shape-318-aa')?.feedback).toMatchObject({ verdict: 'accepted', by: OPERATOR, reason: 'a clean proposal' });
 
     await inboxAction(page, '#301', 'close-not-planned');
-    await expect(page.locator('.inbox-row[data-ref="#301"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#301');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'close', target: 301, detail: 'not planned' });
 
     // An auto grant requires the live queue fingerprint, not merely a marked
@@ -146,27 +152,27 @@ test('every inbox action goes through the command layer, records what it did, an
     const assessment = rules.decide({ issues, effortLabel: 'effort:backlog', dependencyStates: {}, devHead, priorComment: null });
     await store.createComment(640, `${rules.MARKER}\n${rules.renderFingerprint(assessment.fingerprint)}\n\n#623 is ready to grant; shaped and awaiting a separate operator decision.`);
     await inboxAction(page, '#623', 'apply-auto');
-    await expect(page.locator('.inbox-row[data-ref="#623"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#623');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'add-labels', target: 623, detail: 'auto' });
 
     await inboxAction(page, '#660', 'release-claim');
-    await expect(page.locator('.inbox-row[data-ref="#660"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#660');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'unassign', target: 660, detail: 'someone-else' });
 
     await inboxAction(page, '#690', 'dismiss-fault');
-    await expect(page.locator('.inbox-row[data-ref="#690"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#690');
     expect(storeFile(f.storeFile).writes.slice(-2).map((w) => w.kind)).toEqual(['comment', 'close']);
 
     await inboxAction(page, '#652', 'answer-escalation', async (row) => {
       await row.locator('textarea[name="answer"]').fill('Use the emulator fixture in tests/rules, not a live project.');
     });
-    await expect(page.locator('.inbox-row[data-ref="#652"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#652');
     const answered = storeFile(f.storeFile).writes.slice(-2);
     expect(answered.map((w) => w.kind)).toEqual(['comment', 'remove-label']);
     expect(answered[0]!.detail).toContain('Use the emulator fixture');
 
     await inboxAction(page, '#637', 'close-completed');
-    await expect(page.locator('.inbox-row[data-ref="#637"]')).toHaveCount(0);
+    await expectLeftInbox(page, '#637');
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'close', target: 637, detail: 'completed' });
 
     // merge: through the merge stage, which runs check-pr and merges with a merge commit
@@ -176,7 +182,7 @@ test('every inbox action goes through the command layer, records what it did, an
     expect(stageCalls).toBe(1);
     expect(fake.dispatched.slice(before).some((d) => d.task.includes('check-pr skill for https://github.com/example-org/larkspur/pull/702'))).toBe(true);
     expect(storeFile(f.storeFile).writes.at(-1)).toMatchObject({ kind: 'merge', target: 702 });
-    await expect(page.locator('.inbox-row[data-ref="PR #702"]')).toHaveCount(0);
+    await expectLeftInbox(page, 'PR #702');
 
     // A refusal is shown as the coordinator worded it.
     await page.getByRole('button', { name: /^Inbox/ }).click();

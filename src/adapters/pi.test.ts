@@ -3,9 +3,11 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
-import { sandbox } from '../core/testkit.js';
+import { sandbox, withoutSigkill } from '../core/testkit.js';
+import { admit } from '../core/admission.js';
 import type { Sandbox } from '../core/testkit.js';
-import { PiAdapter, PiEvidenceError, PiTeardownError, processGroupAbsent } from './pi.js';
+import { PI_WAITS, PiAdapter, PiEvidenceError, PiTeardownError, processGroupAbsent } from './pi.js';
+import type { PiWaits } from './pi.js';
 
 const piScratch: string[] = [];
 let box: Sandbox | undefined;
@@ -25,6 +27,7 @@ function fakePi(
   failWrite?: 'stdout' | 'stderr' | 'stderr-after-settled' | 'stderr-on-teardown' | 'final-marker' | 'first-marker',
   teardown?: 'ignore-term' | 'hold-pipes',
   missingSkill = false,
+  waits: Partial<PiWaits> = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-dispatch-'));
   piScratch.push(dir);
@@ -78,12 +81,12 @@ function fakePi(
         (failWrite === 'stdout' && path.endsWith('pi-rpc-events.jsonl') &&
         typeof data === 'string' && data.includes('"id":"prompt"')) ||
         (failWrite === 'final-marker' && path.endsWith('pi-rpc-events.jsonl') &&
-          typeof data === 'string' && JSON.parse(data)['type'] === 'agentsys_local_process_stopped') ||
+          typeof data === 'string' && ['agentsys_local_process_stopped', 'agentsys_unacknowledged_process_stopped'].includes(JSON.parse(data)['type'] as string)) ||
         (failWrite?.startsWith('stderr') && path.endsWith('pi-stderr.log'))) {
         throw Object.assign(new Error('synthetic evidence write failure'), { code: 'ENOSPC' });
       }
       appendFileSync(path, data, encoding);
-    }, teardown ? 150 : 10_000),
+    }, teardown ? 150 : 10_000, waits),
     requests,
     pidFile,
     input: {
@@ -153,29 +156,65 @@ describe('Pi prompt acknowledgement and settlement', () => {
     assert.equal((JSON.parse(prompt) as { message: string }).message, `/skill:review-pr ${input.task}`);
   });
 
+  // docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md: final on equal proof.
   for (const response of [{}, { success: 'true' }, { success: 'false' }, { success: null }, { success: 0 }]) {
-    it(`keeps malformed acknowledgement ${JSON.stringify(response)} uncertain`, async () => {
-      const { adapter, input, requests } = fakePi(response);
+    it(`ends a malformed acknowledgement ${JSON.stringify(response)} checks-failed once the stop is proven`, async () => {
+      const { adapter, input, requests, pidFile } = fakePi(response, ['agent_settled']);
       const result = await adapter.dispatch(input);
-      assert.equal(result.outcome.kind, 'remote-uncertain');
+      assert.equal(result.outcome.kind, 'checks-failed');
       assert.equal(result.outcome.taskId, input.taskId);
       assert.equal(result.outcome.runId, input.runId);
-      assert.match(result.outcome.nextAction, /[Rr]econcile/);
+      assert.notEqual(result.outcome.promptNotSent, true, 'the prompt was sent');
+      assert.match(result.outcome.summary, /did not acknowledge the prompt: its response carried no boolean success flag/);
+      assert.match(result.outcome.summary, /no confirmed success/);
       assert.doesNotMatch(result.outcome.summary, /rejected/);
       assert.match(readFileSync(requests, 'utf8'), /\/skill:auto Exercise prompt protocol/);
-      assert.match(readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8'), /"id":"prompt"/);
+      const log = readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8');
+      assert.match(log, /"id":"prompt"/);
+      assert.match(log, /"type":"agent_settled"/);
+      assert.match(log, /"type":"agentsys_unacknowledged_process_stopped"/);
+      assert.doesNotMatch(log, /"type":"agentsys_local_process_stopped"/);
+      assert.throws(() => process.kill(-Number(readFileSync(pidFile, 'utf8')), 0), { code: 'ESRCH' });
+      const recovered = await adapter.reconcile('session-fixture', input.evidenceDir);
+      assert.equal(recovered.kind, 'checks-failed', 'reconcile reaches the same final state, never completed');
     });
   }
 
-  it('keeps an absent prompt acknowledgement uncertain after the acknowledgement deadline', { timeout: 40_000 }, async () => {
-    // Use the real 30s protocol deadline: fake timers would also affect pipe polling.
-    const { adapter, input, requests } = fakePi(undefined);
+  // docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md
+  it('ends an absent prompt acknowledgement checks-failed after the acknowledgement deadline', { timeout: 5_000 }, async () => {
+    const { adapter, input, requests } = fakePi(undefined, [], undefined, undefined, false, { promptAckMs: 300 });
     const result = await adapter.dispatch(input);
-    assert.equal(result.outcome.kind, 'remote-uncertain');
-    assert.match(result.outcome.summary, /30s/);
-    assert.match(result.outcome.nextAction, /[Rr]econcile/);
+    assert.equal(result.outcome.kind, 'checks-failed');
+    assert.match(result.outcome.summary, /did not acknowledge the prompt: no response within 0\.3s/);
     assert.match(readFileSync(requests, 'utf8'), /"type":"prompt"/);
-    assert.doesNotMatch(readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8'), /"id":"prompt"/);
+    const log = readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8');
+    assert.doesNotMatch(log, /"id":"prompt"/);
+    assert.match(log, /"type":"agentsys_unacknowledged_process_stopped"/);
+    assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'checks-failed');
+  });
+
+  // docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md
+  it('keeps an unacknowledged run uncertain when its stop marker cannot be retained', { timeout: 5_000 }, async () => {
+    const { adapter, input } = fakePi({}, ['agent_settled'], 'final-marker');
+    await assert.rejects(adapter.dispatch(input), PiEvidenceError);
+    const recovered = await adapter.reconcile('session-fixture', input.evidenceDir);
+    assert.equal(recovered.kind, 'remote-uncertain');
+    assert.match(recovered.nextAction, /resolve-pi/);
+  });
+
+  // docs/adr/20261221-unacknowledged-pi-run-ends-final-on-equal-proof.md
+  it('keeps an event log from before the unacknowledged marker uncertain', async () => {
+    const { adapter, input } = fakePi({});
+    mkdirSync(input.evidenceDir, { recursive: true });
+    writeFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), ['process-started', 'prompt-sent', 'streams-closed']
+      .map((phase) => `${JSON.stringify({ type: 'agentsys_phase', phase })}\n`).join(''), 'utf8');
+    const recovered = await adapter.reconcile('session-fixture', input.evidenceDir);
+    assert.equal(recovered.kind, 'remote-uncertain');
+    assert.match(recovered.nextAction, /resolve-pi/);
+  });
+
+  it('keeps the protocol deadlines at 15s, 30s and 10s', () => {
+    assert.deepEqual(PI_WAITS, { commandsMs: 15_000, promptAckMs: 30_000, stateMs: 10_000 });
   });
 
   for (const stream of ['stdout', 'stderr'] as const) {
@@ -251,14 +290,10 @@ describe('Pi prompt acknowledgement and settlement', () => {
       'drained pipes and an absent group do not certify escaped descendants stopped');
   });
 
-  it('settles a failed spawn after a successful readiness check without sending a prompt', { timeout: 2_000 }, async () => {
+  it('settles a failed spawn after a successful readiness check without sending a prompt', { timeout: 5_000 }, async () => {
     const { adapter, input } = fakePi({ success: true });
-    const check = adapter.checkReadiness.bind(adapter);
-    adapter.checkReadiness = async (entry) => {
-      const result = await check(entry);
-      rmSync((adapter as unknown as { bin: string }).bin);
-      return result;
-    };
+    assert.equal(await adapter.checkReadiness('skill'), undefined);
+    rmSync((adapter as unknown as { bin: string }).bin);
     const result = await adapter.dispatch(input);
     assert.equal(result.outcome.kind, 'checks-failed');
     assert.equal(result.outcome.promptNotSent, true);
@@ -270,7 +305,8 @@ describe('Pi prompt acknowledgement and settlement', () => {
     const result = await adapter.dispatch(input);
     assert.equal(result.outcome.kind, 'checks-failed');
     assert.equal(result.outcome.promptNotSent, true);
-    assert.match(result.outcome.summary, /no task prompt was sent/);
+    assert.match(result.outcome.summary, /answered get_commands without "skill:auto".*No task prompt was sent/);
+    assert.equal(result.outcome.details?.['startFailure'], 'answered-without-skill');
     assert.match(result.outcome.nextAction, /skill commands are enabled/);
     assert.match(readFileSync(requests, 'utf8'), /"type":"get_commands"/);
     assert.doesNotMatch(readFileSync(requests, 'utf8'), /"type":"prompt"/);
@@ -307,6 +343,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
         { success: false, error: 'rejected' }, [], undefined, 'ignore-term', early === 'missing-skill',
       );
       let pid: number | undefined;
+      const allowSigkill = withoutSigkill();
       try {
         await assert.rejects(adapter.dispatch(input), (error: unknown) => {
           assert.ok(error instanceof PiTeardownError);
@@ -320,6 +357,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
         assert.doesNotMatch(log, /"type":"agentsys_local_process_stopped"/);
         assert.equal((await adapter.reconcile(input.sessionId, input.evidenceDir)).kind, 'remote-uncertain');
       } finally {
+        allowSigkill();
         stopFakePiGroup(pidFile);
       }
     });
@@ -331,6 +369,21 @@ describe('Pi prompt acknowledgement and settlement', () => {
     assert.equal(result.outcome.kind, 'refused');
     assert.match(result.outcome.summary, /Prompt rejected by runtime/);
     assert.match(readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8'), /"success":false/);
+  });
+
+  it('leaves a rejected run settled after a coordinator crash, and never completed', async () => {
+    const { adapter, input } = fakePi({ success: false, error: 'rejected' }, ['agent_settled']);
+    await adapter.dispatch(input);
+    // The crash: the outcome above never reached the run record, so recovery has only the log.
+    const recovered = await adapter.reconcile('session-fixture', input.evidenceDir);
+    assert.equal(recovered.kind, 'checks-failed');
+    assert.match(recovered.summary, /rejected its prompt or never acknowledged it/);
+  });
+
+  it('keeps a rejected run uncertain when its stop marker cannot be retained', async () => {
+    const { adapter, input } = fakePi({ success: false, error: 'rejected' }, [], 'final-marker');
+    await assert.rejects(adapter.dispatch(input), PiEvidenceError);
+    assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'remote-uncertain');
   });
 
   it('reports completion only after agent_settled and retains effective settings', async () => {
@@ -376,19 +429,24 @@ describe('Pi prompt acknowledgement and settlement', () => {
     assert.equal(outcome.kind, 'completed');
   });
 
-  it('does not call a missing prompt acknowledgement completed despite agent_settled', async () => {
-    const { adapter, input } = fakePi({ success: 'true' }, ['agent_settled']);
+  it('kills a Pi that ignores the first stop signal, and ends its run known', { timeout: 5_000 }, async () => {
+    const { adapter, input, pidFile } = fakePi({ success: true }, ['agent_settled'], undefined, 'hold-pipes');
     const result = await adapter.dispatch(input);
-    assert.equal(result.outcome.kind, 'remote-uncertain');
-    const log = readFileSync(join(input.evidenceDir, 'pi-rpc-events.jsonl'), 'utf8');
-    assert.match(log, /"type":"agent_settled"/);
-    assert.doesNotMatch(log, /"type":"agentsys_local_process_stopped"/);
-    assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'remote-uncertain');
+    assert.equal(result.outcome.kind, 'completed');
+    assert.equal(processGroupAbsent(Number(readFileSync(pidFile, 'utf8'))), true, 'no Pi is left behind');
+    assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'completed');
+  });
+
+  it('kills a Pi that ignores the stop after an evidence failure', { timeout: 5_000 }, async () => {
+    const { adapter, input, pidFile } = fakePi({ success: true }, [], 'stdout', 'hold-pipes');
+    await assert.rejects(adapter.dispatch(input), (err: unknown) => err instanceof PiEvidenceError && err.localProcessStopped);
+    assert.equal(processGroupAbsent(Number(readFileSync(pidFile, 'utf8'))), true);
   });
 
   it('keeps a stubborn group uncertain until it is explicitly stopped', { timeout: 5_000 }, async () => {
     const { adapter, input, pidFile } = fakePi({ success: true }, ['agent_settled'], undefined, 'ignore-term');
     let pid: number | undefined;
+    const allowSigkill = withoutSigkill();
     try {
       await assert.rejects(adapter.dispatch(input), (error: unknown) => {
         assert.ok(error instanceof PiTeardownError);
@@ -405,6 +463,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
       assert.doesNotMatch(log, /"type":"agentsys_local_process_stopped"/);
       assert.equal((await adapter.reconcile('session-fixture', input.evidenceDir)).kind, 'remote-uncertain');
     } finally {
+      allowSigkill();
       stopFakePiGroup(pidFile);
     }
     await waitForGroupAbsent(pid);
@@ -416,6 +475,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
   it('does not infer drained evidence when a stubborn process keeps its pipes open', { timeout: 5_000 }, async () => {
     const { adapter, input, pidFile } = fakePi({ success: true }, ['agent_settled'], undefined, 'hold-pipes');
     let pid: number | undefined;
+    const allowSigkill = withoutSigkill();
     try {
       await assert.rejects(adapter.dispatch(input), (error: unknown) => {
         assert.ok(error instanceof PiTeardownError);
@@ -426,6 +486,7 @@ describe('Pi prompt acknowledgement and settlement', () => {
       });
       assert.equal(pid, Number(readFileSync(pidFile, 'utf8')));
     } finally {
+      allowSigkill();
       stopFakePiGroup(pidFile);
     }
     await waitForGroupAbsent(pid);
@@ -594,6 +655,19 @@ describe('pi reports its subscription usage without inventing a cause', () => {
     assert.equal(result.reading.observedAt, reading.observedAt);
     assert.deepEqual(result.reading.windows, reading.windows);
     assert.deepEqual(result.reading, reading, 'the reading arrives unmodified');
+  });
+
+  it('is refused admission while its reading carries another id, which is what separating the two ids does', async () => {
+    const pi = new PiAdapter('pi', '/nonexistent', {
+      readUsage: () => Promise.resolve({ ok: true as const, reading: { ...reading, subscriptionId: 'codex-elsewhere',
+        windows: [{ kind: 'weekly' as const, usedPercent: 1, resetsAt: new Date(Date.now() + 86_400_000).toISOString(), vendorLabel: 'primary' }] } }),
+    });
+    const decision = await admit({
+      subscriptionId: pi.capabilities.subscriptionId, taskId: 't', runId: 'r', preview: true, readUsage: () => pi.readUsage(),
+      estimate: { fiveHourPercent: 0, weeklyPercent: 1, basis: 'operator-bound', uncertaintyPercent: 1, detail: 'x' },
+    });
+    assert.equal(decision.admitted, false);
+    assert.match(decision.outcome?.summary ?? '', /codex-elsewhere/);
   });
 
   it('passes the reading’s windows through rather than emptying them', async () => {

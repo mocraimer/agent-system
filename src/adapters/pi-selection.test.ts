@@ -38,7 +38,7 @@ it('dispatches both current policy Pi review tiers with exact subprocess setting
       assert.equal(result.outcome.kind, 'completed');
       assert.deepEqual(result.settings.resolved, { model, effort });
       assert.deepEqual(result.settings.observed, { model, effort });
-      assert.deepEqual(JSON.parse(readFileSync(argv, 'utf8')), ['--mode', 'rpc', '--model', model, '--thinking', effort]);
+      assert.deepEqual(JSON.parse(readFileSync(argv, 'utf8')), ['--mode', 'rpc', '--provider', 'openai-codex', '--model', model, '--thinking', effort]);
       assert.doesNotMatch(result.skill?.invocation ?? '', /gpt-5\.6-(sol|luna)/);
     }
   } finally {

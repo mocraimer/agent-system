@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
+import { fenced, STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { Store } from './github.js';
-import type { Fault, PassStage, StageName, StagePlan } from './types.js';
+import type { Fault, HeldBy, Item, PassStage, RuntimeProbe, StageName, StagePlan } from './types.js';
 
 export type Classification = 'idle-empty' | 'waiting' | 'blocked' | 'progress' | 'stalled' | 'breach';
 
@@ -15,7 +15,7 @@ export interface StageCounts {
   waiting: number;
 }
 
-export interface ItemReport {
+export interface ItemReport extends HeldBy {
   ref: string;
   stopLine?: number;
   stopLineSource?: string;
@@ -57,6 +57,8 @@ export interface FaultRecord {
   count: number;
   /** Consecutive complete passes where this fault was not seen. Cleared when the fault reappears. */
   consecutiveAbsent?: number;
+  /** For a runtime fault, what to ask the runtime before its absence counts. */
+  probe?: RuntimeProbe;
 }
 
 /** What the loop remembers between passes, kept in its state directory. */
@@ -89,6 +91,12 @@ export function countStage(plan: StagePlan): StageCounts {
   return counts;
 }
 
+/** What holds an item: what its dispatch met, or what planning met where nothing was dispatched. */
+function heldOf({ decision, result }: Item): HeldBy {
+  const { heldBy }: HeldBy = result ?? (decision.kind === 'blocked' ? decision : {});
+  return heldBy ? { heldBy } : {};
+}
+
 export function stageReport(plan: StagePlan): StageReport {
   return {
     stage: plan.stage,
@@ -99,10 +107,21 @@ export function stageReport(plan: StagePlan): StageReport {
       ...(item.stopLine ? { stopLine: item.stopLine.rung, stopLineSource: item.stopLine.line } : {}),
       decision: item.decision.kind,
       reason: item.decision.kind === 'dispatch' ? item.decision.detail : item.decision.reason,
+      ...heldOf(item),
       ...(item.result ? { result: item.result.summary, produced: item.result.produced, ...(item.result.blocked ? { blocked: item.result.blocked } : {}) } : {}),
     })),
     notes: plan.notes,
   };
+}
+
+/**
+ * A stage's items without those a runtime fault already explains. A runtime that cannot
+ * start is reported once, in its own issue; counting the items it holds up toward a
+ * stall would repeat its cause in every stage. This is the only place that rule lives.
+ */
+function withoutRuntimeFaults(items: ItemReport[], faults: Fault[]): ItemReport[] {
+  const broken = faults.filter((f) => f.stage === 'runtime').map((f) => f.subject);
+  return items.filter((i) => !i.heldBy?.some((runtime) => broken.includes(runtime)));
 }
 
 /**
@@ -120,13 +139,14 @@ export function classify(
   const streaks: LoopState['streaks'] = { ...previous };
   const stalls: Fault[] = [];
   for (const s of stages) {
-    const stuck = s.counts.queue > 0 && s.counts.produced === 0;
+    const waited = withoutRuntimeFaults(s.items, faults).filter((i) => i.decision !== 'skip');
+    const stuck = waited.length > 0 && s.counts.produced === 0;
     streaks[s.stage] = stuck ? (previous[s.stage] ?? 0) + 1 : 0;
     if (stuck && streaks[s.stage]! >= stallAfter) {
-      const why = s.items.filter((i) => i.decision !== 'skip').map((i) => `${i.ref}: ${i.result ?? i.reason}`).join('; ');
+      const why = waited.map((i) => `${i.ref}: ${i.result ?? i.reason}`).join('; ');
       stalls.push({
         stage: s.stage, kind: 'stalled', subject: `${s.stage} stage`,
-        detail: `${s.counts.queue} item(s) waited ${streaks[s.stage]} consecutive passes with nothing produced`,
+        detail: `${waited.length} item(s) waited ${streaks[s.stage]} consecutive passes with nothing produced`,
         evidence: why,
       });
     }
@@ -138,7 +158,9 @@ export function classify(
   if (stalls.length > 0) {
     return { classification: 'stalled', because: stalls.map((s) => `${s.subject} ${s.detail}`).join('; '), streaks, stalls };
   }
-  const blocked = stages.flatMap((s) => s.items.filter((i) => i.decision === 'blocked' || i.blocked !== undefined).map((i) => `${s.stage} ${i.ref}: ${i.result ?? i.reason}`));
+  const blocked = stages.flatMap((s) => s.items.filter((i) => i.decision === 'blocked' || i.blocked !== undefined)
+    // The status comment carries this line, and a runtime's own words belong in its fault's fenced evidence.
+    .map((i) => `${s.stage} ${i.ref}: ${i.heldBy ? `waits on ${i.heldBy.join(' and ')}, not ready` : i.result ?? i.reason}`));
   blocked.push(...faults.filter((f) => f.kind === 'error').map((f) => `${f.stage} ${f.subject}: ${f.detail}`));
   if (blocked.length > 0) return { classification: 'blocked', because: blocked.join('; '), streaks, stalls };
   const worked = stages.filter((s) => s.counts.queue > 0);
@@ -176,11 +198,10 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
     '',
     'Evidence:',
     '',
-    '```',
-    fault.evidence,
-    '```',
+    fenced(fault.evidence),
     '',
     'The loop updates this issue while the fault recurs and opens no second one for it. It closes this issue automatically after 2 consecutive complete passes in which the fault is absent.',
+    ...(fault.probe ? ['Each pass starts the runtime once to ask, whether or not it has work for it, and counts the fault absent only when the runtime answers or the store configuration no longer names it.'] : []),
   ].join('\n');
 }
 
@@ -191,9 +212,12 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
  * When `isCompletePass` is true (neither dry-run nor stage-restricted), faults absent
  * from this pass have their `consecutiveAbsent` count incremented. After 2 consecutive
  * complete passes without the fault, the loop closes its issue with one closing comment.
+ * A runtime fault is absent only in a pass that `repaired` says showed it gone: one with
+ * no reason to start the runtime says nothing about it.
  */
 export async function reportFaults(
   store: Store, state: LoopState, faults: Fault[], passId: string, now: string, labels: string[], isCompletePass = false,
+  repaired: (probe: RuntimeProbe) => boolean = () => true,
 ): Promise<string[]> {
   const log: string[] = [];
   const seen = new Set<string>();
@@ -205,14 +229,14 @@ export async function reportFaults(
     if (known) {
       const issue = await store.issue(known.issue);
       if (issue && issue.state.toUpperCase() === 'OPEN' && parseFaultMarker(issue.body) === fingerprint) {
-        const next: FaultRecord = { ...known, lastSeen: now, count: known.count + 1, consecutiveAbsent: 0 };
+        const next: FaultRecord = { ...known, lastSeen: now, count: known.count + 1, consecutiveAbsent: 0, ...(fault.probe ? { probe: fault.probe } : {}) };
         await store.updateIssueBody(known.issue, faultBody(fault, fingerprint, next, passId));
         state.faults[fingerprint] = next;
         log.push(`fault: updated #${known.issue} (${faultTitle(fault)}), seen ${next.count} time(s)`);
         continue;
       }
     }
-    const record: FaultRecord = { fingerprint, issue: 0, title: faultTitle(fault), firstSeen: now, lastSeen: now, count: 1, consecutiveAbsent: 0 };
+    const record: FaultRecord = { fingerprint, issue: 0, title: faultTitle(fault), firstSeen: now, lastSeen: now, count: 1, consecutiveAbsent: 0, ...(fault.probe ? { probe: fault.probe } : {}) };
     const issueNum = await store.createIssue({ title: faultTitle(fault), body: faultBody(fault, fingerprint, record, passId), labels });
     record.issue = issueNum;
     state.faults[fingerprint] = record;
@@ -223,6 +247,7 @@ export async function reportFaults(
   if (isCompletePass) {
     for (const [fingerprint, record] of Object.entries(state.faults)) {
       if (seen.has(fingerprint)) continue; // fault was present this pass; already handled above
+      if (record.probe && !repaired(record.probe)) continue;
       const absent = (record.consecutiveAbsent ?? 0) + 1;
       if (absent >= 2) {
         const issue = await store.issue(record.issue);
@@ -306,7 +331,11 @@ export function renderPassLog(report: PassReport): string {
     }
     for (const n of s.notes) lines.push(`   ${n}`);
   }
-  for (const f of report.faults) lines.push(`fault ${f.kind} in ${f.stage}: ${f.subject} — ${f.detail}`);
+  for (const f of report.faults) {
+    lines.push(`fault ${f.kind} in ${f.stage}: ${f.subject} — ${f.detail}`);
+    // Asked with nothing to dispatch, a runtime has no item whose reason would say it.
+    if (f.stage === 'runtime') lines.push(...f.evidence.split('\n').map((l) => `   ${l}`));
+  }
   lines.push(`pass ${report.passId}: ${report.classification} — ${report.because}`);
   return lines.join('\n');
 }

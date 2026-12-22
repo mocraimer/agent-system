@@ -19,12 +19,14 @@ a deployed release, all under the target's store configuration.
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/loop/*.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/loop/*.test.js`
 Proves: every stage against a fake store and fake git, the shipped example store configuration
 with the built-in queue rules, markers, ranking, operator labels and outside pull requests, the
 pull request status comment (one editable comment that says why a pull request is blocked or stopped,
 and changes only when the situation does) and the review record comment's layout, which fix and merge
-still read; arming for each repository through the built CLI with `systemctl` stubbed (a second
+still read; a runtime that cannot start raising one fault issue with its error line, taking no dispatch,
+stalling no stage, asked once in every pass while its issue is open, and used again on the first pass after its
+repair; arming for each repository through the built CLI with `systemctl` stubbed (a second
 repository leaves the first running, a loop an older build armed keeps running until its repository is
 armed again, a refused step says what is in place); `scripts/deploy.sh --restart` on a scratch checkout
 (every armed loop restarted, one with a model run in flight left alone, rollback by restoring the

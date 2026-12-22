@@ -19,7 +19,7 @@ production deploy, a read-only project, a wrong pull request base) before author
 ## Scenarios
 
 ### unit
-Run: `npm run --silent build && node --test dist/core/authority.test.js`
+Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/core/authority.test.js`
 Proves: approvals, grants, narrowing, the floor's bases and read-only projects, and that each
 forbidden action is refused even under a grant that lists it.
 
