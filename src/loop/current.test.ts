@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setPaused } from '../console/pauses.js';
@@ -90,5 +90,20 @@ describe('the record of what the loop is doing', () => {
     }
     noteCurrent(SLUG, undefined);
     assert.equal(existsSync(currentPath(SLUG)), false);
+  });
+
+  it('leaves no record from before where a new one cannot be written, and no file half made', () => {
+    const quiet = (): void => undefined;
+    noteCurrent(SLUG, { state: 'waiting', nextPassAt: '2026-09-18T12:15:00.000Z' });
+    // A folder where the new record is made: the write fails while the old record is there.
+    const made = `${currentPath(SLUG)}.${process.pid}.tmp`;
+    mkdirSync(made);
+    noteCurrent(SLUG, { state: 'pass' }, quiet);
+    assert.equal(existsSync(currentPath(SLUG)), false);
+    rmdirSync(made);
+    // A folder where the record goes: the rename fails, after the file was made.
+    mkdirSync(currentPath(SLUG));
+    noteCurrent(SLUG, { state: 'pass' }, quiet);
+    assert.deepEqual(readdirSync(dirname(currentPath(SLUG))), ['current.json']);
   });
 });
