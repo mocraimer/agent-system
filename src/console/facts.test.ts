@@ -771,3 +771,36 @@ describe('reading GitHub into facts', () => {
     assert.deepEqual(referencedNumbers(cards), { issues: [61], pulls: [161, 170] });
   });
 });
+
+describe('a placement says in structured fields where the work is, what is asked and since when', () => {
+  const event = (label: string, at: string) => ({ type: 'labeled' as const, label, actor: 'octocat', at });
+  const fields = (b: Board, ref: string) => {
+    const { station, ask, since, held } = placed(b, ref);
+    return { station, ask, since, held };
+  };
+
+  it('dates each wait from the event that began it', () => {
+    const head = SHA('head-101');
+    const b = board(snapshot({
+      issues: [
+        issue(1, { comments: [proposal('body of 1', '2026-09-11T00:00:00Z')] }),
+        issue(2, { labels: ['shaped', 'effort:x'], events: [event('shaped', '2026-09-12T00:00:00Z')] }),
+        issue(3, { labels: ['escalated'], events: [event('escalated', '2026-09-13T00:00:00Z')] }),
+        issue(4, { labels: ['HUMAN', 'shaped'], events: [event('HUMAN', '2026-09-14T00:00:00Z')] }),
+      ],
+      pulls: [pull(101, { headRefOid: head, comments: [review(head, 0)] })],
+    }));
+    assert.deepEqual(fields(b, '#1'), { station: 'shape', ask: 'approve', since: '2026-09-11T00:00:00Z', held: undefined });
+    assert.deepEqual(fields(b, '#2'), { station: 'assess', ask: 'let-build', since: '2026-09-12T00:00:00Z', held: undefined });
+    assert.deepEqual(fields(b, '#3'), { station: 'sweep', ask: 'answer', since: '2026-09-13T00:00:00Z', held: undefined });
+    assert.deepEqual(fields(b, '#4'), { station: 'assess', ask: undefined, since: '2026-09-14T00:00:00Z', held: true });
+    assert.equal(placed(b, 'PR #101').station, 'merge');
+    assert.equal(placed(b, 'PR #101').since, '2026-09-10T10:00:00Z');
+  });
+
+  it('puts an escalation at the stage the scorecards say escalated', () => {
+    const b = board(snapshot({ issues: [issue(3, { labels: ['escalated'] })] }),
+      { coordinator: coordinator({ scorecards: [card('card_a', { stage: 'shape', item: '#3', workType: 'bug', escalated: true })] }) });
+    assert.equal(placed(b, '#3').station, 'shape');
+  });
+});
