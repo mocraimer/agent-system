@@ -231,9 +231,10 @@ export interface FixPromptInput {
 }
 
 /** Tells an attempt about the work an earlier one left. */
-const earlierPatch = ({ head, patch, refs }: EarlierWork): string => [
+const earlierPatch = ({ head, patch, folder, refs }: EarlierWork): string => [
   'An earlier attempt left work the loop could not confirm was delivered.',
   ...(patch ? [`The files it changed are the patch ${patch}, which \`git apply\` takes at commit ${head}.`] : []),
+  ...(folder ? [`The files it changed are in ${folder}, a copy of the whole checkout as it left it, begun at commit ${head}. Git does not work there: read it, and change nothing in it.`] : []),
   ...(refs.length ? [`Commits it made and did not push are kept in this clone as ${refs.join(' and ')}.`] : []),
   'Read that and use what is right instead of doing the work again. It is unfinished, so check it as you would your own.',
 ].join(' ');

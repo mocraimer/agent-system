@@ -975,11 +975,13 @@ path. The next attempt of a fix or sweep is told both, unless the earlier one de
 yourself, check out the commit the result names and run `git apply` on it. `git show <ref>` shows a kept
 commit, and `git update-ref -d <ref>` drops it.
 
-If saving fails, the result says so and the worktree stays. The next attempt tries again, and so does the
-first attempt after a loop was killed during a run. If only the files cannot be saved, the folder is moved
-aside, where git no longer works, and the pass log says where. If the commits cannot be kept, no attempt
-starts until they can. While nobody has confirmed that a run stopped, nothing else starts on its pull
-request or ticket in that stage.
+If saving fails, the result says so, the worktree stays, and `worktree.json` in the run's evidence folder
+names its path. The next attempt tries again, and so does the first attempt after a loop was killed during
+a run. If only the files cannot be saved, the folder is moved aside, where git no longer works, and
+`worktree.json` and the pass log say where. No patch is written when the changed files take more than 100
+MB, before and after added up; that folder is moved aside without another try. If the commits cannot be
+kept, no attempt starts until they can. While nobody has confirmed that a run stopped, nothing else starts
+on its pull request or ticket in that stage.
 
 These worktrees are under `/var/tmp`. The loop does not delete a folder it kept or moved aside, but the
 system may: systemd's own default removes files there after 30 days, and some distributions switch that

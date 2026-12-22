@@ -43,6 +43,9 @@ class TargetRepo extends GitRepo {
   override show(): Promise<string> { return Promise.resolve(CONFIG); }
   override has(): Promise<boolean> { return Promise.resolve(true); }
   override addWorktree(dir: string, ref: string, branch?: string): Promise<void> { worktrees.add(dir); return super.addWorktree(dir, ref, branch); }
+  /** How often the files of a worktree were read. */
+  snapshots = 0;
+  override snapshot(dir: string): Promise<string> { this.snapshots++; return super.snapshot(dir); }
 }
 
 function fixture(): void {
@@ -552,7 +555,7 @@ describe('what is saved, and for whom', () => {
       let said: string;
       try { said = (await t.pass()).result!; } finally { process.env['PATH'] = path; }
       assert.match(said, /could not be saved/);
-      assert.deepEqual(readdirSync(listRuns()[0]!.evidenceDir!).filter((n) => n.startsWith('worktree')), []);
+      assert.deepEqual(readdirSync(listRuns()[0]!.evidenceDir!).filter((n) => n.startsWith('worktree.patch')), []);
       const dir = [...worktrees].at(-1)!;
       assert.equal(readFileSync(join(dir, 'code.txt'), 'utf8'), 'one\n2\nthree\n');
       // With room again, the next attempt saves it.
@@ -567,6 +570,78 @@ describe('what is saved, and for whom', () => {
     const t = setup((dir, _attempt, runId) => { edit(dir); symlinkSync(outside, join(getRun(runId)!.evidenceDir!, 'worktree.patch.partial')); return REPLY; });
     assertEdited(applied(patchOf((await t.pass()).result!), t.head));
     assert.equal(readFileSync(outside, 'utf8'), 'mine\n');
+  });
+
+  it('writes a patch up to the size limit, counting each changed file before and after', async () => {
+    for (const [limit, saved] of [[26, true], [25, false]] as const) {
+      box.cleanup(); fixture();
+      // 14 bytes before, 12 after.
+      const t = setup((dir) => { writeFileSync(join(dir, 'code.txt'), 'one\n2\nthree\n'); return REPLY; });
+      t.repo.patchLimit = limit;
+      const said = (await t.pass()).result!;
+      assert.equal(existsSync(join(listRuns()[0]!.evidenceDir!, 'worktree.patch')), saved, said);
+      assert.equal(/could not be saved: the files it changed are \d+ MB, more than the \d+ MB a patch is made for/.test(said), !saved, said);
+      assert.equal(existsSync([...worktrees][0]!), !saved);
+    }
+  });
+
+  it('keeps the folder of changes too large for a patch, reads it once, and says where it is', async () => {
+    const t = setup((dir, attempt) => { writeFileSync(join(dir, 'large.txt'), `${attempt}\n`.repeat(50)); return REPLY; });
+    t.repo.patchLimit = 60;
+    const record = (n: number) => JSON.parse(readFileSync(join(listRuns().sort((a, b) => a.startedAt.localeCompare(b.startedAt))[n]!.evidenceDir!, 'worktree.json'), 'utf8')) as { folder: string };
+    const said = (await t.pass([])).result!;
+    const dir = [...worktrees][0]!;
+    assert.match(said, /The only copy is its worktree fix-20, .* the next attempt moves it aside/);
+    assert.equal(record(0).folder, dir);
+    assert.equal(t.repo.snapshots, 2, 'before and after the run');
+    await t.pass([]);
+    assert.equal(t.repo.snapshots, 4, 'the next attempt reads its own worktree, not the one that was too large');
+    const aside = record(0).folder;
+    assert.ok(aside.startsWith(`${dir}-unsaved-`));
+    assert.equal(readFileSync(join(aside, 'large.txt'), 'utf8'), '1\n'.repeat(50));
+    assert.ok(t.prompts[1]!.includes(`are in ${aside}, a copy of the whole checkout`));
+    // The attempts are used up: no pass reads or moves anything again, and the comment leads to the folder.
+    for (let n = 0; n < 3; n++) await t.pass([]);
+    assert.equal(t.repo.snapshots, 4);
+    assert.equal(record(1).folder, dir);
+    assert.equal(readFileSync(join(dir, 'large.txt'), 'utf8'), '2\n'.repeat(50));
+    assert.deepEqual(t.store.pulls[0]!.labels.filter((l) => l.startsWith('loop:')), [STATUS_NEEDS_HUMAN]);
+    const comment = t.store.commentsBy.get(20)!.filter((m) => parsePrStatus(loopBody(m.body))).at(-1)!.body;
+    assert.match(comment, /agentsys status --task \S+ lists: worktree\.json in its evidence folder says where/);
+    for (const w of t.store.writes) assert.ok(!(w.body ?? '').includes(dirname(dir)), `a local path in a public ${w.kind}`);
+    // A folder the system cleared is not named to anyone.
+    const ctx = { slug: 'example-org/larkspur' } as PassContext;
+    const taskId = `loop-fix-pr20-${t.head.slice(0, 8)}`;
+    assert.equal(earlierWork(ctx, taskId)?.folder, dir);
+    for (const folder of [dir, aside]) rmSync(folder, { recursive: true });
+    assert.equal(earlierWork(ctx, taskId), undefined);
+  });
+
+  it('keeps the folder and its commits when the note beside it is damaged, says so, and goes on', async () => {
+    for (const left of ['', '{"taskId": "loop-f', '{}', 'null']) {
+      box.cleanup(); fixture();
+      const t = setup(() => REPLY);
+      const { dir } = await killedDuring(t, { status: 'checks-failed' });
+      const made = git(dir, 'rev-parse', 'HEAD').trim();
+      writeFileSync(`${dir}.unsaved.json`, left);
+      const logged: string[] = [];
+      const ctx = { slug: 'example-org/larkspur', stateDir: loopDir('example-org/larkspur'), repo: t.repo, commands: t.commands, log: (line: string) => logged.push(line) } as unknown as PassContext;
+      await openWorktree(ctx, dir, 'origin/ticket/20', 'ticket/20');
+      const aside = join(dirname(dir), readdirSync(dirname(dir)).find((n) => n.startsWith(`${basename(dir)}-unsaved-`))!);
+      assert.equal(readFileSync(join(aside, 'later.txt'), 'utf8'), 'not committed\n');
+      assert.deepEqual(HEADS(target).map(([, sha]) => sha), [made]);
+      assert.match(logged.join('\n'), /could not save the changes in \S+fix-20: /);
+      assert.ok(logged.some((l) => l.endsWith(`aside to ${aside}`)));
+      assert.equal(existsSync(join(dir, 'later.txt')), false, 'the new worktree is a fresh one');
+      assert.equal(readFileSync(join(dir, 'code.txt'), 'utf8'), 'one\ntwo\nthree\n');
+      assert.equal(existsSync(`${dir}.unsaved.json`), false);
+    }
+    // Damaged during the run: its answer is not posted, and the next pass goes on.
+    box.cleanup(); fixture();
+    const t = setup((dir, attempt) => { if (attempt === 1) writeFileSync(`${dir}.unsaved.json`, ''); return REPLY; });
+    assert.match((await t.pass()).result!, /left work that could not all be read/);
+    await t.pass();
+    assert.equal(t.prompts.length, 2);
   });
 
   it('gives an attempt no work of another repository, nor of a run that names none', async () => {

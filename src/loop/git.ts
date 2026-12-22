@@ -45,15 +45,19 @@ export interface Repo {
    * not. Two snapshots are equal when nothing was changed between them.
    */
   snapshot(dir: string): Promise<string>;
-  /** Write what changed between two snapshots to `file`, as a patch for `git apply`. The file is there only when it holds all of it. */
+  /**
+   * Write what changed between two snapshots to `file`, as a patch for `git apply`. The file is there only
+   * when it holds all of it. Rejects with `PatchTooLarge`, before it reads a file, when the changed ones are too large.
+   */
   writePatch(dir: string, from: string, to: string, file: string): Promise<void>;
   /** What `keepCommits` needs to know about a worktree before a run starts in it. */
   commitMarks(dir: string): Promise<CommitMarks>;
   /**
    * Keep the commits and stashes a run made in a worktree and that no remote has, under local refs named
-   * after the run. `unsure` when there may be more that could not be told from someone else's.
+   * after the run. `unsure` when there may be more that could not be told from someone else's, as when
+   * `since` is not known.
    */
-  keepCommits(dir: string, since: CommitMarks, runId: string): Promise<{ refs: string[]; unsure: boolean }>;
+  keepCommits(dir: string, since: CommitMarks | undefined, name: string): Promise<{ refs: string[]; unsure: boolean }>;
   /** Move a worktree's folder to `aside`, where git no longer works in it. */
   setAside(dir: string, aside: string): void;
 }
@@ -61,7 +65,18 @@ export interface Repo {
 /** `logged` is how long the log of its HEAD was; `others` is where every local branch was: a commit one of them had is not the run's. */
 export interface CommitMarks { head: string; branch?: string; stashes: string[]; logged: number; others: string[] }
 
+/** Why no patch was written: git holds every changed file whole, several times over, to write and to check one. */
+export class PatchTooLarge extends Error {
+  constructor(bytes: number, limit: number) {
+    super(`the files it changed are ${megabytes(bytes)} MB, more than the ${megabytes(limit)} MB a patch is made for`);
+  }
+}
+const megabytes = (bytes: number): number => Math.ceil(bytes / 1e6);
+
 export class GitRepo implements Repo {
+  /** The most the changed files may take, before and after added up, for a patch of them to be written. */
+  patchLimit = 100e6;
+
   /** `limitMs` stops a command that has not ended by then; the console passes one for its reads, the loop none. */
   constructor(readonly path: string, private readonly limitMs?: number) {}
 
@@ -210,7 +225,19 @@ export class GitRepo implements Repo {
     });
   }
 
+  /** The size of every file that differs between two trees, on both sides, from what git has on record of it. */
+  private async changedBytes(dir: string, from: string, to: string): Promise<number> {
+    const { stdout } = await run('git', ['-C', dir, 'diff-tree', '-r', '-z', from, to], { maxBuffer: MAX });
+    const blobs = [...stdout.matchAll(/:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) \w\0/g)].flatMap((m) => [m[1]!, m[2]!]).filter((sha) => !/^0+$/.test(sha));
+    const read = run('git', ['-C', dir, 'cat-file', '--batch-check=%(objectsize)'], { maxBuffer: MAX });
+    read.child.stdin!.end(blobs.map((sha) => `${sha}\n`).join(''));
+    // A repository inside the worktree is named by a commit that is not here, and has no size.
+    return (await read).stdout.split('\n').reduce((sum, size) => sum + (Number(size) || 0), 0);
+  }
+
   async writePatch(dir: string, from: string, to: string, file: string): Promise<void> {
+    const bytes = await this.changedBytes(dir, from, to);
+    if (bytes > this.patchLimit) throw new PatchTooLarge(bytes, this.patchLimit);
     const part = `${file}.partial`;
     // The run could write here too: git would write through a link, and then read back whatever it leads to.
     rmSync(part, { force: true });
@@ -236,13 +263,15 @@ export class GitRepo implements Repo {
       logged: logOf(entryOf(dir)!).length, others: (await this.git(['for-each-ref', '--format=%(objectname)', 'refs/heads'])).split('\n').filter(Boolean) };
   }
 
-  async keepCommits(dir: string, since: CommitMarks, runId: string): Promise<{ refs: string[]; unsure: boolean }> {
+  async keepCommits(dir: string, marks: CommitMarks | undefined, name: string): Promise<{ refs: string[]; unsure: boolean }> {
     const entry = entryOf(dir);
     // Nothing of it is left to read or to lose.
     if (!entry || !existsSync(entry)) return { refs: [], unsure: true };
     // Every commit this worktree's HEAD was ever at: the log is the worktree's own, and began with it. It
     // has what an unfinished rebase, a reset or a detached HEAD no longer shows.
     const log = logOf(entry);
+    // Without marks, it began where its log does, and no stash can be told from someone else's.
+    const since = marks ?? { head: log[0]!.split(' ', 2)[1]!, stashes: (await this.stashes()).map((s) => s.sha), logged: 0, others: [] };
     const been = new Set(log.flatMap((line) => line.split(' ', 2)).filter((sha) => !/^0+$/.test(sha)));
     const made = new Set(been);
     const current = await branchOf(dir);
@@ -259,7 +288,7 @@ export class GitRepo implements Repo {
     // branch, one could be either's: it is left alone and not named.
     const branches = new Set([since.branch, current, ...log.flatMap((line) => /\tcheckout: moving from (\S+) to (\S+)$/.exec(line)?.slice(1) ?? [])]);
     const resets = log.slice(since.logged).flatMap((line) => /> (\d+) \S+\treset: moving to HEAD$/.exec(line)?.slice(1).map(Number) ?? []);
-    let unsure = false;
+    let unsure = marks === undefined;
     for (const s of await this.stashes()) {
       if (since.stashes.includes(s.sha) || !been.has(s.base) || (s.branch !== undefined && !branches.has(s.branch))) continue;
       if (s.branch !== undefined && resets.some((at) => Math.abs(at - s.at) <= 1)) made.add(s.sha);
@@ -269,7 +298,7 @@ export class GitRepo implements Repo {
     const tips = [...made].filter((sha) => loose.has(sha));
     const refs: string[] = [];
     for (const sha of tips.length > 1 ? (await this.git(['merge-base', '--independent', ...tips])).split('\n').filter(Boolean) : tips) {
-      const ref = `refs/agentsys/${runId}/${sha.slice(0, 12)}`;
+      const ref = `refs/agentsys/${name}/${sha.slice(0, 12)}`;
       await this.git(['update-ref', ref, sha]);
       refs.push(ref);
     }

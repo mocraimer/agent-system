@@ -4,6 +4,7 @@ import type { DispatchCommandResult } from '../commands.js';
 import { listRuns, lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { readJson, writeJson } from '../core/store.js';
+import { PatchTooLarge } from './git.js';
 import type { CommitMarks } from './git.js';
 import type { PassContext } from './types.js';
 
@@ -15,14 +16,25 @@ import type { PassContext } from './types.js';
 
 /** The file in a run's evidence folder that holds what it changed. */
 export const PATCH = 'worktree.patch';
-/** Beside it, once everything is saved: what there is, for the next attempt. */
+/** Beside it: what there is, for a person and for the next attempt. */
 const RECORD = 'worktree.json';
+/** `folder` is where the files still are when no patch of them could be written. */
+interface Kept { head: string; patch: boolean; refs: string[]; folder?: string }
 
-interface Unsaved { taskId: string; /** The snapshot the run started from. */ before: string; marks: CommitMarks }
+interface Unsaved { taskId: string; /** The snapshot the run started from. */ before: string; marks: CommitMarks; /** Not to be tried again. */ tooLarge?: true }
 const noteOf = (dir: string): string => `${dir}.unsaved.json`;
 
-/** What an earlier attempt left: a patch and the commit it applies to, and refs to commits it made. */
-export interface EarlierWork { head: string; patch?: string; refs: string[] }
+/** A record of this file's, or undefined when there is none or a power cut left it empty or cut off. */
+function read<T>(file: string): T | undefined {
+  try {
+    return readJson<T>(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What an earlier attempt left: a patch and the commit it applies to, or the folder its files are in, and refs to commits it made. */
+export interface EarlierWork { head: string; patch?: string; folder?: string; refs: string[] }
 
 export interface KeptWork {
   /** Whether the run changed any file or made a commit no remote has; undefined when that could not be told. */
@@ -41,24 +53,27 @@ export async function beginWork(ctx: PassContext, dir: string, taskId: string): 
 }
 
 async function save(ctx: PassContext, dir: string, ran?: RunRecord): Promise<KeptWork & { commitsKept: boolean }> {
-  const note = readJson<Unsaved>(noteOf(dir))!;
-  const { head } = note.marks;
+  const note = read<Unsaved>(noteOf(dir));
+  const run = ran ?? (note && runsOf(ctx, note.taskId).at(-1));
+  const evidenceDir = run?.evidenceDir;
   let changed: boolean | undefined;
   let commitsKept = false;
+  let refs: string[] = [];
   const said: string[] = [];
   try {
-    const run = ran ?? runsOf(ctx, note.taskId).at(-1);
-    const evidenceDir = run?.evidenceDir;
-    const { refs, unsure } = await ctx.repo.keepCommits(dir, note.marks, run?.id ?? note.taskId);
+    const kept = await ctx.repo.keepCommits(dir, note?.marks, run?.id ?? note?.taskId ?? `${basename(dir)}-${Date.now()}`);
     commitsKept = true;
+    refs = kept.refs;
     if (refs.length > 0) {
       changed = true;
       said.push(`Commits it made that no remote has are kept in the clone as ${refs.map((r) => `\`${r}\``).join(' and ')}.`);
     }
+    if (!note) throw new Error('the note of what it started from cannot be read');
+    const { head } = note.marks;
     const after = await ctx.repo.snapshot(dir);
     const files = after !== note.before;
-    changed = files || changed ? true : unsure ? undefined : false;
-    if (unsure) said.push('A stash made meanwhile may be its work too: `git stash list` in the clone shows it.');
+    changed = files || changed ? true : kept.unsure ? undefined : false;
+    if (kept.unsure) said.push('A stash made meanwhile may be its work too: `git stash list` in the clone shows it.');
     if (changed) {
       if (!evidenceDir) throw new Error('its run has no evidence folder');
       if (files) {
@@ -67,12 +82,20 @@ async function save(ctx: PassContext, dir: string, ran?: RunRecord): Promise<Kep
         ctx.log(`what the run of task ${note.taskId} changed is kept in ${file}`);
         said.push(`What it changed is kept in the state directory as evidence/${basename(evidenceDir)}/${PATCH}; \`git apply\` takes it at ${head.slice(0, 8)}.`);
       }
-      writeJson(join(evidenceDir, RECORD), { head, patch: files, refs });
+      writeJson(join(evidenceDir, RECORD), { head, patch: files, refs } satisfies Kept);
     }
     rmSync(noteOf(dir), { force: true });
   } catch (err) {
-    ctx.log(`could not save the changes in ${dir}: ${err instanceof Error ? err.message : String(err)}`);
-    said.push(`What it changed could not be saved. The only copy is its worktree ${basename(dir)}, whose path is in the pass log: the next attempt tries to save it again, and does not remove it if it cannot.`);
+    const why = err instanceof Error ? err.message : String(err);
+    const tooLarge = err instanceof PatchTooLarge;
+    ctx.log(`could not save the changes in ${dir}: ${why}`);
+    said.push(`What it changed could not be saved${tooLarge ? `: ${why}` : ''}. The only copy is its worktree ${basename(dir)}, whose path is in the pass log: the next attempt ${tooLarge ? 'moves it aside' : 'tries to save it again, and does not remove it if it cannot'}.`);
+    try {
+      if (note && evidenceDir) writeJson(join(evidenceDir, RECORD), { head: note.marks.head, patch: false, refs, folder: dir } satisfies Kept);
+      if (note && tooLarge) writeJson(noteOf(dir), { ...note, tooLarge } satisfies Unsaved);
+    } catch (e) {
+      ctx.log(`could not record where they are: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   return { ...(changed !== undefined ? { changed } : {}), said: said.map((s) => ` ${s}`).join(''), commitsKept };
 }
@@ -90,11 +113,17 @@ export async function endWork(ctx: PassContext, dir: string, result?: DispatchCo
 /** A worktree for a run that may change files, after saving what an earlier one left unsaved in the same place. */
 export async function openWorktree(ctx: PassContext, dir: string, ref: string, branch?: string): Promise<void> {
   if (existsSync(noteOf(dir)) && existsSync(dir)) {
-    const { commitsKept } = await save(ctx, dir);
+    const note = read<Unsaved>(noteOf(dir));
+    // Found too large once, it is not read again: its commits were kept then.
+    const commitsKept = note?.tooLarge ?? (await save(ctx, dir)).commitsKept;
     if (existsSync(noteOf(dir))) {
       // Its files can be moved out of the way. Its commits cannot: git forgets them with the worktree.
       if (!commitsKept) throw new Error(`the worktree ${basename(dir)} holds work of an earlier run that could not be saved, so no attempt replaces it; the pass log has its path and the cause`);
       const aside = `${dir}-unsaved-${Date.now()}`;
+      // The run's record first: a loop killed in between moves the folder again, and names that one.
+      const run = note && runsOf(ctx, note.taskId).at(-1);
+      const kept = run && read<Kept>(join(run.evidenceDir!, RECORD));
+      if (kept?.folder) writeJson(join(run!.evidenceDir!, RECORD), { ...kept, folder: aside } satisfies Kept);
       ctx.repo.setAside(dir, aside);
       ctx.log(`moved ${dir} aside to ${aside}`);
     }
@@ -116,8 +145,11 @@ const runsOf = (ctx: PassContext, taskId: string): RunRecord[] =>
 export function earlierWork(ctx: PassContext, taskId: string): EarlierWork | undefined {
   const runs = runsOf(ctx, taskId);
   for (const run of runs.slice(runs.findLastIndex((r) => r.delivery?.status === 'delivered') + 1).reverse()) {
-    const kept = readJson<{ head: string; patch: boolean; refs: string[] }>(join(run.evidenceDir!, RECORD));
-    if (kept) return { head: kept.head, refs: kept.refs, ...(kept.patch ? { patch: join(run.evidenceDir!, PATCH) } : {}) };
+    const kept = read<Kept>(join(run.evidenceDir!, RECORD));
+    if (!kept) continue;
+    // The system may have cleared the folder since.
+    const folder = kept.folder && existsSync(kept.folder) ? kept.folder : undefined;
+    if (kept.patch || folder || kept.refs.length > 0) return { head: kept.head, refs: kept.refs, ...(kept.patch ? { patch: join(run.evidenceDir!, PATCH) } : {}), ...(folder ? { folder } : {}) };
   }
   return undefined;
 }
