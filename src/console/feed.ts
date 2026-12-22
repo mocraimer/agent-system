@@ -5,8 +5,9 @@ import type { RunRecord } from '../core/run.js';
 import { digest, stateRoot } from '../core/store.js';
 import { readCurrent } from '../loop/current.js';
 import { loopDir, loopHolder, readState } from '../loop/pass.js';
-import { listArmed } from '../loop/runner.js';
-import type { ArmedLoop } from '../loop/runner.js';
+import { slugDir } from '../loop/context.js';
+import { legacyArmedPath, listArmed } from '../loop/runner.js';
+import type { ArmedLoop, DamagedArmed, ListArmed } from '../loop/runner.js';
 import { Headroom } from './headroom.js';
 import type { HistoryPicture, ImprovePicture, LiveAnswer, LivePicture, ProjectPicture, RunDetail, StoreFreshness } from './live.js';
 import { readPauses } from './pauses.js';
@@ -17,6 +18,7 @@ import type { Project } from './projects.js';
 import type { Freshness } from './reader.js';
 import { consoleRecords } from './records.js';
 import type { Records } from './records.js';
+import { GIT_READ_LIMIT_MS } from './service.js';
 import { EventTail, fileStamp, passesSince, recentPasses } from './tails.js';
 
 /** How often, and for how long at most (30 s), the console looks while its first reads run. */
@@ -32,7 +34,7 @@ export interface FeedOptions {
   projects: Project[];
   records?: () => Promise<Records>;
   headroom?: Pick<Headroom, 'refresh' | 'windows' | 'history'>;
-  armed?: () => Promise<ArmedLoop[]>;
+  armed?: (options?: ListArmed) => Promise<ArmedLoop[]>;
   now?: () => Date;
   watchMs?: number;
   /** How often a store is read while a page polls. */
@@ -90,7 +92,10 @@ export class Feed {
   private recordsError: string | undefined;
   private usual = new Map<string, UsualTimes>();
   private armed: ArmedLoop[] = [];
+  private armedDamaged: DamagedArmed[] = [];
+  private armedRead = false;
   private armedStamp: string | undefined;
+  private readingArmed: Promise<void> | undefined;
   private current: LivePicture;
   private polled = 0;
   private timer: NodeJS.Timeout | undefined;
@@ -237,10 +242,10 @@ export class Feed {
   }
 
   private async look(): Promise<void> {
+    this.watchArmed();
     await Promise.all([
       this.read('records', () => this.readRecords(), this.recordsReady),
       this.read('headroom', () => this.readHeadroom(), this.headroomReady),
-      this.readArmed(),
     ]);
     this.syncAll();
   }
@@ -274,16 +279,37 @@ export class Feed {
     }
   }
 
-  private async readArmed(): Promise<void> {
-    const stamp = fileStamp(join(stateRoot(), 'loop'));
-    const armedStamp = `${stamp}|${this.held.map((h) => fileStamp(join(loopDir(h.project.repo || '-'), 'armed.json'))).join('|')}`;
-    if (armedStamp === this.armedStamp) return;
+  /** Never waited for by a look: an older record's checkout is asked of git, which can hang. */
+  private watchArmed(): void {
+    this.readingArmed ??= this.readArmed()
+      .then((read) => { if (read && this.timer) this.compose(); })
+      .finally(() => { this.readingArmed = undefined; });
+  }
+
+  /** True when the armed loops were read again. */
+  private async readArmed(): Promise<boolean> {
+    const armedStamp = [join(stateRoot(), 'loop'), legacyArmedPath(), ...this.held.map((h) => join(loopDir(h.project.repo || '-'), 'armed.json'))]
+      .map(fileStamp).join('|');
+    if (armedStamp === this.armedStamp) return false;
     try {
-      this.armed = await this.options.armed();
+      const damaged: DamagedArmed[] = [];
+      this.armed = await this.options.armed({ damaged: (record) => damaged.push(record), gitLimitMs: GIT_READ_LIMIT_MS });
+      this.armedDamaged = damaged;
+      this.armedRead = true;
       this.armedStamp = armedStamp;
+      return true;
     } catch (err) {
       console.error(`The armed loops could not be read: ${describe(err)}`);
+      return false;
     }
+  }
+
+  /** The damaged record that may be what armed this project: its own, or the older one where nothing readable arms it. */
+  private damagedArmedFor(project: Project): string | undefined {
+    const dir = slugDir(project.repo).toLowerCase();
+    const found = this.armedDamaged.find((d) => d.dir?.toLowerCase() === dir)
+      ?? (this.armedFor(project) ? undefined : this.armedDamaged.find((d) => d.dir === undefined));
+    return found && `${found.path}: ${found.because}`;
   }
 
   /** Whether the run's dispatcher is gone, which only what was read just now can say. */
@@ -407,7 +433,7 @@ export class Feed {
       const armed = this.armedFor(project);
       const pid = files.read(() => loopHolder(project.repo));
       const current = readCurrent(project.repo, pid);
-      const unreadable = files.failure().error;
+      const unreadable = this.damagedArmedFor(project) ?? files.failure().error;
       return projectPicture({
         ...base,
         runs,
@@ -417,6 +443,7 @@ export class Feed {
           ...(state?.lastPass ? { lastPass: state.lastPass } : {}),
           ...(state ? { streaks: state.streaks } : {}),
           ...(unreadable !== undefined ? { unreadable } : {}),
+          ...(this.armedRead ? {} : { armedUnread: true }),
           ...(armed ? { armed: { intervalSeconds: armed.intervalSeconds } } : {}),
           ...(pid !== undefined ? { pid } : {}),
           ...(current ? { current } : {}),

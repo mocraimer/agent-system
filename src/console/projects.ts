@@ -2,8 +2,9 @@ import { basename, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { GitRepo } from '../loop/git.js';
 import { GIT_READ_LIMIT_MS } from './service.js';
+import { slugDir } from '../loop/context.js';
 import { listArmed } from '../loop/runner.js';
-import type { ArmedLoop } from '../loop/runner.js';
+import type { ArmedLoop, DamagedArmed, ListArmed } from '../loop/runner.js';
 import type { ConsoleCommands } from './commands.js';
 import type { Records } from './records.js';
 
@@ -61,7 +62,7 @@ export type FromWorker =
 const slugSafe = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
 
 /** The named repositories, then the armed ones, one per repository; a named path wins over the armed one. */
-export async function findProjects(named: ProjectSource[], armed: () => Promise<ArmedLoop[]> = listArmed): Promise<FoundProject[]> {
+export async function findProjects(named: ProjectSource[], armed: (options?: ListArmed) => Promise<ArmedLoop[]> = listArmed): Promise<FoundProject[]> {
   const found = new Map<string, Omit<FoundProject, 'id'>>();
   for (const source of named) {
     const repoPath = resolve(source.repoPath);
@@ -73,12 +74,21 @@ export async function findProjects(named: ProjectSource[], armed: () => Promise<
       found.set(repoPath, { ...project, repo: '', name: basename(repoPath), error: err instanceof Error ? err.message : String(err) });
     }
   }
-  for (const loop of await armed()) {
+  const damaged: DamagedArmed[] = [];
+  for (const loop of await armed({ damaged: (record) => damaged.push(record), gitLimitMs: GIT_READ_LIMIT_MS })) {
     if (found.has(loop.slug.toLowerCase())) continue;
     const known = loop.slug.includes('/') && loop.slug !== loop.repoPath;
     found.set(loop.slug.toLowerCase(), {
       repoPath: loop.repoPath, repo: known ? loop.slug : '', name: basename(loop.slug),
       ...(known ? {} : { error: `The armed checkout ${loop.repoPath} could not be read as a GitHub repository.` }),
+    });
+  }
+  for (const record of damaged) {
+    // A project that is shown anyway says it in its loop's state; otherwise this entry is all there is of it.
+    if (record.dir !== undefined && [...found.values()].some((p) => p.repo && slugDir(p.repo).toLowerCase() === record.dir!.toLowerCase())) continue;
+    found.set(record.path, {
+      repoPath: '', repo: '', name: record.dir ?? 'armed loop',
+      error: `The armed record ${record.path} cannot be read (${record.because}), so what it armed cannot be shown. Arm that repository again, or move the file aside.`,
     });
   }
   const ids = new Set<string>();

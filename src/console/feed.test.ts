@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { thisMachine } from '../core/proc.js';
 import { saveRun } from '../core/run.js';
@@ -13,6 +13,8 @@ import { getPolicy, savePolicy } from '../core/admission.js';
 import { saveScorecard } from '../eval/scorecard.js';
 import { noteCurrent } from '../loop/current.js';
 import { acquireLoopLock, loopDir } from '../loop/pass.js';
+import { armedPathFor, armedStatus, ArmingError, disarm, legacyArmedPath } from '../loop/runner.js';
+import type { ArmedLoop } from '../loop/runner.js';
 import { fixtureStoreConfig } from '../loop/testkit.js';
 import { Feed } from './feed.js';
 import { Headroom } from './headroom.js';
@@ -22,6 +24,7 @@ import type { Freshness } from './reader.js';
 import { findProjects, WorkerProject } from './projects.js';
 import { consoleRecords } from './records.js';
 import type { Records } from './records.js';
+import { GIT_READ_LIMIT_MS } from './service.js';
 import type { Project, ProjectConsole } from './projects.js';
 import { ACCOUNT, card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile, pull } from './testkit.js';
 
@@ -101,7 +104,7 @@ describe('the live picture is kept in memory', () => {
   it('sees a loop only while the process that holds it runs, in this boot', async () => {
     const feed = open({ projects: [noting([])], watchMs: 20, armed: async () => [] });
     const state = (): string => (feed.live() as LivePicture).projects[0]!.loop.state;
-    assert.equal(state(), 'not-armed');
+    await until(state, (s) => s === 'not-armed', 5000);
     const release = acquireLoopLock(REPO);
     await until(state, (s) => s === 'between', 5000);
     const loop = (): LoopPicture => (feed.live() as LivePicture).projects[0]!.loop;
@@ -365,5 +368,51 @@ describe('a loop file that cannot be read', () => {
     const feed = open({ projects: [new WorkerProject(found!, consoleRecords)], watchMs: 20, armed: async () => [] });
     const project = await until(() => (feed.live() as LivePicture).projects[0]!, (p) => p.store.state !== 'none' && !p.store.refreshing && p.records === 'ready');
     assert.deepEqual([project.store.state, project.store.error, project.waiting?.count, project.loop.state], ['fresh', undefined, 1, 'unknown']);
+  });
+});
+
+describe('an armed record that cannot be read, or whose checkout git cannot read in time', () => {
+  const put = (path: string, text: string): string => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    return path;
+  };
+  const projects = (feed: Feed): LivePicture['projects'] => (feed.live() as LivePicture).projects;
+
+  it('says so on the project it armed, not on one armed by its own record, and never calls it not armed', async () => {
+    const mine = put(armedPathFor(REPO), '');
+    put(armedPathFor('example-org/heron'), JSON.stringify({ repoPath: '/x', intervalSeconds: 900, slug: 'example-org/heron' }));
+    const others = ['heron', 'stork'].map((name) => ({ ...noting([]), id: name, name, repo: `example-org/${name}`, repoPath: join(dir, name) }));
+    const feed = open({ projects: [noting([]), ...others], watchMs: 20 });
+    const loops = (): Array<[string, string | undefined]> => projects(feed).map((p) => [p.loop.state, p.loop.error?.split(': ')[0]]);
+    await until(loops, (l) => l.join() === [['unknown', mine], ['off', undefined], ['not-armed', undefined]].join(), 5000);
+    // The older build's one record may be what armed anything that has none of its own.
+    const legacy = put(legacyArmedPath(), '{');
+    await until(loops, (l) => l.join() === [['unknown', mine], ['off', undefined], ['unknown', legacy]].join(), 5000);
+  });
+
+  it('still opens the named project, and shows a damaged record with no project of its own as one that is broken', async () => {
+    const legacy = put(legacyArmedPath(), '{');
+    const lone = put(armedPathFor('example-org/heron'), '{');
+    const found = await findProjects([world()]);
+    assert.deepEqual(found.map((p) => [p.name, p.repo, p.error === undefined]),
+      [['larkspur', REPO, true], ['armed loop', '', false], ['example-org_heron', '', false]]);
+    assert.ok(found[1]!.error!.includes(legacy) && found[2]!.error!.includes(lone));
+    // Arming and disarming must not take it for "not armed".
+    await assert.rejects(disarm(), (err: Error) => err instanceof ArmingError && err.message.includes(legacy) && /Nothing was changed/.test(err.message));
+    assert.match((await armedStatus()).join('\n'), /armed\.json cannot be read[\s\S]*armed\.json cannot be read/);
+  });
+
+  it('draws the picture without waiting for git, and gives git a limit', async () => {
+    const asked: Array<number | undefined> = [];
+    let answer = (): void => undefined;
+    const hung = new Promise<ArmedLoop[]>((done) => { answer = () => done([]); });
+    const feed = open({ projects: [noting([])], watchMs: 20, armed: (options) => { asked.push(options?.gitLimitMs); return hung; } });
+    await until(() => projects(feed)[0]!, (p) => p.records === 'ready' && p.store.state === 'fresh', 5000);
+    assert.deepEqual([projects(feed)[0]!.loop.state, asked], ['unknown', [GIT_READ_LIMIT_MS]]);
+    saveRun(running('run_new'));
+    await until(() => projects(feed)[0]!.stations.flatMap((s) => s.runs), (r) => r.length === 1, 5000);
+    answer();
+    await until(() => projects(feed)[0]!.loop.state, (s) => s === 'not-armed', 5000);
   });
 });

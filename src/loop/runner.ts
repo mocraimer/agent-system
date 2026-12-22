@@ -154,22 +154,60 @@ export function readArmed(slug?: string): ArmedConfig | undefined {
   return readJson<ArmedConfig>(slug === undefined ? legacyArmedPath() : armedPathFor(slug));
 }
 
-async function slugOfPath(repoPath: string): Promise<string | undefined> {
-  return new GitRepo(repoPath).slug().catch(() => undefined);
+async function slugOfPath(repoPath: string, limitMs?: number): Promise<string | undefined> {
+  return new GitRepo(repoPath, limitMs).slug().catch(() => undefined);
 }
 
+/** An armed record that cannot be read: what it armed is not known, which is not the same as nothing. */
+export interface DamagedArmed {
+  path: string;
+  /** The directory under the loop state, named for its repository; absent for the older build's one record. */
+  dir?: string;
+  because: string;
+}
+
+export interface ListArmed {
+  /** Told each record that cannot be read, which is then left out. Without this such a record fails the list. */
+  damaged?: (record: DamagedArmed) => void;
+  /** A time limit for the git read of the older record's checkout. */
+  gitLimitMs?: number;
+}
+
+/** A record that is there and whole, or undefined where there is none. */
+function armedRecord(path: string): StoredArmed | undefined {
+  const record = readJson<unknown>(path);
+  if (record === undefined) return undefined;
+  if (typeof (record as StoredArmed | null)?.repoPath !== 'string') throw new Error('it names no checkout');
+  return record as StoredArmed;
+}
+
+const unreadable = (path: string, because: string): ArmingError =>
+  new ArmingError(`The armed record ${path} cannot be read (${because}), so what it armed is not known. Nothing was changed. Arm that repository again, or move the file aside.`);
+
 /** Every repository armed on this installation, the legacy one included. */
-export async function listArmed(): Promise<ArmedLoop[]> {
+export async function listArmed(options: ListArmed = {}): Promise<ArmedLoop[]> {
   const loops: ArmedLoop[] = [];
-  const legacy = readJson<ArmedConfig>(legacyArmedPath());
+  const read = (path: string, dir?: string): StoredArmed | undefined => {
+    try {
+      const record = armedRecord(path);
+      if (record && dir !== undefined && typeof record.slug !== 'string') throw new Error('it names no repository');
+      return record;
+    } catch (err) {
+      const because = err instanceof Error ? err.message : String(err);
+      if (!options.damaged) throw unreadable(path, because);
+      options.damaged({ path, because, ...(dir === undefined ? {} : { dir }) });
+      return undefined;
+    }
+  };
+  const legacy = read(legacyArmedPath());
   if (legacy) {
-    const slug = await slugOfPath(legacy.repoPath) ?? legacy.repoPath;
+    const slug = await slugOfPath(legacy.repoPath, options.gitLimitMs) ?? legacy.repoPath;
     loops.push({ ...legacy, slug, unit: LEGACY_UNIT, legacy: true });
   }
   const root = join(stateRoot(), 'loop');
   const repoDirs = existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort() : [];
   for (const name of repoDirs) {
-    const record = readJson<StoredArmed>(join(root, name, 'armed.json'));
+    const record = read(join(root, name, 'armed.json'), name);
     if (record?.slug) loops.push({ repoPath: record.repoPath, intervalSeconds: record.intervalSeconds, ...(record.policyRef ? { policyRef: record.policyRef } : {}), slug: record.slug, unit: unitNameFor(record.slug), legacy: false });
   }
   return loops;
@@ -232,7 +270,12 @@ export async function arm(config: ArmedConfig, cliPath: string): Promise<string[
 
   // The old service goes first, before anything is written: if systemctl will not stop it, nothing has
   // changed and it is still the one loop running this repository.
-  const legacy = readJson<ArmedConfig>(legacyArmedPath());
+  let legacy: ArmedConfig | undefined;
+  try {
+    legacy = armedRecord(legacyArmedPath());
+  } catch (err) {
+    throw unreadable(legacyArmedPath(), err instanceof Error ? err.message : String(err));
+  }
   const legacySlug = legacy ? await slugOfPath(legacy.repoPath) : undefined;
   if (legacy && legacySlug === undefined) {
     // Its checkout is gone or has no GitHub origin, so nobody can say whether it runs this repository.
@@ -289,9 +332,9 @@ export async function disarm(target?: string): Promise<string[]> {
 
 /** One line per armed repository: its service, whether it is running, and its last pass. */
 export async function armedStatus(): Promise<string[]> {
-  const armed = await listArmed();
-  if (armed.length === 0) return ['No loop is armed. Arm one with `agentsys loop arm --repo <checkout>`.'];
   const lines: string[] = [];
+  const armed = await listArmed({ damaged: (d) => lines.push(`${d.path} cannot be read (${d.because}), so what it armed is not known. Arm that repository again, or move the file aside.`) });
+  if (armed.length === 0 && lines.length === 0) return ['No loop is armed. Arm one with `agentsys loop arm --repo <checkout>`.'];
   for (const loop of armed) {
     const active = (await run('systemctl', ['--user', 'is-active', loop.unit]).then((r) => r.stdout, (e: { stdout?: string }) => e.stdout ?? '')).trim() || 'unknown';
     const last = lastPass(loop.slug);

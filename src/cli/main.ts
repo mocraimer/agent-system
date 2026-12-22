@@ -1104,7 +1104,7 @@ async function loopCommand(sub: string | undefined, flags: Map<string, string | 
   const armed = flag(flags, 'armed') ? readArmed(armedSlug) : undefined;
   if (flag(flags, 'armed') && !armed) {
     const where = armedSlug ? armedPathFor(armedSlug) : legacyArmedPath();
-    const others = (await listArmed()).map((a) => a.slug);
+    const others = (await listArmed({ damaged: () => undefined })).map((a) => a.slug);
     throw new UsageError(`--armed needs ${where}; run \`agentsys loop arm --repo <checkout>\` first.${others.length > 0 ? ` Armed: ${others.join(', ')}.` : ''}`);
   }
   const repoPath = armed?.repoPath ?? requireString(flags, 'repo');
