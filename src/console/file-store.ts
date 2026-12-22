@@ -1,7 +1,10 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import type { TicketText } from '../loop/grant.js';
 import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from '../loop/github.js';
-import { assertApplicable, assertRemovable, assertSubject } from '../loop/labels.js';
+import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL } from '../loop/labels.js';
 import type { LabelSubject } from '../loop/labels.js';
+import { loopAccountNamed } from '../loop/markers.js';
+import type { LoopAccount } from '../loop/markers.js';
 import type { IssueFact, PullFact, SnapshotSource, StoreSnapshot } from './snapshot.js';
 
 /**
@@ -52,8 +55,8 @@ export class FileStore implements Store, SnapshotSource {
   read(): Promise<StoreSnapshot> {
     const file = this.load();
     if (file.failRead) return Promise.reject(new Error(file.failRead));
-    const { login: _login, writes: _writes, failRead: _fail, nextId: _next, ...snapshot } = file;
-    return Promise.resolve({ ...snapshot, takenAt: this.now().toISOString() });
+    const { login, writes: _writes, failRead: _fail, nextId: _next, ...snapshot } = file;
+    return Promise.resolve({ ...snapshot, account: loopAccountNamed(login), takenAt: this.now().toISOString() });
   }
 
   /* ------------------------------------------------------------ reads */
@@ -62,12 +65,12 @@ export class FileStore implements Store, SnapshotSource {
   private allPulls(f: StoreFile): PullFact[] { return [...f.pulls, ...f.referencedPulls]; }
 
   private static toIssue(i: IssueFact): Issue {
-    return { number: i.number, title: i.title, state: i.state, updatedAt: '', labels: i.labels, assignees: i.assignees, body: i.body };
+    return { number: i.number, title: i.title, state: i.state, updatedAt: '', labels: i.labels, assignees: i.assignees, body: i.body, ...(i.author ? { author: i.author } : {}) };
   }
 
   private static toPull(p: PullFact): PullRequest {
     return {
-      number: p.number, title: p.title, headRefName: p.headRefName, headRefOid: p.headRefOid, baseRefName: p.baseRefName,
+      number: p.number, title: p.title, headRefName: p.headRefName, sameRepo: p.sameRepo === true, headRefOid: p.headRefOid, baseRefName: p.baseRefName,
       isDraft: p.isDraft, body: '', author: '', labels: p.labels ?? [], state: p.state, mergedAt: p.mergedAt ?? null,
     };
   }
@@ -77,6 +80,8 @@ export class FileStore implements Store, SnapshotSource {
     const found = this.allIssues(this.load()).find((i) => i.number === n);
     return Promise.resolve(found ? FileStore.toIssue(found) : undefined);
   }
+  grantedTickets(): Promise<TicketText[]> { return Promise.resolve(this.load().issues.filter((i) => i.labels.includes(AUTO_LABEL))); }
+  ticketText(n: number): Promise<TicketText | undefined> { return Promise.resolve(this.allIssues(this.load()).find((i) => i.number === n)); }
   async issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> { return (await this.issue(n))?.state as 'OPEN' | 'CLOSED' | undefined ?? 'UNKNOWN'; }
   /** Fixture issues are the operator's own. */
   openedByCollaborator(): Promise<boolean> { return Promise.resolve(true); }
@@ -96,15 +101,19 @@ export class FileStore implements Store, SnapshotSource {
   }
   reviewThreads(_n: number): Promise<ReviewThread[]> { return Promise.resolve([]); }
   pullReviews(_n: number): Promise<PullReview[]> { return Promise.resolve([]); }
-  viewerLogin(): Promise<string> { return Promise.resolve(this.load().login); }
+  viewerLogin(): Promise<LoopAccount> { return Promise.resolve(loopAccountNamed(this.load().login)); }
   listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.load().pulls.map(FileStore.toPull)); }
-  pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve(this.allPulls(this.load()).filter((p) => p.headRefName === branch).map(FileStore.toPull)); }
+  pull(n: number): Promise<PullRequest> {
+    const found = this.allPulls(this.load()).find((p) => p.number === n);
+    return found ? Promise.resolve(FileStore.toPull(found)) : Promise.reject(new Error(`PR #${n} is not in the store file`));
+  }
+  pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve(this.allPulls(this.load()).filter((p) => p.sameRepo && p.headRefName === branch).map(FileStore.toPull)); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
-    return Promise.resolve(this.allPulls(this.load()).filter((p) => p.state === 'MERGED' && p.baseRefName === base && (!head || p.headRefName === head)
+    return Promise.resolve(this.allPulls(this.load()).filter((p) => p.state === 'MERGED' && p.baseRefName === base && (!head || (p.sameRepo && p.headRefName === head))
       && (!since || Date.parse(p.mergedAt ?? '') >= Date.parse(since.slice(0, 10)))).map(FileStore.toPull));
   }
   openPulls(base: string, head: string): Promise<PullRequest[]> {
-    return Promise.resolve(this.load().pulls.filter((p) => p.baseRefName === base && p.headRefName === head).map(FileStore.toPull));
+    return Promise.resolve(this.load().pulls.filter((p) => p.baseRefName === base && p.sameRepo && p.headRefName === head).map(FileStore.toPull));
   }
   pullCommits(n: number): Promise<PullCommit[]> {
     const p = this.allPulls(this.load()).find((x) => x.number === n);
@@ -113,7 +122,7 @@ export class FileStore implements Store, SnapshotSource {
   replacedPullHeads(_n: number): Promise<string[]> { return Promise.resolve([]); }
   commitsAbove(_base: string, _head: string): Promise<string[]> { return Promise.resolve([]); }
   branchHead(branch: string): Promise<string> {
-    const p = this.allPulls(this.load()).find((x) => x.headRefName === branch);
+    const p = this.allPulls(this.load()).find((x) => x.sameRepo && x.headRefName === branch);
     return p ? Promise.resolve(p.headRefOid) : Promise.reject(new Error(`no branch ${branch} in the store file`));
   }
   runsForCommit(): Promise<Array<WorkflowRun & { workflow: string }>> { return Promise.resolve([]); }
@@ -162,7 +171,7 @@ export class FileStore implements Store, SnapshotSource {
   createPull(input: { base: string; head: string; title: string; body: string }): Promise<number> {
     return this.write('pull', 0, `${input.head} → ${input.base}`, (f) => {
       const number = this.nextId(f);
-      f.pulls.push({ number, title: input.title, headRefName: input.head, headRefOid: '0'.repeat(40), baseRefName: input.base, isDraft: false, state: 'OPEN', checks: 'pending', mergeable: 'UNKNOWN', headMessage: '', comments: [] });
+      f.pulls.push({ number, title: input.title, headRefName: input.head, sameRepo: true, headRefOid: '0'.repeat(40), baseRefName: input.base, isDraft: false, state: 'OPEN', checks: 'pending', mergeable: 'UNKNOWN', headMessage: '', comments: [] });
       return number;
     });
   }

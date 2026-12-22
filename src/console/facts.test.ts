@@ -1,17 +1,18 @@
+import { signedReviewMarker, signedFixMarker, signedAcceptedMarker } from '../loop/testkit.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { renderAcceptedMarker, renderFaultMarker, renderFixMarker, renderReviewMarker, renderShapeState, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
+import { LOOP_SIGNATURE, renderAppliedMarker, renderFaultMarker, renderShapeState, SHAPE_QUESTIONS_MARKER, VERDICT_CLOSE_MARKER } from '../loop/markers.js';
 import { NEEDS_HUMAN_LABEL } from '../loop/labels.js';
 import { parseStoreConfig } from '../loop/policy.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import type { Board, BoardInput, RunInFlight } from './facts.js';
 import { buildBoard, referencedNumbers } from './facts.js';
 import { renderBoard } from './print.js';
-import type { SnapshotSource, StoreSnapshot } from './snapshot.js';
+import type { PullFact, SnapshotSource, StoreSnapshot } from './snapshot.js';
 import { GhSnapshotSource, LastGoodSnapshot, toIssueFact, toPullFact } from './snapshot.js';
 import {
   card, claim, comment, coordinator, issue, pass, proposal, pull, review, RULES, snapshot,
@@ -25,6 +26,8 @@ const POLICY = parseStoreConfig(fixtureStoreConfig({ typeRows: ['| `type:bug` | 
 function board(snap: StoreSnapshot, over: Partial<BoardInput> = {}): Board {
   return buildBoard({ read: { snapshot: snap }, coordinator: coordinator(), rules: RULES, policy: POLICY, ...over });
 }
+
+const applied = (id: number) => comment(`${renderAppliedMarker({ comment: id, head: SHA('h') })}\n— ${LOOP_SIGNATURE}`);
 
 const placed = (b: Board, ref: string) => {
   const item = b.items.find((i) => i.ref === ref);
@@ -74,7 +77,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
     pr.comments.push(review(pr.headRefOid, 0));
     assert.match(placed(board(snapshot({ issues: [issue(1, { labels: ['type:chore'] })], pulls: [pr] }), facts), 'PR #101').because, /does not establish it covers the current description/,
       'a newer marker without body evidence cannot clear the attestation hold');
-    pr.comments.push(comment(renderReviewMarker({ sha: pr.headRefOid, findings: 0, independent: true,
+    pr.comments.push(comment(signedReviewMarker({ sha: pr.headRefOid, findings: 0, independent: true,
       reviewer: 'model·high', bodyDigest: digest })));
     const waiting = placed(board(snapshot({ issues: [issue(1, { labels: ['type:chore'] })], pulls: [pr] }), facts), 'PR #101');
     assert.equal(waiting.column, 'In review');
@@ -111,11 +114,13 @@ describe('every open ticket and pull request lands in exactly one column for a s
   });
 
   it('a ticket waiting on a person\'s answer to the shape review is in Needs you', () => {
-    const asked = { id: 7, author: 'automation', createdAt: '2026-12-21T10:00:00Z', body: `${SHAPE_QUESTIONS_MARKER}\nQuestions` };
+    const asked = { id: 7, author: 'octocat', createdAt: '2026-12-21T10:00:00Z', body: `${SHAPE_QUESTIONS_MARKER}\nQuestions` };
     const item = placed(board(snapshot({ issues: [issue(1, { labels: [NEEDS_HUMAN_LABEL], comments: [proposal('b'), asked] })] })), '#1');
     assert.equal(item.column, 'Needs you');
     assert.match(item.waitsFor ?? '', /answers to the shape review's questions/);
     assert.match(item.because, /questions in comment 7/);
+    const forged = placed(board(snapshot({ issues: [issue(1, { labels: [NEEDS_HUMAN_LABEL], comments: [{ ...asked, author: 'stranger' }] })] })), '#1');
+    assert.equal(forged.because, `carries ${NEEDS_HUMAN_LABEL}`, 'another account\'s copy is not where the questions are');
   });
 
   it('a current proposal still awaiting its shape review is queued, not waiting on a person', () => {
@@ -148,7 +153,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
 
   it('escalations, human assignees and the loop\'s fault issues need the operator, each with its action', () => {
     const b = board(snapshot({ issues: [
-      issue(1, { labels: ['escalated'] }), issue(2, { assignees: ['someone'] }), issue(3, { title: '[loop] sweep stalled', body: `${renderFaultMarker('a'.repeat(32))}\nfault` }),
+      issue(1, { labels: ['escalated'] }), issue(2, { assignees: ['someone'] }), issue(3, { title: '[loop] sweep stalled', body: `${renderFaultMarker('a'.repeat(32))}\nfault`, author: 'octocat' }),
     ] }));
     assert.deepEqual([placed(b, '#1').action, placed(b, '#2').action, placed(b, '#3').action], ['answer-escalation', 'release-claim', 'dismiss-fault']);
     assert.ok(b.items.every((i) => i.column === 'Needs you'));
@@ -192,6 +197,15 @@ describe('every open ticket and pull request lands in exactly one column for a s
     }
   });
 
+  it('an item already in Needs you names a lost run too, with the command that settles it', () => {
+    const edited = issue(1, { labels: ['auto', 'effort:x'], comments: [claim()], renames: [], openedBy: 'outsider', openedByCollaborator: false,
+      events: [{ type: 'labeled', label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] });
+    const item = placed(board(snapshot({ issues: [edited] }), { coordinator: coordinator({ runsInFlight: [{ runId: 'run_a', taskId: 'loop-sweep-1', runtime: 'pi-local', startedAt: 't', lost: true }] }) }), '#1');
+    assert.equal(item.column, 'Needs you');
+    assert.match(item.waitsFor ?? '', /^a new grant/);
+    assert.match(item.because, /changed by outsider.*remove `auto` and apply it again.*run run_a .*the process that started it is gone.*agentsys resolve-pi/);
+  });
+
   it('a claimed ticket with an open pull request defers to the pull request, so the work is listed once', () => {
     const b = board(snapshot({ issues: [issue(5, { comments: [claim()] })], pulls: [pull(105)] }));
     assert.equal(placed(b, '#5').column, 'not in play');
@@ -209,10 +223,51 @@ describe('every open ticket and pull request lands in exactly one column for a s
     assert.match(placed(b, 'PR #103').because, /findings=2 independent=yes sha=[0-9a-f]{8}; fix round 1 next/);
   });
 
+  it('a fix that waits for a new grant needs a person, on the pull request only, and one that waits for nothing does not', () => {
+    const head = SHA('h');
+    const on = (over: { ticket?: string[]; pr?: string[]; edits?: Array<{ editor: string; at: string }>; findings?: number } = {}) => board(snapshot({
+      issues: [issue(3, { labels: over.ticket ?? ['auto', 'effort:x'], comments: [claim()], renames: [], openedBy: 'outsider', openedByCollaborator: false,
+        events: [{ type: 'labeled', label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: over.edits ?? [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] })],
+      pulls: [pull(103, { headRefName: 'ticket/3', headRefOid: head, comments: [review(head, over.findings ?? 2)], labels: over.pr ?? [] })],
+    }), { policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4, typeRows: ['| `type:bug` | 3 |'] })) });
+    const held = placed(on(), 'PR #103');
+    assert.equal(held.column, 'Needs you');
+    assert.match(held.waitsFor ?? '', /^a new grant: `auto` does not cover ticket #3 as it is now/);
+    assert.match(held.because, /findings=2.*ticket #3: the body was changed by outsider at 2026-09-10T13:00:00Z.*remove `auto` and apply it again/);
+    assert.equal(placed(on(), '#3').column, 'not in play', 'listed once');
+    for (const [name, b] of [
+      ['nothing changed', on({ edits: [] })],
+      ['the ticket was never granted', on({ ticket: ['effort:x'] })],
+      ['no fix runs for this type', on({ ticket: ['auto', 'type:bug'] })],
+    ] as const) assert.equal(placed(b, 'PR #103').column, 'In review', name);
+  });
+
+  it('an `apply-comment` with nothing to carry out does not hide that the fix waits for a new grant', () => {
+    const head = SHA('h');
+    const on = (...comments: PullFact['comments']) => placed(board(snapshot({
+      issues: [issue(3, { labels: ['auto', 'effort:x'], comments: [claim()], renames: [], openedBy: 'outsider', openedByCollaborator: false,
+        events: [{ type: 'labeled', label: 'auto', actor: 'maintainer', at: '2026-09-10T12:00:00Z' }], edits: [{ editor: 'outsider', at: '2026-09-10T13:00:00Z' }] })],
+      pulls: [pull(103, { headRefName: 'ticket/3', headRefOid: head, comments: [review(head, 2), ...comments], labels: ['apply-comment'] })],
+    }), { policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4 })) }), 'PR #103').column;
+    const asked = comment('Please rename it.', undefined, 'maintainer');
+    assert.equal(on(), 'Needs you');
+    assert.equal(on(asked, applied(asked.id)), 'Needs you', 'already carried out');
+    assert.equal(on(asked), 'In review');
+  });
+
+  it('says a ticket whose label a person took off is left alone, not queued for the shape stage', () => {
+    const policy = parseStoreConfig(fixtureStoreConfig({ stageRows: ['| shape-review | pi-local | gpt-review | high | 0 | 1 |'], limitRows: ['| shape grants | shaped |'] }));
+    const off = { events: [{ type: 'labeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-10T12:00:00Z' }, { type: 'unlabeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-10T13:00:00Z' }] };
+    const because = (over: Parameters<typeof issue>[1], p = policy) => placed(board(snapshot({ issues: [issue(3, over)] }), { policy: p }), '#3').because;
+    assert.match(because(off), /came off while the ticket said what it says now/);
+    assert.match(because({ ...off, edits: [{ editor: 'octocat', at: '2026-09-10T14:00:00Z' }] }), /queued for the shape stage/);
+    assert.match(because(off, parseStoreConfig(fixtureStoreConfig())), /queued for the shape stage/, 'where the loop labels nothing, it still drafts');
+  });
+
   it('findings past the round cap, or a fix that pushed nothing, need a person', () => {
     const head = SHA('h');
-    const rounds = [1, 2].map((r) => comment(renderFixMarker({ round: r, from: SHA(`r${r}`), to: SHA(`r${r + 1}`) })));
-    const stuck = comment(renderFixMarker({ round: 1, from: head, to: head }));
+    const rounds = [1, 2].map((r) => comment(signedFixMarker({ round: r, from: SHA(`r${r}`), to: SHA(`r${r + 1}`) })));
+    const stuck = comment(signedFixMarker({ round: 1, from: head, to: head }));
     const b = board(snapshot({ pulls: [
       pull(101, { headRefOid: head, comments: [...rounds, review(head, 1)] }), pull(102, { headRefOid: head, comments: [review(head, 1), stuck] }),
     ] }));
@@ -224,7 +279,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
 
   it('current-head accepted findings lead to the human merge decision, not an exhausted fix path', () => {
     const head = SHA('accepted');
-    const comments = [review(head, 3), comment(renderFixMarker({ round: 2, from: head, to: head })), comment(renderAcceptedMarker(head))];
+    const comments = [review(head, 3), comment(signedFixMarker({ round: 2, from: head, to: head })), comment(signedAcceptedMarker(head))];
     const b = board(snapshot({
       issues: [issue(1, { labels: ['type:bug'] })],
       pulls: [pull(101, { headRefName: 'ticket/1', headRefOid: head, comments })],
@@ -248,7 +303,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
     const head = SHA('new');
     const item = placed(board(snapshot({
       issues: [issue(1, { labels: ['type:chore'] })],
-      pulls: [pull(101, { headRefName: 'ticket/1', headRefOid: head, comments: [review(head, 2), comment(renderAcceptedMarker(old))], labels: ['accept-findings'] })],
+      pulls: [pull(101, { headRefName: 'ticket/1', headRefOid: head, comments: [review(head, 2), comment(signedAcceptedMarker(old))], labels: ['accept-findings'] })],
     })), 'PR #101');
     assert.equal(item.column, 'In review');
     assert.equal(item.action, undefined);
@@ -272,7 +327,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
   it('asks for a person where a review stands at the head but the loop says it cannot give the one still needed', () => {
     const head = SHA('head');
     const at = (n: number, independent: boolean, body: string, labels: string[]) => pull(n, {
-      headRefName: `ticket/${n}`, headRefOid: head, body, labels, comments: [{ ...review(head, 0), body: renderReviewMarker({ sha: head, findings: 0, independent, reviewer: 'x', bodyDigest: createHash('sha256').update('the text').digest('hex') }) }],
+      headRefName: `ticket/${n}`, headRefOid: head, body, labels, comments: [{ ...review(head, 0), body: signedReviewMarker({ sha: head, findings: 0, independent, reviewer: 'x', bodyDigest: createHash('sha256').update('the text').digest('hex') }) }],
     });
     const b = board(snapshot({ pulls: [
       at(101, false, 'the text', ['loop:needs-human']), at(102, true, 'edited', ['loop:needs-human']), at(103, false, 'the text', ['loop:blocked']), at(104, true, 'edited', ['loop:working']),
@@ -299,7 +354,7 @@ describe('every open ticket and pull request lands in exactly one column for a s
 
   it('acceptance does not waive an independent review or checks, nor a HUMAN hold', () => {
     const head = SHA('accepted');
-    const accepted = comment(renderAcceptedMarker(head));
+    const accepted = comment(signedAcceptedMarker(head));
     const b = board(snapshot({
       issues: [issue(1, { labels: ['type:chore'] })],
       pulls: [
@@ -430,12 +485,13 @@ describe('derived verdicts name their event, one test per row of the table', () 
   });
 
   it('granted-unchanged: a label the shape stage applied itself is not a person accepting the proposal', () => {
-    const proposal = { id: 5, author: 'automation', createdAt: '2026-09-13T17:00:00Z', body: `<!-- shape -->\n${renderShapeState({ state: 'shaped', shaper: 'claude', attempts: 0, labels: ['shaped', 'auto'], reviewer: 'm·high', independent: true })}\n\nDraft` };
+    const proposal = { id: 5, author: 'octocat', createdAt: '2026-09-13T17:00:00Z', body: `<!-- shape -->\n${renderShapeState({ state: 'shaped', shaper: 'claude', attempts: 0, labels: ['shaped', 'auto'], reviewer: 'm·high', independent: true })}\n\nDraft` };
     const byLoop = [
       { type: 'labeled' as const, label: 'shaped', actor: 'automation', at: '2026-09-13T17:49:10Z' },
       { type: 'labeled' as const, label: 'auto', actor: 'automation', at: '2026-09-13T17:49:11Z' },
     ];
     assert.deepEqual(verdictsOf([shapeCard], snapshot({ issues: [issue(1, { comments: [proposal], events: byLoop })] })), []);
+    assert.equal(verdictsOf([shapeCard], snapshot({ issues: [issue(1, { comments: [{ ...proposal, author: 'stranger' }], events: byLoop })] })).length, 1, 'another account\'s state line hides no grant');
     const again = [...byLoop, { type: 'unlabeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-14T00:00:00Z' }, { type: 'labeled' as const, label: 'auto', actor: 'octocat', at: '2026-09-15T00:00:00Z' }];
     const v = verdictsOf([shapeCard], snapshot({ issues: [issue(1, { comments: [proposal], events: again })] }));
     assert.deepEqual(v.map((r) => [r.verdict, r.detail]), [['accepted', 'labeled auto by octocat 2026-09-15T00:00Z']], 'a person applying it again still counts');
@@ -470,7 +526,7 @@ describe('derived verdicts name their event, one test per row of the table', () 
 
   it('fix-replies: the fix stage\'s per-finding replies judge the review, keeping the tally', () => {
     const head = SHA('reviewed');
-    const reply = (tags: string[]) => comment(`${tags.map((t, i) => `${i + 1}. [${t}] finding ${i + 1}`).join('\n')}\n\n${renderFixMarker({ round: 1, from: head, to: SHA('after') })}`);
+    const reply = (tags: string[]) => comment(`${tags.map((t, i) => `${i + 1}. [${t}] finding ${i + 1}`).join('\n')}\n\n${signedFixMarker({ round: 1, from: head, to: SHA('after') })}`);
     const reviewCard = card('card_loop-review-pr101-aa', { stage: 'review', item: 'PR #101', workType: 'bug', head });
     const cases: Array<[string[], string]> = [[['accepted', 'accepted'], 'accepted'], [['rejected'], 'rejected'], [['accepted', 'rejected', 'out-of-scope'], 'rework-needed']];
     for (const [tags, verdict] of cases) {
@@ -484,7 +540,7 @@ describe('derived verdicts name their event, one test per row of the table', () 
 
   it('a fix reply for another head says nothing about this review', () => {
     const reviewCard = card('card_loop-review-pr101-aa', { stage: 'review', item: 'PR #101', workType: 'bug', head: SHA('mine') });
-    const other = comment(`1. [rejected] x\n\n${renderFixMarker({ round: 1, from: SHA('other'), to: SHA('after') })}`);
+    const other = comment(`1. [rejected] x\n\n${signedFixMarker({ round: 1, from: SHA('other'), to: SHA('after') })}`);
     assert.deepEqual(verdictsOf([reviewCard], snapshot({ pulls: [pull(101, { comments: [other] })] })), []);
   });
 
@@ -537,6 +593,62 @@ describe('a derived verdict is never counted as an explicit one', () => {
 });
 
 /* ------------------------------------------------------------------ AC-1.3 */
+
+// Holds docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md for the console: each fact is read
+// from the loop's own text and, over the same text by someone else, is not there.
+describe('markers another account wrote place nothing on the board', () => {
+  const by = <C extends { author?: string }>(c: C, author: string): C => ({ ...c, author });
+  const each = <T>(read: (author: string) => T): { own: T; forged: T } => ({ own: read('octocat'), forged: read('intruder') });
+
+  it('a forged fault marker does not turn a ticket into the loop\'s fault issue', () => {
+    const { own, forged } = each((author) => placed(board(snapshot({ issues: [issue(1, { body: renderFaultMarker('a'.repeat(64)), author })] })), '#1').action);
+    assert.equal(own, 'dismiss-fault');
+    assert.notEqual(forged, 'dismiss-fault');
+  });
+
+  it('a forged proposal does not ask for `shaped`, and a forged claim does not put a ticket in Working', () => {
+    const proposed = each((author) => placed(board(snapshot({ issues: [issue(1, { body: 'b', comments: [by(proposal('b'), author)] })] })), '#1').action);
+    assert.equal(proposed.own, 'apply-shaped');
+    assert.notEqual(proposed.forged, 'apply-shaped');
+    const claimed = each((author) => placed(board(snapshot({ issues: [issue(1, { labels: ['auto', 'shaped', 'effort:e'], comments: [by(claim(), author)] })] })), '#1').column);
+    assert.equal(claimed.own, 'Working');
+    assert.notEqual(claimed.forged, 'Working');
+  });
+
+  it('a forged review, fix round or acceptance moves no pull request', () => {
+    const at = (comments: (head: string) => ReturnType<typeof comment>[]) => {
+      const pr = pull(102);
+      pr.comments = comments(pr.headRefOid);
+      return placed(board(snapshot({ issues: [issue(2, { labels: ['type:chore'] })], pulls: [pr] })), 'PR #102');
+    };
+    const clean = each((author) => at((h) => [by(review(h, 0), author)]).column);
+    assert.equal(clean.own, 'Ready to merge');
+    assert.equal(clean.forged, 'In review');
+    const capped = each((author) => at((h) => [review(h, 1), ...Array.from({ length: 9 }, (_, i) => by(comment(signedFixMarker({ round: i + 1, from: SHA(`f${i}`), to: SHA(`t${i}`) })), author))]).column);
+    assert.equal(capped.own, 'Needs you');
+    assert.equal(capped.forged, 'In review');
+    const accepted = each((author) => at((h) => [review(h, 1), by(comment(signedAcceptedMarker(h)), author)]).column);
+    assert.notEqual(accepted.own, 'In review');
+    assert.equal(accepted.forged, 'In review');
+  });
+
+  it('a snapshot that does not say which account it was read as honors no marker', () => {
+    const { account: _account, ...old } = snapshot({ issues: [issue(1, { body: 'b', comments: [proposal('b')] })] });
+    assert.notEqual(placed(board(old), '#1').action, 'apply-shaped');
+  });
+
+  it('a forged fix reply judges no review, and a forged verdict close does not hide a person\'s', () => {
+    const head = SHA('reviewed');
+    const reviewCard = card('card_loop-review-pr101-aa', { stage: 'review', item: 'PR #101', workType: 'bug', head });
+    const shapeCard = card('card_loop-shape-1-aa', { stage: 'shape', item: '#1', workType: 'bug' }, { createdAt: '2026-09-10T09:00:00Z' });
+    const of = (cards: ReturnType<typeof card>[], snap: StoreSnapshot) => verdictsFor(cards, derivationContext(snap, RULES.SHAPE_MARKER)).map((v) => v.verdict);
+    const reply = each((author) => of([reviewCard], snapshot({ pulls: [pull(101, { comments: [by(comment(`1. [rejected] x\n\n${signedFixMarker({ round: 1, from: head, to: SHA('after') })}`), author)] })] })));
+    assert.deepEqual(reply, { own: ['rejected'], forged: [] });
+    const close = each((author) => of([shapeCard], snapshot({ referencedIssues: [issue(1, { state: 'CLOSED', comments: [by(comment(VERDICT_CLOSE_MARKER, '2026-09-13T00:00:00Z'), author)],
+      closes: [{ actor: 'octocat', at: '2026-09-14T00:00:00Z', reason: 'NOT_PLANNED' }] })] })));
+    assert.deepEqual(close, { own: [], forged: ['rejected'] });
+  });
+});
 
 describe('a GitHub read that fails degrades to the last snapshot, visibly', () => {
   class Flaky implements SnapshotSource {
@@ -594,6 +706,31 @@ describe('reading GitHub into facts', () => {
     assert.deepEqual(snap.referencedPulls.map((p) => p.number), [901]);
     assert.equal(queries.filter((q) => q.includes('p901:')).length, 3, 'asked again until no missing number was left');
     await assert.rejects(new GhSnapshotSource('o/r', () => Promise.reject(new Error('HTTP 502'))).read({ issues: [], pulls: [] }), /HTTP 502/);
+  });
+
+  it('records the account it read as and who opened each issue, and neither where GitHub does not say', async () => {
+    const read = (viewer: unknown) => new GhSnapshotSource('o/r', (query) => {
+      if (query.includes('viewer')) return Promise.resolve({ viewer });
+      if (query.includes('issues(states: OPEN')) return Promise.resolve({ repository: { issues: { pageInfo: { hasNextPage: false }, nodes: [{ number: 1, author: { login: 'x' } }] } } });
+      return Promise.resolve({ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } });
+    }).read({ issues: [], pulls: [] });
+    const snap = await read({ login: 'octocat' });
+    assert.equal(snap.account, 'octocat');
+    assert.equal(snap.issues[0]!.author, 'x');
+    assert.equal('account' in await read(null), false);
+    assert.equal('author' in toIssueFact({ number: 1, author: null }), false);
+  });
+
+  it('reads who last edited a comment or an issue, so another account\'s edit of the loop\'s text is not the loop\'s', () => {
+    const user = (login: string) => ({ __typename: 'User', login });
+    const read = (over: object) => toIssueFact({ number: 1, comments: { nodes: [{ databaseId: 9, body: 'c', author: user('x'), createdAt: 'T', ...over }] } }).comments[0];
+    assert.deepEqual(read({ lastEditedAt: null, editor: null }), { id: 9, body: 'c', author: 'x', createdAt: 'T' });
+    assert.deepEqual(read({ lastEditedAt: 'T', editor: user('y') }), { id: 9, body: 'c', author: 'x', createdAt: 'T', editedBy: 'y' });
+    assert.equal(read({ lastEditedAt: 'T', editor: null })?.editedBy, '');
+    assert.equal(read({ author: { __typename: 'Bot', login: 'x' } })?.author, 'x[bot]', 'an app is not the account of the same name');
+    assert.equal(toIssueFact({ number: 1, author: user('x') }).editedBy, undefined);
+    assert.equal(toIssueFact({ number: 1, author: user('x'), lastEditedAt: 'T', editor: user('y') }).editedBy, 'y');
+    assert.equal(toIssueFact({ number: 1, author: user('x'), lastEditedAt: 'T', editor: null }).editedBy, '');
   });
 
   it('maps the GraphQL issue and pull shapes, including label events, closes and body edits', () => {

@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { short, ticketOf, worktreeDir } from '../context.js';
 import type { PullRequest } from '../github.js';
-import { renderVerificationMarker, verificationHeads } from '../markers.js';
+import { loopComment, loopWords, renderVerificationMarker, verificationHeads, wholeBody } from '../markers.js';
+import type { LoopText } from '../markers.js';
 import { limit, resolveStopLine, rung } from '../policy.js';
 import type { ReleaseCheck } from '../policy.js';
 import type { ActResult, Fault, Item, PassContext, StagePlan } from '../types.js';
@@ -88,11 +89,11 @@ export async function planVerify(ctx: PassContext): Promise<StagePlan> {
     plan.items.push({ ref, decision: { kind: 'blocked', reason: `${workflow} run ${deploy.id} attempt ${deploy.runAttempt ?? 1} concluded ${deploy.conclusion ?? 'unknown'} for ${releaseBranch} ${short(mainHead)}; inspect the failed deployment before retrying` } });
     return plan;
   }
-  const comments = await ctx.comments(release.number);
-  const sameAttempt = comments.filter((c) => verificationHeads(c.body).some((h) => h.toLowerCase() === mainHead.toLowerCase())
-    && c.body.includes(`Deployment run: ${deploy.id}, attempt ${deploy.runAttempt ?? 1}`)).at(-1);
+  const comments = await ctx.loopComments(release.number);
+  const sameAttempt = comments.filter((c) => verificationHeads(c).some((h) => h.toLowerCase() === mainHead.toLowerCase())
+    && deploymentOf(c) === deploymentLine({ runId: deploy.id, attempt: deploy.runAttempt ?? 1 })).at(-1);
   if (sameAttempt) {
-    const passed = allChecksPassed(sameAttempt.body, releaseChecks.map((c) => c.name));
+    const passed = allChecksPassed(sameAttempt, releaseChecks.map((c) => c.name));
     plan.items.push({ ref, decision: passed
       ? { kind: 'skip', reason: `all ${releaseChecks.length} post-deploy checks passed for ${releaseBranch} ${short(mainHead)}, run ${deploy.id} attempt ${deploy.runAttempt ?? 1} already` }
       : { kind: 'blocked', reason: `post-deploy checks for ${releaseBranch} ${short(mainHead)}, run ${deploy.id} attempt ${deploy.runAttempt ?? 1} did not all pass; inspect the verification comment and resolve the failures` } });
@@ -101,8 +102,8 @@ export async function planVerify(ctx: PassContext): Promise<StagePlan> {
   // Old result comments identify the main commit, not the deployment attempt. They
   // are real evidence, but cannot certify a rerun at that same commit. Do not
   // silently repeat checks (and possibly create duplicate failure issues).
-  const legacy = comments.find((c) => verificationHeads(c.body).some((h) => mainHead.toLowerCase().startsWith(h.toLowerCase()))
-    && !/Deployment run: \d+, attempt \d+/.test(c.body));
+  const legacy = comments.find((c) => verificationHeads(c).some((h) => mainHead.toLowerCase().startsWith(h.toLowerCase()))
+    && deploymentOf(c) === undefined);
   if (legacy) {
     plan.items.push({ ref, decision: { kind: 'blocked', reason: `prior verification exists for ${releaseBranch} ${short(mainHead)} with unknown deployment attempt; reconcile it before running checks again` } });
     return plan;
@@ -117,9 +118,15 @@ export async function planVerify(ctx: PassContext): Promise<StagePlan> {
   return plan;
 }
 
+const deploymentLine = (deploy: { runId: number; attempt: number }): string => `Deployment run: ${deploy.runId}, attempt ${deploy.attempt}`;
+
+/** The deployment an evidence comment says it checked, or undefined for one written before that was recorded. Exported for the unit test. */
+export const deploymentOf = (evidence: LoopText): string | undefined =>
+  loopWords(evidence).split('\n').find((line) => /^Deployment run: \d+, attempt \d+$/.test(line));
+
 /** Read the rendered check sections, never lines printed by a check. Malformed evidence is not a pass. */
-function allChecksPassed(body: string, names: string[]): boolean {
-  const lines = body.split('\n');
+function allChecksPassed(evidence: LoopText, names: string[]): boolean {
+  const lines = wholeBody(evidence).split('\n');
   let at = lines.findIndex((line) => line.startsWith('### '));
   if (at < 0) return false;
   for (const [index, name] of names.entries()) {
@@ -256,10 +263,9 @@ function missingScript(directory: string, argv: string[], tools: Tools): string 
 
 /** Post the evidence comment and one issue per failing check. Exported for the unit test. */
 export async function postVerification(ctx: PassContext, release: PullRequest, mainHead: string, results: CheckResult[], deploy?: { runId: number; attempt: number }): Promise<ActResult> {
-  const body = [
-    renderVerificationMarker(mainHead),
+  const body = loopComment({ opening: [renderVerificationMarker(mainHead)], text: [
     `## Post-deploy verification of ${ctx.policy.protocol.releaseBranch.value} ${mainHead}`,
-    ...(deploy ? [`Deployment run: ${deploy.runId}, attempt ${deploy.attempt}`] : []),
+    ...(deploy ? [deploymentLine(deploy)] : []),
     '',
     `Run by the coordinator's loop in pass ${ctx.passId} after ${ctx.policy.protocol.deployWorkflow?.value ?? 'the deploy'} completed for this commit. Each check's`,
     'directory and commit below are where its script ran from; the commit it checked is the one in this heading.',
@@ -276,7 +282,7 @@ export async function postVerification(ctx: PassContext, release: PullRequest, m
       '```',
       '',
     ]),
-  ].join('\n');
+  ] });
   const commentId = await ctx.store.createComment(release.number, body);
 
   const faults: Fault[] = [];
@@ -286,7 +292,7 @@ export async function postVerification(ctx: PassContext, release: PullRequest, m
     const number = await ctx.store.createIssue({
       title: `${failed.name} failed after release PR #${release.number}`,
       labels: ['type:bug', effort],
-      body: [
+      body: loopComment({ text: [
         `After release PR #${release.number} merged and ${ctx.policy.protocol.deployWorkflow?.value ?? 'the deploy'} completed, the post-deploy check **${failed.name}** failed.`,
         '',
         `- Commit: ${mainHead}`,
@@ -299,7 +305,7 @@ export async function postVerification(ctx: PassContext, release: PullRequest, m
         '```',
         failed.output.trim(),
         '```',
-      ].join('\n'),
+      ] }),
     });
     opened.push(number);
   }

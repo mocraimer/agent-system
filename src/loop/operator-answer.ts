@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fenced, LOOP_SIGNATURE, newestDeclinedKey, renderDeclinedMarker } from './markers.js';
+import { fenced, LOOP_SIGNATURE, loopComment, loopTexts, newestDeclinedKey, renderDeclinedMarker } from './markers.js';
 import { onPull, pullRefNumber } from './labels.js';
 import type { Item, PassContext, StagePlan } from './types.js';
 
@@ -17,6 +17,8 @@ type Outcome = { kind: 'declined' | 'blocked' | 'failed'; reason: string };
 function outcomeOf(item: Item): Outcome | undefined {
   const { decision, result } = item;
   if (decision.kind === 'skip') return { kind: 'declined', reason: decision.reason };
+  // What the item did instead is not what the label asked for, so how that went is no answer to it.
+  if (item.ask?.declined) return { kind: 'declined', reason: item.ask.declined };
   if (decision.kind === 'blocked') return { kind: 'blocked', reason: decision.reason };
   if (result && !result.produced) return { kind: result.blocked ? 'blocked' : 'failed', reason: result.summary };
   return undefined;
@@ -35,14 +37,11 @@ export async function answerOnce(
   ctx: PassContext, number: number, label: string, key: string, text: string,
 ): Promise<boolean> {
   // Read now, not from the pass's cache: a fix run may have written to this pull request since.
-  const comments = await ctx.store.comments(number);
+  const comments = loopTexts(await ctx.store.comments(number), await ctx.viewerLogin());
   if (newestDeclinedKey(comments, label) === key) return false;
-  await ctx.store.createComment(number, [
-    text,
-    '',
-    renderDeclinedMarker({ label, key }),
-    `— ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
-  ].join('\n'));
+  await ctx.store.createComment(number, loopComment({
+    text, closing: [renderDeclinedMarker({ label, key })], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}`,
+  }));
   ctx.forget(number);
   return true;
 }

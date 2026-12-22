@@ -1,7 +1,7 @@
-import { chooseOption, eachPull, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, eachPull, HUMAN_LABEL, noOption, noResult, optionsLabel, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import { passedOver, refusalCauses, stageCause } from '../causes.js';
 import type { ChoiceRequest } from '../context.js';
-import { findingsAcceptedAt, markerAt, newestReview, reviewMatchesBody } from '../markers.js';
+import { findingsAcceptedAt, loopTexts, markerAt, newestReview, reviewMatchesBody } from '../markers.js';
 import { rung, stageOptions } from '../policy.js';
 import { checkPrompt } from '../prompts.js';
 import type { Tier } from '../policy.js';
@@ -34,7 +34,7 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
   }
   const pulls = ctx.pulls.filter((p) => p.baseRefName === ctx.base && !p.isDraft).sort((a, b) => a.number - b.number);
   await eachPull(plan, pulls, async (pr) => {
-    const comments = await ctx.comments(pr.number);
+    const comments = await ctx.loopComments(pr.number);
     const newest = newestReview(comments);
     if (newest && markerAt(newest, pr.headRefOid) && !reviewMatchesBody(newest, pr.body, true)) {
       plan.items.push({ ref: `PR #${pr.number}`, decision: { kind: 'skip', reason: 'the review does not cover the current PR description; re-review before merge', owner: STATUS_NEEDS_HUMAN } });
@@ -58,6 +58,7 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
     const options = stageOptions(ctx.policy, 'merge');
     const head = pr.headRefOid;
     const taskId = `loop-merge-pr${pr.number}-${short(head)}`;
+    if (ctx.commands.lostRun(taskId)) { skip(waitsOnRun(taskId), STATUS_NEEDS_HUMAN); return; }
     const mergeAuthority = (runtime: Tier['runtime']): ReturnType<LoopCommands['authorize']> => ctx.commands.authorize({
       repo: ctx.slug, workClass: 'loop-merge', runtime, profile: 'default', actions: ['merge-dev'],
       triggerSource: ctx.triggerSource, taskId,
@@ -103,7 +104,7 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
           // Re-read the PR and review after check-pr. A body-only edit cannot
           // keep the same head and borrow a digestless or older-body review.
           const live = (await ctx.store.listOpenPulls()).find((p) => p.number === pr.number);
-          const liveComments = await ctx.store.comments(pr.number);
+          const liveComments = loopTexts(await ctx.store.comments(pr.number), await ctx.viewerLogin());
           const liveReview = newestReview(liveComments);
           const liveAccepted = findingsAcceptedAt(liveComments, head);
           if (!live || live.headRefOid !== head || live.body !== pr.body || !liveReview || !markerAt(liveReview, head)

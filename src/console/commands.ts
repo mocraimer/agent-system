@@ -8,8 +8,13 @@ import type { RunRecord } from '../core/run.js';
 import { isolatedWorktreeDir } from '../loop/context.js';
 import { listScorecards } from '../eval/scorecard.js';
 import type { FeedbackVerdict, Scorecard } from '../eval/scorecard.js';
-import type { Store } from '../loop/github.js';
-import { markerAt, newestReview, parseFaultMarker, parseReviewMarkers, reviewMatchesBody } from '../loop/markers.js';
+import type { Comment, Store } from '../loop/github.js';
+import type { IssueFact } from './snapshot.js';
+import {
+  carries, loopComment, loopText, loopTexts, loopWords, markerAt, newestReview, openingOf, parseFaultMarker, parseReviewMarkers, reviewMatchesBody, shapeFingerprint, wholeBody,
+  ticketOf,
+} from '../loop/markers.js';
+import type { LoopText } from '../loop/markers.js';
 import { promptDigest } from '../loop/prompts.js';
 import { freezeIncidentCase } from '../eval/cases.js';
 import type { EvalCase } from '../eval/oracle.js';
@@ -167,7 +172,7 @@ const numberOf = (ref: string): number => Number(/#(\d+)$/.exec(ref)?.[1]);
 async function policyRows(deps: ConsoleDeps, live: LoopPolicy): Promise<ConsoleView['policy']> {
   const proposals: Array<{ pr: number; branch: string; policy: LoopPolicy }> = [];
   // The open pull requests from the console's and the improve stage's own branches, read at their heads.
-  const pulls = (await deps.store.listOpenPulls()).filter((p) => p.baseRefName === deps.target.base && /^(console|improve)\//.test(p.headRefName));
+  const pulls = (await deps.store.listOpenPulls()).filter((p) => p.sameRepo && p.baseRefName === deps.target.base && /^(console|improve)\//.test(p.headRefName));
   for (const pr of pulls) {
     try {
       await deps.target.repo.fetch([`+refs/heads/${pr.headRefName}:refs/remotes/origin/${pr.headRefName}`]);
@@ -240,7 +245,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       const byId = new Map(cardsOfRepo(deps.target.slug).map((c) => [c.id, c]));
       const cards = item.cards.map((id) => byId.get(id)).filter((c): c is Scorecard => c !== undefined);
       const snapshotComments = r.board.stale ? [] : commentsOf(item, r);
-      const reviewComment = [...snapshotComments].reverse().find((c) => parseReviewMarkers(c.body).length > 0);
+      const reviewComment = [...snapshotComments].reverse().find((c) => parseReviewMarkers(c).length > 0);
       const marker = newestReview(snapshotComments);
       // The ticket's own labels decide its work type; with the ticket not open, its
       // scorecards say what type it was when the loop ran.
@@ -387,20 +392,21 @@ function pinsFor(item: BoardItem, r: BoardRead, slug: string, defectPattern: str
   const pins: Record<string, string> = { repo: slug };
   if (defectPattern?.trim()) pins['defectPattern'] = defectPattern.trim();
   const snapshot = r.snapshot;
-  const issueBody = (n: number): string | undefined => [...(snapshot?.issues ?? []), ...(snapshot?.referencedIssues ?? [])].find((i) => i.number === n)?.body;
+  const issueOf = (n: number): IssueFact | undefined => [...(snapshot?.issues ?? []), ...(snapshot?.referencedIssues ?? [])].find((i) => i.number === n);
+  const issueBody = (n: number): string | undefined => issueOf(n)?.body;
   if (item.kind === 'pull') {
     const pr = [...(snapshot?.pulls ?? []), ...(snapshot?.referencedPulls ?? [])].find((p) => p.number === item.number);
     if (!pr) throw new ConsoleRefusal(`${item.ref} could not be read, so there is nothing to pin.`);
     pins['pr'] = String(pr.number);
     pins['head'] = pr.headRefOid;
     if (pr.baseRefOid) pins['base'] = pr.baseRefOid;
-    const ticket = /^ticket\/(\d+)$/.exec(pr.headRefName)?.[1];
-    if (ticket) {
-      pins['issue'] = ticket;
-      const body = issueBody(Number(ticket));
+    const ticket = ticketOf(pr);
+    if (ticket !== undefined) {
+      pins['issue'] = String(ticket);
+      const body = issueBody(ticket);
       if (body !== undefined) pins['issueBodyHash'] = r.rules.issueBodyHash(body);
     }
-    const marker = newestReview(pr.comments);
+    const marker = newestReview(loopTexts(pr.comments, snapshot?.account));
     if (marker) pins['reviewMarker'] = `sha=${marker.sha} findings=${marker.findings} independent=${marker.independent ? 'yes' : 'no'}${marker.reviewer ? ` reviewer=${marker.reviewer}` : ''}`;
     const card = cardsOfRepo(slug).filter((c) => c.loop?.item === item.ref && c.loop.stage === 'review').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     if (card?.settings.prompt) {
@@ -418,7 +424,8 @@ function pinsFor(item: BoardItem, r: BoardRead, slug: string, defectPattern: str
     const body = issueBody(item.number);
     if (body !== undefined) {
       pins['issueBodyHash'] = r.rules.issueBodyHash(body);
-      const fingerprint = parseFaultMarker(body);
+      const own = loopText(issueOf(item.number)!, snapshot?.account);
+      const fingerprint = own ? parseFaultMarker(own) : undefined;
       if (fingerprint) pins['faultFingerprint'] = fingerprint;
     }
   }
@@ -437,8 +444,8 @@ function actionToken(item: BoardItem, read: BoardRead): string {
   if (!snapshot || read.board.stale) throw new ConsoleRefusal('The current store could not be read. Refresh Inspect before acting.');
   const issue = snapshot.issues.find((i) => i.number === item.number);
   const pull = snapshot.pulls.find((p) => p.number === item.number);
-  const ticket = pull ? /^ticket\/(\d+)$/.exec(pull.headRefName)?.[1] : undefined;
-  const linked = ticket ? [...snapshot.issues, ...snapshot.referencedIssues].find((i) => i.number === Number(ticket)) : undefined;
+  const ticket = pull ? ticketOf(pull) : undefined;
+  const linked = ticket !== undefined ? [...snapshot.issues, ...snapshot.referencedIssues].find((i) => i.number === ticket) : undefined;
   const digest = createHash('sha256').update(JSON.stringify({ repo: snapshot.repo, policy: read.policy.source, item, issue, pull, linked,
     evidence: evidenceFor(item, read) })).digest('hex');
   return digest;
@@ -449,7 +456,7 @@ function evidenceFor(item: BoardItem, read: BoardRead): InspectView['evidence'] 
   if (item.kind === 'pull') {
     const pr = [...read.snapshot.pulls, ...read.snapshot.referencedPulls].find((p) => p.number === item.number);
     if (!pr) return [];
-    return pr.comments.filter((c) => parseReviewMarkers(c.body).length > 0).slice(-1).map((c) => {
+    return loopTexts(pr.comments, read.snapshot.account).filter((c) => parseReviewMarkers(c).length > 0).slice(-1).map((c) => {
       const review = newestReview([c]);
       return { kind: 'review', text: c.body, commentId: c.id, createdAt: c.createdAt,
         current: markerAt(review, pr.headRefOid) && reviewMatchesBody(review, pr.body ?? '', true), head: pr.headRefOid };
@@ -457,20 +464,21 @@ function evidenceFor(item: BoardItem, read: BoardRead): InspectView['evidence'] 
   }
   const issue = [...read.snapshot.issues, ...read.snapshot.referencedIssues].find((i) => i.number === item.number);
   if (!issue) return [];
-  const proposal = issue.comments.filter((c) => c.body.includes(read.rules.SHAPE_MARKER)).slice(-1).map((c) => {
-    const fingerprint = read.rules.readShapeFingerprint(c.body);
+  const own = (comments: Comment[]): Array<LoopText<Comment>> => loopTexts(comments, read.snapshot!.account);
+  const proposal = own(issue.comments).filter((c) => carries(c, read.rules.SHAPE_MARKER)).slice(-1).map((c) => {
+    const fingerprint = shapeFingerprint(c, read.rules);
     return { kind: 'proposal' as const, text: c.body, commentId: c.id, createdAt: c.createdAt,
       current: fingerprint === read.rules.issueBodyHash(issue.body), ...(fingerprint ? { fingerprint } : {}) };
   });
   const effort = issue.labels.find((l) => l.startsWith('effort:'));
   const tracking = effort ? read.snapshot.issues.find((i) => i.labels.includes('effort') && i.labels.includes(effort)) : undefined;
   const marker = (read.rules as typeof read.rules & { MARKER?: string }).MARKER;
-  const assessment = marker ? tracking?.comments.filter((c) => c.body.includes(marker)).slice(-1).map((c) => {
-    const fingerprint = /[a-f0-9]{64}/.exec(c.body)?.[0];
+  const assessment = marker && tracking ? own(tracking.comments).filter((c) => carries(c, marker)).slice(-1).map((c) => {
+    const fingerprint = /[a-f0-9]{64}/.exec(openingOf(c))?.[0];
     return { kind: 'assessment' as const, text: c.body, commentId: c.id, createdAt: c.createdAt,
       current: null, // Resolved using the target repository's queue rules and live state.
       ...(fingerprint ? { fingerprint } : {}) };
-  }) ?? [] : [];
+  }) : [];
   return [...proposal, ...assessment];
 }
 
@@ -488,18 +496,19 @@ async function currentAssessment(deps: ConsoleDeps, item: BoardItem, read: Board
   const live = issues.find((candidate) => candidate.number === item.number);
   if (!live || !live.labels.includes('shaped') || live.labels.includes('question') || live.labels.includes('escalated') || live.assignees.length > 0) return false;
   const tracking = read.rules.trackingIssue(issues, effort);
-  const comments = await deps.store.comments(tracking.number);
-  const latest = comments.filter((c) => c.body.includes(read.rules.MARKER)).at(-1);
+  const comments = loopTexts(await deps.store.comments(tracking.number), read.snapshot.account);
+  const latest = comments.filter((c) => carries(c, read.rules.MARKER)).at(-1);
   if (!latest || latest.id !== assessment.commentId || latest.body !== assessment.text) return false;
   const candidates = read.rules.candidates(issues, effort);
   const dependencyStates: Record<number, string> = {};
   for (const n of new Set(candidates.flatMap((candidate) => read.rules.dependsOn(candidate.body)))) {
     dependencyStates[n] = await deps.store.issueState(n);
   }
-  const decision = read.rules.decide({ issues, effortLabel: effort, dependencyStates, devHead: baseSha, priorComment: latest.body });
+  const decision = read.rules.decide({ issues, effortLabel: effort, dependencyStates, devHead: baseSha, priorComment: loopWords(latest) });
   return !decision.shouldRun && decision.trackingNumber === tracking.number && decision.candidateNumbers.includes(item.number) &&
     read.rules.dependsOn(live.body).every((n) => dependencyStates[n] === 'CLOSED') &&
-    assessmentGrantsTicket(latest.body, item.number);
+    // In its own words, and with nothing it quotes or shows as code saying otherwise.
+    assessmentGrantsTicket(loopWords(latest), item.number) && assessmentGrantsTicket(wholeBody(latest), item.number);
 }
 
 /** Grouped assessment prose is evidence, not a grant. Accept only an explicit positive verdict for this ticket. */
@@ -559,7 +568,7 @@ async function confirmLiveItem(deps: ConsoleDeps, item: BoardItem, read: BoardRe
     if (item.kind === 'issue') {
       const was = snapshot.issues.find((i) => i.number === item.number);
       const now = await deps.store.issue(item.number);
-      if (!was || !now || now.state.toUpperCase() !== 'OPEN' || now.body !== was.body ||
+      if (!was || !now || now.state.toUpperCase() !== 'OPEN' || now.title !== was.title || now.body !== was.body ||
           JSON.stringify(now.labels) !== JSON.stringify(was.labels) || JSON.stringify(now.assignees) !== JSON.stringify(was.assignees)) throw new Error('the ticket changed');
       // The snapshot may include only GitHub's most recent comments. Every comment
       // it did include must still be present and unchanged when this click writes.
@@ -573,19 +582,20 @@ async function confirmLiveItem(deps: ConsoleDeps, item: BoardItem, read: BoardRe
         const comments = await deps.store.comments(tracking.number);
         const marker = (read.rules as typeof read.rules & { MARKER?: string }).MARKER;
         if (!marker || !comments.some((c) => c.id === assessment.commentId && c.body === assessment.text) ||
-            comments.filter((c) => c.body.includes(marker)).at(-1)?.id !== assessment.commentId) {
+            loopTexts(comments, snapshot.account).filter((c) => carries(c, marker)).at(-1)?.id !== assessment.commentId) {
           throw new Error('the assessment changed');
         }
       }
     } else {
       const was = snapshot.pulls.find((p) => p.number === item.number);
       const now = (await deps.store.listOpenPulls()).find((p) => p.number === item.number);
-      if (!was || !now || now.headRefOid !== was.headRefOid || now.headRefName !== was.headRefName || now.baseRefName !== was.baseRefName ||
+      if (!was || !now || now.headRefOid !== was.headRefOid || now.headRefName !== was.headRefName || now.sameRepo !== (was.sameRepo === true) || now.baseRefName !== was.baseRefName ||
         JSON.stringify(now.labels ?? []) !== JSON.stringify(was.labels ?? [])) throw new Error('the pull request changed');
-      const head = await deps.store.branchHead(now.headRefName);
+      // A fork's branch is not one of this repository's, so its head is the one the pull request names.
+      const head = now.sameRepo ? await deps.store.branchHead(now.headRefName) : now.headRefOid;
       if (head !== was.headRefOid) throw new Error('the branch head changed');
-      const ticket = /^ticket\/(\d+)$/.exec(was.headRefName)?.[1];
-      const linked = ticket ? [...snapshot.issues, ...snapshot.referencedIssues].find((i) => i.number === Number(ticket)) : undefined;
+      const ticket = ticketOf(was);
+      const linked = ticket !== undefined ? [...snapshot.issues, ...snapshot.referencedIssues].find((i) => i.number === ticket) : undefined;
       if (linked) {
         const current = await deps.store.issue(linked.number);
         if (!current || current.body !== linked.body || JSON.stringify(current.labels) !== JSON.stringify(linked.labels)) throw new Error('the ticket changed');
@@ -626,13 +636,13 @@ async function perform(deps: ConsoleDeps, actor: Actor, item: BoardItem, input: 
       return `unassigned ${assignees.join(', ')} from #${n}`;
     }
     case 'dismiss-fault':
-      await store.createComment(n, `Read and dismissed by ${actor.id} from the agentsys console.`);
+      await store.createComment(n, loopComment({ text: `Read and dismissed by ${actor.id} from the agentsys console.` }));
       await store.closeIssue(n, 'completed');
       return `closed fault issue #${n}`;
     case 'answer-escalation': {
       const text = input.text?.trim();
       if (!text) throw new ConsoleRefusal('An answer to an escalation needs its text.');
-      await store.createComment(n, `${text}\n\n— ${actor.id}, answering the escalation from the agentsys console.`);
+      await store.createComment(n, loopComment({ text: `${text}\n\n— ${actor.id}, answering the escalation from the agentsys console.` }));
       await store.removeOperatorLabel(n, 'escalated');
       return `answered #${n} and removed \`escalated\``;
     }
@@ -652,8 +662,10 @@ function cardsOfRepo(slug: string): Scorecard[] {
   return listScorecards().filter((c) => c.repo === slug);
 }
 
-function commentsOf(item: BoardItem, r: BoardRead): Array<{ id: number; body: string }> {
-  return item.kind === 'pull' ? r.snapshot?.pulls.find((p) => p.number === item.number)?.comments ?? [] : r.snapshot?.issues.find((i) => i.number === item.number)?.comments ?? [];
+/** The item's comments the loop's account wrote, the only ones whose markers the console reads. */
+function commentsOf(item: BoardItem, r: BoardRead): Array<LoopText<Comment>> {
+  const all = item.kind === 'pull' ? r.snapshot?.pulls.find((p) => p.number === item.number)?.comments ?? [] : r.snapshot?.issues.find((i) => i.number === item.number)?.comments ?? [];
+  return loopTexts(all, r.snapshot?.account);
 }
 
 function issueLabels(r: BoardRead, n: number): string[] {
@@ -662,6 +674,6 @@ function issueLabels(r: BoardRead, n: number): string[] {
 
 function pullTicketLabels(r: BoardRead, n: number): string[] {
   const pr = r.snapshot?.pulls.find((p) => p.number === n);
-  const ticket = pr ? /^ticket\/(\d+)$/.exec(pr.headRefName)?.[1] : undefined;
-  return ticket ? issueLabels(r, Number(ticket)) : [];
+  const ticket = pr ? ticketOf(pr) : undefined;
+  return ticket !== undefined ? issueLabels(r, ticket) : [];
 }

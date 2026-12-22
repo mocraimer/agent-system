@@ -59,8 +59,15 @@ dispatch, skip or blocked for every item, and ends with one classification (`idl
 A named step of a pass — shape, assess, sweep, review, fix, merge, close, release, verify — plus the
 separately scheduled improve stage.
 
+**Loop account**:
+The GitHub login the loop posts as, read from `gh` at the start of every pass. The loop takes a marker,
+signature or claim for its own only in text this account wrote and last edited, where the loop puts it.
+The operator usually shares it, so the account alone does not tell the two apart.
+_Avoid_: Bot account, operator's login.
+
 **Outside pull request**:
-A pull request whose head branch is not `ticket/<n>`: the loop did not open it. The loop reviews it
+A pull request whose head branch is not `ticket/<n>` in the repository itself, which includes every one
+from a fork: the loop did not open it. The loop reviews it
 only after a quiet period and up to a review limit, and leaves fixing and merging to its author.
 
 **Independent review**:

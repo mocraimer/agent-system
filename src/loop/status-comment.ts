@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { RUN_UNCONFIRMED } from './context.js';
+import { GRANT_AGAIN } from './grant.js';
 import type { PullRequest, Store } from './github.js';
 import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
 import type { Situation } from './labels.js';
-import { LOOP_SIGNATURE, parsePrStatus, writtenByLoop, renderPrStatusChange, renderPrStatusState } from './markers.js';
-import type { PrStatusChange } from './markers.js';
+import { LOOP_SIGNATURE, loopComment, loopTexts, parsePrStatus, writtenByLoop, renderPrStatusChange, renderPrStatusState } from './markers.js';
+import type { LoopAccount, LoopComment, PrStatusChange } from './markers.js';
 import type { StagePlan } from './types.js';
 
 /**
@@ -43,7 +45,7 @@ const SHORT: Record<string, string> = {
   'review-held-unsettled': 'one reviewer waits on a run still to be settled and no other can start',
   'review-held': 'one reviewer is used up and no other can start',
 };
-const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : 'another reason');
+const shortOf = (cause: string): string => SHORT[cause] ?? (cause.startsWith('skipped-') ? 'the loop does not act on it' : cause.startsWith('unsettled-') ? 'waits on a run still to be settled' : cause.startsWith('grant-') ? '`auto` does not cover the ticket as it is' : 'another reason');
 
 /** What a person can do about findings the fix stage will not take further. */
 const DECIDE = 'Needs you: read the review, then push a fix, or write what you want in a comment and add `apply-comment`, or add `accept-findings` to accept what stands.';
@@ -57,8 +59,16 @@ export function causeOf(s: Situation): Cause {
     return { cause: `skipped-${stage}`, why: `The loop does not act on this pull request: ${trim(reason)}`, next: 'Nothing is needed from you unless you want the loop to take it up.' };
   }
   // A run a person has to settle is a cause of its own, so settling it rewrites the comment.
-  const unsettled = /nobody has confirmed stopped|still to be settled/.test(reason);
+  const unsettled = reason.includes(RUN_UNCONFIRMED) || /still to be settled/.test(reason);
   const settle = 'The loop tries again on a later pass. The run named above is yours to settle.';
+  if (reason.endsWith(GRANT_AGAIN)) {
+    // Whole, never trimmed: the end is what the person has to do. Keyed on who and when, so another change rewrites it.
+    return {
+      cause: `grant-${createHash('sha256').update(reason).digest('hex').slice(0, 10)}`,
+      why: `The ${stage} stage works from the ticket's granted text, and that grant does not stand — ${reason.slice(0, -GRANT_AGAIN.length).trimEnd()}`,
+      next: `Needs you: ${GRANT_AGAIN}.${unsettled ? ' The run named above is yours to settle as well.' : ''}`,
+    };
+  }
   if (/^no review can start at /.test(reason)) {
     return {
       cause: unsettled ? 'review-held-unsettled' : 'review-held',
@@ -113,6 +123,14 @@ export function causeOf(s: Situation): Cause {
   if (/^round cap/.test(reason)) {
     return { cause: 'round-cap', why: 'The loop used all its fix rounds on this pull request.', next: DECIDE };
   }
+  if (label === STATUS_NEEDS_HUMAN && reason.includes(RUN_UNCONFIRMED)) {
+    // Whole, for the commands in it, and keyed on the task, so a run at another head rewrites it.
+    return {
+      cause: `unsettled-${createHash('sha256').update(reason).digest('hex').slice(0, 10)}`,
+      why: `The ${stage} stage cannot start: ${reason}.`,
+      next: 'Needs you: settle that run as above, and the loop goes on.',
+    };
+  }
   const key = createHash('sha256').update(`${stage}\n${normal(reason)}`).digest('hex').slice(0, 10);
   return label === STATUS_BLOCKED
     ? { cause: `blocked-${key}`, why: `The ${stage} stage wanted to act and could not.`, next: `Needs you: see the reason — ${trim(reason)}` }
@@ -134,9 +152,9 @@ const name = (label: string): string => label.replace(/^loop:/, '');
 
 export interface StatusView { label: string; stage: string; cause: Cause; since: string; changes: PrStatusChange[] }
 
-export function renderStatusComment(v: StatusView, passId: string): string {
+export function renderStatusComment(v: StatusView, passId: string): LoopComment {
   const shown = v.changes.slice(-RECENT).reverse();
-  return [
+  const text = [
     `**Loop status: ${ICON[v.label] ?? ''} ${WORD[v.label] ?? name(v.label)}** (since ${when(v.since)})`,
     '',
     `**Why:** ${v.cause.why}`,
@@ -148,12 +166,12 @@ export function renderStatusComment(v: StatusView, passId: string): string {
     ...shown.map((c) => `- ${when(c.at)}: ${c.from === 'none' ? 'first seen' : name(c.from)} → ${name(c.to)}${c.stage === 'none' ? '' : ` (${c.stage}: ${shortOf(c.cause)})`}`),
     '',
     '</details>',
-    '',
-    renderPrStatusState({ label: v.label, stage: v.stage, cause: v.cause.cause, since: v.since }),
-    ...v.changes.slice(-RECENT).map(renderPrStatusChange),
-    `— ${LOOP_SIGNATURE} in pass ${passId}`,
-    '',
-  ].join('\n');
+  ];
+  return loopComment({
+    text,
+    closing: [renderPrStatusState({ label: v.label, stage: v.stage, cause: v.cause.cause, since: v.since }), ...v.changes.slice(-RECENT).map(renderPrStatusChange)],
+    signature: `${LOOP_SIGNATURE} in pass ${passId}`,
+  });
 }
 
 /**
@@ -170,6 +188,8 @@ export async function syncStatusComments(
   plans: readonly StagePlan[],
   at: Date,
   passId: string,
+  /** The login the loop posts as: a status comment anyone else wrote is neither read nor edited. */
+  account: LoopAccount,
 ): Promise<string[]> {
   const found = situationsByPull(plans);
   const now = at.toISOString();
@@ -182,8 +202,8 @@ export async function syncStatusComments(
     const cause = sit ? causeOf(sit) : NO_OPINION;
     try {
       const comments = await store.comments(pr.number);
-      const existing = comments.filter((c) => writtenByLoop(c.body) && parsePrStatus(c.body)).at(-1);
-      const held = existing ? parsePrStatus(existing.body) : undefined;
+      const existing = loopTexts(comments, account).filter((c) => writtenByLoop(c, account) && parsePrStatus(c)).at(-1);
+      const held = existing ? parsePrStatus(existing) : undefined;
       if (!held) {
         if (!sit || !WRITTEN_FOR.includes(label)) continue;
         const change = { at: now, from: 'none', to: label, stage, cause: cause.cause };

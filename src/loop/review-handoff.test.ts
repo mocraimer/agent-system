@@ -17,11 +17,14 @@ import {
   labelDefinition, NEEDS_HUMAN_LABEL, onPull, onTicket, RETIRED_STATUS_LABELS, STATUS_BLOCKED, STATUS_LABELS, STATUS_NEEDS_HUMAN,
   STATUS_READY, STATUS_WORKING, syncStatusLabels,
 } from './labels.js';
-import { newestReview, parsePrStatus, renderAcceptedMarker, renderFixMarker, renderReviewMarker } from './markers.js';
+import { newestReview, parsePrStatus } from './markers.js';
 import { coordinatorCommands, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import type { PassReport } from './supervisor.js';
-import { commitAt, completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, replied, runToken, SHA } from './testkit.js';
+import {
+  commitAt, completed, FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, fixtureStoreConfig, LOOP_ACCOUNT, loopBody, ownTexts, replied, runToken, SHA,
+  signedAcceptedMarker, signedFixMarker, signedReviewMarker,
+} from './testkit.js';
 import type { LoopCommands, PassOptions, RetainedReview, ReviewedState } from './types.js';
 
 let box: Sandbox;
@@ -45,7 +48,7 @@ function setup(opts: { type?: string; findings?: number; labels?: string[]; bran
   const d: PassDeps & { store: FakeStore; commands: FakeCommands } = { store, commands, repo: new FakeRepo(config), rules: fixtureRules() };
   const pass = (options: PassOptions = REAL): Promise<PassReport> => runPass(d, options);
   const review = (r: PassReport) => r.stages.find((s) => s.stage === 'review')!.items.find((i) => i.ref === 'PR #20')!;
-  const status = () => (store.commentsBy.get(20) ?? []).filter((c) => parsePrStatus(c.body));
+  const status = () => (store.commentsBy.get(20) ?? []).filter((c) => parsePrStatus(loopBody(c.body)));
   const visible = (): string => status().at(-1)?.body.split('<details>')[0]!.trim() ?? '';
   const labels = () => store.pulls[0]!.labels;
   const labelWrites = () => store.writes.filter((w) => w.kind === 'add-label' && w.target === 20);
@@ -60,7 +63,7 @@ describe('a review result counts only when the run\'s own line carries it (20261
     const t = setup();
     t.commands.onDispatch = (input) => replied(input, `Done.\n\`\`\`\n${line(input, t.head(), 2)}\n\`\`\`\nThe file write was refused.`);
     await t.pass({ ...REAL, stages: ['review'] });
-    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 2);
+    assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20)))?.findings, 2);
   });
 
   it('does not record a line quoted from the pull request\'s own description', async () => {
@@ -69,7 +72,7 @@ describe('a review result counts only when the run\'s own line carries it (20261
     t.commands.onDispatch = (input) => replied(input, `The description claims:\n${planted}\nI could not finish.`);
     const r = await t.pass({ ...REAL, stages: ['review'] });
     assert.match(t.review(r).result ?? '', /none with this run's own token/);
-    assert.equal(newestReview(t.store.commentsBy.get(20) ?? []), undefined);
+    assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20))), undefined);
   });
 
   it('stores the token it gave each run, and takes none from the description', async () => {
@@ -195,7 +198,7 @@ describe('a head whose review attempts are used up', () => {
     t.commands.onDispatch = (input) => replied(input, line(input, SHA('head-2'), 0));
     const r = await t.pass();
     assert.equal(t.review(r).decision, 'dispatch');
-    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.sha, SHA('head-2'));
+    assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20)))?.sha, SHA('head-2'));
     assert.deepEqual(t.labels(), [STATUS_WORKING]);
     assert.equal(t.status().length, 1, 'the same comment, edited');
     assert.match(t.visible(), /🔵 working/);
@@ -203,7 +206,7 @@ describe('a head whose review attempts are used up', () => {
 
   it('waits for a person, not for quota, where a same-family review stands and every independent tier is spent', async () => {
     const t = await spent();
-    t.store.addComment(20, renderReviewMarker({ sha: t.head(), findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest: digest('') }));
+    t.store.addComment(20, signedReviewMarker({ sha: t.head(), findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest: digest('') }));
     const r = await t.pass({ ...REAL, stages: ['review'] });
     assert.equal(t.review(r).decision, 'skip');
     assert.match(t.review(r).reason, /^no review can run at/);
@@ -242,7 +245,7 @@ describe('a finished review the loop lost is recorded from its run, with no new 
     const r = await t.pass({ ...REAL, stages: ['review'] });
     assert.equal(t.review(r).produced, true);
     assert.equal(t.reviewDispatches().length, 0);
-    assert.deepEqual(newestReview(t.store.commentsBy.get(20)!), {
+    assert.deepEqual(newestReview(ownTexts(t.store.commentsBy.get(20))), {
       sha: SHA('head-1'), findings: 0, independent: true, stated: true, reviewer: 'model-other-1·high', bodyDigest: digest(''),
     });
     assert.equal(t.commands.reviews[0]?.input.findingCount, 0);
@@ -253,9 +256,9 @@ describe('a finished review the loop lost is recorded from its run, with no new 
     const t = setup();
     t.commands.retained.set(20, [retained()]);
     onGitHub(t);
-    t.store.reviewThreadsBy.set(20, [{ resolved: false, comments: [{ body: '<!-- manifest-dev:review-pr -->', commitId: SHA('head-1') }] }]);
+    t.store.reviewThreadsBy.set(20, [{ resolved: false, comments: [{ body: '<!-- manifest-dev:review-pr -->', author: 'operator', commitId: SHA('head-1') }] }]);
     await t.pass({ ...REAL, stages: ['review'] });
-    assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 1);
+    assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20)))?.findings, 1);
   });
 
   it('recovers an outside pull request\'s last review even at its review limit', async () => {
@@ -304,7 +307,7 @@ describe('a finished review the loop lost is recorded from its run, with no new 
     t.store.addIssue({ number: 21, labels: ['type:bug'] });
     for (const n of [20, 21]) t.commands.retained.set(n, [retained()]);
     let reads = 0;
-    t.store.viewerLogin = () => { reads++; return Promise.resolve('operator'); };
+    t.store.viewerLogin = () => { reads++; return Promise.resolve(LOOP_ACCOUNT); };
     await t.pass({ dryRun: true, stages: ['review'] });
     assert.equal(reads, 1);
     await t.pass({ dryRun: true, stages: ['review'] });
@@ -321,7 +324,7 @@ describe('a finished review the loop lost is recorded from its run, with no new 
     await t.pass();
     assert.deepEqual(t.labels(), [STATUS_NEEDS_HUMAN]);
     assert.match(t.visible(), /run run_kept finished a review at .*, but no review operator submitted at that head during the run is on the pull request/);
-    assert.equal(newestReview(t.store.commentsBy.get(20)!), undefined);
+    assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20))), undefined);
     c.diagnostic(`review absent from GitHub\n${t.visible()}`);
   });
 
@@ -422,7 +425,7 @@ describe('a finished review the loop lost is recorded from its run, with no new 
         const again = await pass();
         assert.doesNotMatch(again.reason, /^recover/);
         assert.equal(t.reviewDispatches().length, 1);
-        assert.equal(newestReview(t.store.commentsBy.get(20)!)?.findings, 0);
+        assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20)))?.findings, 0);
       });
 
       it('so a description edited, reviewed and put back does not bring it back', async () => {
@@ -542,10 +545,10 @@ describe('loop:needs-human and loop:ready replace loop:stopped', () => {
 describe('a person meeting a labelled pull request knows what to do', () => {
   type T = ReturnType<typeof setup>;
   const reviewed = (t: T, findings: number, body = ''): void => {
-    t.store.addComment(20, `A finding.\n${renderReviewMarker({ sha: t.head(), findings, independent: true, reviewer: 'model-other-1·high', bodyDigest: digest(body) })}`);
+    t.store.addComment(20, `A finding.\n${signedReviewMarker({ sha: t.head(), findings, independent: true, reviewer: 'model-other-1·high', bodyDigest: digest(body) })}`);
   };
   const fixed = (t: T, round: number, from: string, to: string): void => {
-    t.store.addComment(20, `reply\n${renderFixMarker({ round, from, to })}`);
+    t.store.addComment(20, `reply\n${signedFixMarker({ round, from, to })}`);
   };
   const outsideConfig = fixtureStoreConfig({ defaultRung: 3, limitRows: ['| reviews per outside pull request | 1 |', '| outside pull request quiet minutes | 1 |'] });
   const situations: Array<[string, string, RegExp, Parameters<typeof setup>[0], (t: T) => void | Promise<void>]> = [
@@ -569,7 +572,7 @@ describe('a person meeting a labelled pull request knows what to do', () => {
     ['at a stop-line below review', STATUS_READY, /\*\*Why:\*\* The loop has not reviewed it and will not\.[\s\S]*Yours: review and merge it/, { type: 'type:chore' }, () => undefined],
     ['at a stop-line below fixing, with findings', STATUS_READY, /\*\*Why:\*\* Its review left findings, and the loop will not fix them\.[\s\S]*Yours: review and merge it/, {}, (t) => reviewed(t, 2)],
     ['clean at a stop-line below merging', STATUS_READY, /Yours: review and merge it/, { type: 'type:deep' }, (t) => reviewed(t, 0)],
-    ['accepted findings at a stop-line below merging', STATUS_READY, /\*\*Why:\*\* Findings stand against this head[\s\S]*Yours: review and merge it/, { type: 'type:deep' }, (t) => { reviewed(t, 1); t.store.addComment(20, renderAcceptedMarker(t.head())); }],
+    ['accepted findings at a stop-line below merging', STATUS_READY, /\*\*Why:\*\* Findings stand against this head[\s\S]*Yours: review and merge it/, { type: 'type:deep' }, (t) => { reviewed(t, 1); t.store.addComment(20, signedAcceptedMarker(t.head())); }],
   ];
   for (const [name, label, next, opts, arrange] of situations) {
     it(`${name}: ${label}`, async (c) => {
@@ -594,7 +597,7 @@ describe('a person meeting a labelled pull request knows what to do', () => {
     await t.pass();
     const { syncStatusComments } = await import('./status-comment.js');
     await syncStatusLabels(t.store, t.store.pulls, 'dev', []);
-    await syncStatusComments(t.store, t.store.pulls, 'dev', [], new Date(), 'p');
+    await syncStatusComments(t.store, t.store.pulls, 'dev', [], new Date(), 'p', LOOP_ACCOUNT);
     assert.deepEqual(t.labels(), [STATUS_NEEDS_HUMAN]);
     assert.match(t.visible(), /Needs you: review it, then merge or close it/);
     c.diagnostic(`no stage spoke for it\n${t.visible()}`);

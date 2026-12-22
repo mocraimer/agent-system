@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { consoleFixture, lastPass, populatedStore, startConsole, stopConsole, comment } from './console-fixture.js';
-import { renderAcceptedMarker } from '../dist/loop/markers.js';
+import { signedAcceptedMarker } from '../dist/loop/testkit.js';
 import { issue, proposal } from '../dist/console/testkit.js';
 
 const shots = join(process.cwd(), 'test-results', 'decision-workspace');
@@ -294,7 +294,7 @@ test('accepted findings show the current review and a human handoff, never a cle
   const root = mkdtempSync(join(tmpdir(), 'decision-accepted-'));
   const store = populatedStore();
   const pr = store.pulls.find((item) => item.number === 679)!;
-  pr.comments.push(comment(renderAcceptedMarker(pr.headRefOid)));
+  pr.comments.push(comment(signedAcceptedMarker(pr.headRefOid)));
   const fixture = consoleFixture(root, store, lastPass('idle-empty', 'no runnable work'));
   const { url, child } = await startConsole(fixture);
   try {

@@ -1,5 +1,8 @@
+import { RUN_UNCONFIRMED } from './context.js';
+import { GRANT_AGAIN } from './grant.js';
 import { createHash } from 'node:crypto';
-import { fenced, STATUS_MARKER, parseFaultMarker, renderFaultMarker } from './markers.js';
+import { STATUS_MARKER, carries, fenced, loopComment, loopText, loopTexts, parseFaultMarker, renderFaultMarker } from './markers.js';
+import type { LoopAccount, LoopComment } from './markers.js';
 import type { Store } from './github.js';
 import type { Fault, HeldBy, Item, PassStage, RuntimeProbe, Sighting, StageName, StagePlan } from './types.js';
 import { reasonKey, waitsOnly } from './causes.js';
@@ -85,6 +88,8 @@ export interface LoopState {
   needsYou?: string[];
   /** Grants some stage was found to be missing, kept until a pass finds them issued. */
   missingGrants?: MissingGrant[];
+  /** Set once the operator has been messaged that the loop's account cannot be read, until a pass reads it again. */
+  accountOutageSent?: boolean;
 }
 
 export function emptyState(repo: string): LoopState {
@@ -124,7 +129,7 @@ export function stageReport(plan: StagePlan): StageReport {
       ...causesOf(item),
     })),
     notes: plan.notes,
-    ...(plan.unplanned ? { unread: plan.unplanned.map((n) => `PR #${n}`) } : {}),
+    ...(plan.unplanned || plan.unread ? { unread: [...(plan.unplanned ?? []).map((n) => `PR #${n}`), ...(plan.unread ?? [])] } : {}),
   };
 }
 
@@ -325,9 +330,8 @@ export function faultTitle(fault: Fault): string {
 /** `faultTitle` read back. A record keeps its title and not its parts, and one written by an older build has no more. */
 const FAULT_TITLE = /^\[loop\] (\S+) (breach|stalled|error): (.*)$/;
 
-function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: string; lastSeen: string; count: number }, passId: string): string {
-  return [
-    renderFaultMarker(fingerprint),
+function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: string; lastSeen: string; count: number }, passId: string): LoopComment {
+  return loopComment({ opening: [renderFaultMarker(fingerprint)], text: [
     `The coordinator's loop found a **${fault.kind}** in its ${fault.stage} stage.`,
     '',
     `- Item: ${fault.subject}`,
@@ -342,7 +346,7 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
     '',
     'The loop updates this issue while the fault recurs and opens no second one for it. It closes this issue automatically after 2 consecutive complete passes in which the fault is absent; a pass that could not have shown it does not count.',
     ...(fault.probe ? ['Each pass starts the runtime once to ask, whether or not it has work for it, and counts the fault absent only when the runtime answers or the store configuration no longer names it.'] : []),
-  ].join('\n');
+  ] });
 }
 
 /**
@@ -356,11 +360,21 @@ function faultBody(fault: Fault, fingerprint: string, record: { firstSeen: strin
  * A runtime fault is absent only in a pass that `repaired` says showed it gone.
  */
 export async function reportFaults(
-  store: Store, state: LoopState, faults: Fault[], passId: string, now: string, labels: string[], isCompletePass = false,
+  store: Store, state: LoopState, faults: Fault[], passId: string, now: string, labels: string[], isCompletePass: boolean,
+  /** The login the loop posts as; without it no fault issue can be told from a forgery, so none is written. */
+  account: LoopAccount | undefined,
   read: (record: FaultRecord) => FaultReading = () => ({ as: 'absent', seenOn: [] }),
   repaired: (probe: RuntimeProbe) => boolean = () => true,
 ): Promise<string[]> {
   const log: string[] = [];
+  if (account === undefined) {
+    return ['supervisor: fault issues not written: the account the loop posts as is unknown, so its own fault issues cannot be told from anyone else\'s'];
+  }
+  /** True when `issue` is still the loop's own open issue for this fault. */
+  const ownFaultIssue = (issue: { state: string; body: string; author?: string } | undefined, fingerprint: string): boolean => {
+    const own = issue ? loopText(issue, account) : undefined;
+    return own !== undefined && issue!.state.toUpperCase() === 'OPEN' && parseFaultMarker(own) === fingerprint;
+  };
   const seen = new Set<string>();
   for (const fault of faults) {
     const fingerprint = faultFingerprint(fault);
@@ -370,8 +384,7 @@ export async function reportFaults(
     // Places it was seen before that wait now stay on the record, whether its issue is updated or opened anew.
     const seenOn = fault.seenOn ? { seenOn: sightings(fault.seenOn, known && read(known).seenOn) } : {};
     if (known) {
-      const issue = await store.issue(known.issue);
-      if (issue && issue.state.toUpperCase() === 'OPEN' && parseFaultMarker(issue.body) === fingerprint) {
+      if (ownFaultIssue(await store.issue(known.issue), fingerprint)) {
         const next: FaultRecord = { ...known, lastSeen: now, count: known.count + 1, consecutiveAbsent: 0, ...seenOn, ...(fault.probe ? { probe: fault.probe } : {}) };
         await store.updateIssueBody(known.issue, faultBody(fault, fingerprint, next, passId));
         state.faults[fingerprint] = next;
@@ -396,14 +409,12 @@ export async function reportFaults(
       if (reading.as === 'seen') { state.faults[fingerprint] = { ...record, consecutiveAbsent: 0, seenOn: reading.seenOn }; continue; }
       const absent = (record.consecutiveAbsent ?? 0) + 1;
       if (absent >= 2) {
-        const issue = await store.issue(record.issue);
-        if (issue && issue.state.toUpperCase() === 'OPEN' && parseFaultMarker(issue.body) === fingerprint) {
-          await store.createComment(record.issue, [
-            renderFaultMarker(fingerprint),
+        if (ownFaultIssue(await store.issue(record.issue), fingerprint)) {
+          await store.createComment(record.issue, loopComment({ opening: [renderFaultMarker(fingerprint)], text: [
             `This fault has not appeared in the last ${absent} consecutive complete passes and is considered cleared.`,
             `Last seen: ${record.lastSeen}.`,
             'Closing as cleared.',
-          ].join('\n'));
+          ] }));
           await store.closeIssue(record.issue);
           log.push(`fault: closed #${record.issue} (${record.title}) — absent ${absent} pass(es)`);
         }
@@ -422,14 +433,16 @@ export const grantsMet = (stages: StageReport[]): MissingGrant[] => stages.flatM
   .flatMap((c) => (c.wait?.on === 'grant' && !c.passedOver ? [c.wait.grant] : []))));
 
 /** The one status comment on the status-home tracking issue. */
-export function renderStatus(report: PassReport, state: LoopState, tracking: number, mention?: string): string {
+export function renderStatus(report: PassReport, state: LoopState, tracking: number, mention?: string): LoopComment {
   const waitingOn = (stage: StageName, match: RegExp): string[] => report.stages
     .filter((s) => s.stage === stage)
     .flatMap((s) => s.items.filter((i) => i.decision === 'skip' && match.test(i.reason)).map((i) => i.ref));
+  const changed = report.stages.filter((s) => s.stage === 'sweep').flatMap((s) => s.items.filter((i) => i.decision === 'skip' && i.reason.endsWith(GRANT_AGAIN)));
+  // A pull request says it in its own status comment.
+  const lost = report.stages.flatMap((s) => s.items.filter((i) => i.ref.startsWith('#') && i.decision === 'skip' && i.reason.includes(RUN_UNCONFIRMED) && !changed.includes(i)));
   const faults = Object.values(state.faults).sort((a, b) => b.lastSeen.localeCompare(a.lastSeen)).slice(0, 3);
   const noGrant = [...new Set((state.missingGrants ?? []).map((g) => `${g.stage} on ${g.runtime}`))].sort();
-  return [
-    STATUS_MARKER,
+  return loopComment({ opening: [STATUS_MARKER], text: [
     `## Loop status — ${report.classification}`,
     '',
     ...(mention ? [mention, ''] : []),
@@ -444,6 +457,10 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     `- Proposals awaiting \`shaped\`: ${list(waitingOn('shape', /^proposal current/))}`,
     `- Shape questions awaiting a person's answer: ${list(waitingOn('shape', /^waiting on a person's answer/))}`,
     `- Assessments awaiting \`auto\` decisions: ${list(waitingOn('assess', /^assessment current/))}`,
+    `- Tickets changed after \`auto\` was applied: ${list(changed.map((i) => i.ref))}`,
+    ...changed.map((i) => `  - ${i.ref}: ${i.reason}`),
+    `- Runs nobody has confirmed stopped: ${list(lost.map((i) => i.ref))}`,
+    ...lost.map((i) => `  - ${i.ref}: ${i.reason}`),
     `- Reviewed pull requests awaiting a human decision: ${list(waitingOn('merge', /stop-line|person merges|HUMAN/))}`,
     `- Merged tickets to check and close: ${list(waitingOn('close', /^merged/))}`,
     `- Stages with no grant (stage on runtime): ${list(noGrant)}`,
@@ -453,14 +470,14 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     ...(faults.length === 0 ? ['None recorded.'] : faults.map((f) => `- #${f.issue} ${f.title} — last seen ${f.lastSeen}, ${f.count} pass(es)`)),
     '',
     `This comment is updated in place each pass on #${tracking}. The full pass log is \`agentsys status --repo <path>\` on the operator's machine.`,
-  ].join('\n');
+  ] });
 }
 
 const list = (refs: string[]): string => (refs.length === 0 ? 'none' : refs.join(', '));
 
-/** Update the status comment in place, or post it the first time. */
-export async function postStatus(store: Store, tracking: number, body: string): Promise<number> {
-  const existing = (await store.comments(tracking)).filter((c) => c.body.includes(STATUS_MARKER));
+/** Update the loop's own status comment in place, or post it the first time; another account's copy is never edited. */
+export async function postStatus(store: Store, tracking: number, body: LoopComment, account: LoopAccount): Promise<number> {
+  const existing = loopTexts(await store.comments(tracking), account).filter((c) => carries(c, STATUS_MARKER));
   const current = existing[existing.length - 1];
   if (current) {
     await store.updateComment(current.id, body);

@@ -19,14 +19,16 @@ import { answerAsks, answerKey, answerOnce } from './operator-answer.js';
 import { ACCEPT_FINDINGS_LABEL, REVIEW_AGAIN_LABEL, onPull, syncStatusLabels } from './labels.js';
 import { syncStatusComments } from './status-comment.js';
 import {
-  findingsAcceptedAt, LOOP_SIGNATURE, newestReviewRestart, parseFaultMarker, renderAcceptedMarker, renderReviewAgainMarker, ticketsNamedBy, useMarkerPrefix,
+  findingsAcceptedAt, LOOP_SIGNATURE, loopComment, loopText, loopTexts, newestReviewRestart, parseFaultMarker, renderAcceptedMarker, renderReviewAgainMarker,
+  ticketsNamedBy, useMarkerPrefix,
 } from './markers.js';
+import type { LoopAccount } from './markers.js';
 import type { Repo } from './git.js';
 import type { Comment, Issue, PullCommit, PullRequest, Store } from './github.js';
 import { buildBoard, runsInFlight } from '../console/facts.js';
 import { readPauses } from '../console/pauses.js';
 import type { SnapshotSource } from '../console/snapshot.js';
-import { renderMessage, transition } from './notify.js';
+import { ACCOUNT_OUTAGE, deliver, renderMessage, transition } from './notify.js';
 import type { Messenger } from './notify.js';
 import { limit, namesRuntime, numericLimit, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
 import { loadQueueRules } from './queues.js';
@@ -328,9 +330,17 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   let statusHome: string | undefined;
   let stallAfter = Number.POSITIVE_INFINITY;
   let ctx: PassContext | undefined;
-
+  // Every marker the pass reads must come from the account the loop posts as. Without that
+  // account no marker can be trusted, so the pass reads none, acts on nothing and says why.
+  let account: LoopAccount | undefined;
   try {
-    ctx = await buildContext(deps, options, { slug, passId, startedAt, state, log });
+    account = await resolveLoopAccount(deps.store);
+  } catch (err) {
+    faults.push({ stage: 'setup', kind: 'error', subject: 'loop account', detail: err instanceof Error ? err.message : String(err), evidence: err instanceof Error ? err.message : String(err) });
+  }
+
+  if (account !== undefined) try {
+    ctx = await buildContext(deps, options, { slug, passId, startedAt, state, log, account });
     statusHome = limit(ctx.policy, 'status home').value;
     stallAfter = numericLimit(ctx.policy, 'stalled after passes');
     if (!options.dryRun) await deps.commands.recover();
@@ -350,6 +360,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
         }
         try {
           item.result = await item.act();
+          if (item.result.decided) item.decision = { kind: 'skip', reason: item.decision.detail };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           item.result = {
@@ -455,7 +466,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       // Explanation of the label, never a precondition for it: a comment that cannot be written costs
       // the comment for this pass and no more.
       try {
-        for (const line of await syncStatusComments(ctx.store, known, ctx.base, planned, startedAt, passId)) log(line);
+        for (const line of await syncStatusComments(ctx.store, known, ctx.base, planned, startedAt, passId, account!)) log(line);
       } catch (err) {
         log(`pass ${passId}: status comments not written: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -498,7 +509,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     try {
       const faultLabels = statusHome ? [statusHome] : [];
       const isCompletePass = !options.stages && !stopped;
-      for (const line of await reportFaults(deps.store, next, reportable, passId, at, faultLabels, isCompletePass, (f) => readFault(f, stages, ctx !== undefined, (stage) => ctx !== undefined && configuredStage(ctx, stage)), (probe) => showsRepaired(ctx, probe))) log(line);
+      for (const line of await reportFaults(deps.store, next, reportable, passId, at, faultLabels, isCompletePass, account, (f) => readFault(f, stages, ctx !== undefined, (stage) => ctx !== undefined && configuredStage(ctx, stage)), (probe) => showsRepaired(ctx, probe))) log(line);
     } catch (err) {
       log(`supervisor: could not report faults: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -520,25 +531,16 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       if (ctx && statusHome) {
         tracking = ctx.rules.trackingIssue(ctx.issues, statusHome).number;
         const mention = notice && deps.notify?.mention ? `@${deps.notify.mention} — ${notice}` : undefined;
-        const id = await postStatus(deps.store, tracking, renderStatus(report, next, tracking, mention));
+        const id = await postStatus(deps.store, tracking, renderStatus(report, next, tracking, mention), account!);
         log(`supervisor: status comment ${id} on #${tracking} updated${mention ? `, mentioning @${deps.notify!.mention}` : ''}`);
       }
     } catch (err) {
       log(`supervisor: could not update the status comment: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (notice && deps.notify) {
-      const messenger = deps.notify.messenger;
-      if ('skipped' in messenger) {
-        log(`notification skipped: ${messenger.skipped}`);
-      } else {
-        try {
-          await messenger.send(renderMessage(slug, notice, tracking));
-          log(`notify: sent — ${notice}`);
-        } catch (err) {
-          log(`notify: the message was not sent: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-    }
+    if (notice && deps.notify) await deliver(deps.notify.messenger, renderMessage(slug, notice, tracking), log);
+    // With no account the pass writes nothing on GitHub, so this message is the only word of it.
+    if (account !== undefined) delete next.accountOutageSent;
+    else if (deps.notify && !state.accountOutageSent && await deliver(deps.notify.messenger, renderMessage(slug, ACCOUNT_OUTAGE, undefined), log)) next.accountOutageSent = true;
     writeState(next);
     appendPassLog(slug, `${lines.join('\n')}\n\n`);
   }
@@ -559,6 +561,7 @@ export async function actOnStageItem(deps: PassDeps, stage: StageName, ref: stri
     const lines: string[] = [];
     const ctx = await buildContext(deps, { dryRun: false, stages: [stage] }, {
       slug, passId: newId('act'), startedAt: (deps.now ?? (() => new Date()))(), state: readState(slug), log: (l) => { lines.push(l); deps.log?.(l); },
+      account: await resolveLoopAccount(deps.store),
     });
     const plan = await PLANNERS[stage](ctx);
     const item = plan.items.find((i) => i.ref === ref);
@@ -579,9 +582,18 @@ export class StageRefusal extends Error {
   override readonly name = 'StageRefusal';
 }
 
+/** The login the loop posts as, or an error that says the pass cannot trust any marker without it. */
+async function resolveLoopAccount(store: Store): Promise<LoopAccount> {
+  try {
+    return await store.viewerLogin();
+  } catch (err) {
+    throw new Error(`the GitHub account the loop posts as could not be resolved, so no marker, signature or claim can be trusted and the pass reads none: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function buildContext(
   deps: PassDeps, options: PassOptions,
-  meta: { slug: string; passId: string; startedAt: Date; state: LoopState; log: (line: string) => void },
+  meta: { slug: string; passId: string; startedAt: Date; state: LoopState; log: (line: string) => void; account: LoopAccount },
 ): Promise<PassContext> {
   const { slug } = meta;
   const base = integrationBase(slug);
@@ -596,7 +608,8 @@ async function buildContext(
   const [open, pulls] = await Promise.all([deps.store.listOpenIssues(), deps.store.listOpenPulls()]);
   // The loop's own fault issues are reports to a person, not tickets: shaping or
   // assessing them would have the loop working on its own complaints.
-  const tickets = open.filter((i) => parseFaultMarker(i.body) === undefined);
+  // An issue another account opened is never one of them, whatever it carries.
+  const tickets = open.filter((i) => { const own = loopText(i, meta.account); return !own || parseFaultMarker(own) === undefined; });
   // A ticket whose work merged is done or waiting on a person; working it again
   // would repeat merged work. Only the close step sees it.
   const mergedBy = new Map<number, PullRequest>();
@@ -616,7 +629,6 @@ async function buildContext(
   const comments = new Map<number, Promise<Comment[]>>();
   const commits = new Map<number, Promise<PullCommit[]>>();
   const issueCache = new Map<number, Promise<Issue | undefined>>();
-  let viewer: string | undefined;
   const readiness = new Map<string, Promise<Outcome | undefined>>();
   const readinessAnswers: Array<RuntimeProbe & { outcome: Outcome | undefined }> = [];
   const memo = <K, T>(cache: Map<K, Promise<T>>, n: K, read: () => Promise<T>): Promise<T> => {
@@ -642,9 +654,10 @@ async function buildContext(
     triggerSource: `agentsys-loop:${slug}`,
     stateDir: loopDir(slug),
     comments: (n) => memo(comments, n, () => deps.store.comments(n)),
+    loopComments: async (n) => loopTexts(await memo(comments, n, () => deps.store.comments(n)), meta.account),
     commits: (n) => memo(commits, n, () => deps.store.pullCommits(n)),
     issue: (n) => memo(issueCache, n, () => deps.store.issue(n)),
-    viewerLogin: async () => (viewer ??= await deps.store.viewerLogin()),
+    viewerLogin: () => Promise.resolve(meta.account),
     readiness: (runtime, entry) => memo(readiness, `${runtime}:${entry}`, async () => {
       const outcome = await deps.commands.readiness(runtime, entry);
       readinessAnswers.push({ runtime, entry, outcome });
@@ -692,16 +705,13 @@ async function pinAcceptances(ctx: PassContext): Promise<string[]> {
   for (const pr of ctx.pulls) {
     if (!(pr.labels ?? []).includes(ACCEPT_FINDINGS_LABEL)) continue;
     const head = pr.headRefOid;
-    const comments = await ctx.comments(pr.number);
+    const comments = await ctx.loopComments(pr.number);
     let line = `accepted: PR #${pr.number} findings at ${head.slice(0, 8)}`;
     if (!findingsAcceptedAt(comments, head)) {
-      await ctx.store.createComment(pr.number, [
+      await ctx.store.createComment(pr.number, loopComment({ text: [
         `The findings standing against \`${head.slice(0, 8)}\` are accepted, on the \`${ACCEPT_FINDINGS_LABEL}\` label.`,
         'They no longer hold this pull request back. A push past this head puts it back under review.',
-        '',
-        renderAcceptedMarker(head),
-        `— ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
-      ].join('\n'));
+      ], closing: [renderAcceptedMarker(head)], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}` }));
     } else {
       try {
         await answerOnce(ctx, pr.number, ACCEPT_FINDINGS_LABEL, answerKey('accepted', head),
@@ -758,17 +768,14 @@ async function restartReviews(ctx: PassContext): Promise<string[]> {
     }
     const head = pr.headRefOid;
     const counted = ctx.commands.reviewsRun(ctx.slug, pr.number).length;
-    const standing = newestReviewRestart(await ctx.comments(pr.number));
+    const standing = newestReviewRestart(await ctx.loopComments(pr.number));
     let line = `review-again: PR #${pr.number} reviews restart at ${short(head)}; up to ${rules.reviews} more`;
     // A restart already stands at this count when nothing has been reviewed since it.
     if (standing?.counted !== counted) {
-      await ctx.store.createComment(pr.number, [
+      await ctx.store.createComment(pr.number, loopComment({ text: [
         `Reviews of this pull request start counting again from \`${short(head)}\`, on the \`${REVIEW_AGAIN_LABEL}\` label.`,
         `The loop reviews it up to ${rules.reviews} more times, each once its newest commit is ${rules.quietMinutes} minutes old, and then leaves it for a person again.`,
-        '',
-        renderReviewAgainMarker({ head, counted }),
-        `— ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
-      ].join('\n'));
+      ], closing: [renderReviewAgainMarker({ head, counted })], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}` }));
     } else {
       try {
         await answerOnce(ctx, pr.number, REVIEW_AGAIN_LABEL, answerKey('standing', standing.head, counted),

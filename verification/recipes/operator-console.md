@@ -21,7 +21,8 @@ of stop-lines and tiers by pull request, and Inspect with Freeze as case.
 Run: `npm run --silent build && node --import ./scripts/test-guard/register.mjs --test dist/console/*.test.js dist/ui/server.test.js`
 Proves: the column facts (among them, a pull request at `loop:needs-human` with no review at its head
 under Needs you), derived verdicts, inbox actions, steering proposals, freezing a case, the
-last-snapshot cache, and the server's loopback bind, one-time token and session rules.
+last-snapshot cache, that markers another account wrote place, show and judge nothing, and the
+server's loopback bind, one-time token and session rules.
 
 ### board
 Run: `npm run --silent build && npx playwright test ui-tests/console.spec.ts`

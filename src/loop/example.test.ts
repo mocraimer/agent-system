@@ -1,3 +1,4 @@
+import { signedReviewMarker } from './testkit.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -7,7 +8,6 @@ import { writeFloor } from '../core/floor.js';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { FIXTURE_QUEUE_MODULES } from '../console/testkit.js';
-import { renderReviewMarker } from './markers.js';
 import { runPass } from './pass.js';
 import { loadQueueRules } from './queues.js';
 import { completed, FakeCommands, FakeRepo, FakeStore, outputFileIn, SHA } from './testkit.js';
@@ -36,12 +36,12 @@ function exampleStore(): { store: FakeStore; repo: FakeRepo } {
   store.addIssue({ number: 30, labels: ['shaped', 'auto', 'type:bug', 'effort:launch'] });
   const fixHead = SHA('head-30');
   const pr = store.addPull({ number: 30, headRefOid: fixHead });
-  store.addComment(30, `1. [high] the list loses its scroll position\n${renderReviewMarker({
+  store.addComment(30, `1. [high] the list loses its scroll position\n${signedReviewMarker({
     sha: fixHead, findings: 1, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update(pr.body).digest('hex'),
   })}`);
   store.addIssue({ number: 70, labels: ['shaped', 'auto', 'type:docs', 'effort:launch'] });
   store.closedPulls.push({
-    number: 700, title: 'docs: the reading list', headRefName: 'ticket/70', headRefOid: SHA('m700'), baseRefName: 'dev', isDraft: false,
+    number: 700, title: 'docs: the reading list', headRefName: 'ticket/70', sameRepo: true, headRefOid: SHA('m700'), baseRefName: 'dev', isDraft: false,
     body: '', author: 'p', labels: [], state: 'MERGED', mergedAt: '2026-09-18T10:00:00Z', mergeCommit: SHA('merge700'),
   });
   return { store, repo: new FakeRepo(EXAMPLE_STORE_CONFIG, { 'origin/ticket/30': fixHead }) };

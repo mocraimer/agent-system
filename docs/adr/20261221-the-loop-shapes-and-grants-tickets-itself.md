@@ -35,6 +35,11 @@ and then that agent-system's own loop does so too, with one label for "a person 
   `loop:needs-human` is added; a person answering and removing it gets a full reshape. Two reviews with no
   usable verdict also go to a person.
 - The loop never removes `shaped`, `auto` or `loop:needs-human` from a ticket.
+- The proposal is written for the last time before the labels go on, so `shaped` accepts what is there
+  (20261222-a-grant-covers-the-text-the-person-read). A pass that stopped in between is one whose ticket never
+  had either label, by GitHub's history, and the review runs once more.
+- A label a person took off is never put back while the body is the same
+  (20261222-a-grant-covers-the-text-the-person-read).
 - Where the store opts in, the sweep takes a granted ticket whether or not it carries an effort label;
   at `none` the effort filter still applies.
 - SmartCaptions and agent-system both set `shape grants | auto`. Merging stays the owner's, and the

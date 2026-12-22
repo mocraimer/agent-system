@@ -6,6 +6,7 @@ import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js'
 import type { Repo } from './git.js';
 import type { Comment, Issue, PullCommit, PullRequest, Store } from './github.js';
 import type { StatusLabel } from './labels.js';
+import type { LoopAccount, LoopText } from './markers.js';
 import type { LoopPolicy, ResolvedStopLine, Rung } from './policy.js';
 import type { QueueRules } from './queues.js';
 import type { BlockCause } from './causes.js';
@@ -94,6 +95,8 @@ export interface ActResult extends HeldBy {
   /** What blocked each option the item tried, keyed for the stall rule. */
   causes?: BlockCause[];
   faults?: Fault[];
+  /** A person decided the item while a run worked on it: nothing is left to do, so the pass reads it as skipped. */
+  decided?: true;
 }
 
 /**
@@ -135,6 +138,8 @@ export interface OperatorAsk {
   comment?: number;
   /** Set where the reason cannot change, so the label is taken back with the answer rather than left standing. */
   final?: boolean;
+  /** Why the label itself carries nothing out, answered even where the item goes on to do other work. */
+  declined?: string;
 }
 
 export interface Item {
@@ -158,6 +163,8 @@ export interface StagePlan {
   faults: Fault[];
   /** Pull requests the stage failed on before it could say anything about them. */
   unplanned?: number[];
+  /** Items the stage held back because it could not read something about them, by ref. */
+  unread?: string[];
 }
 
 /** The coordinator paths a pass uses, injectable so a test drives them with fakes. */
@@ -249,10 +256,15 @@ export interface PassContext {
   stateDir: string;
   /** Memoised reads, so two stages asking about the same item cost one call. */
   comments(number: number): Promise<Comment[]>;
+  /** The comments the loop's account wrote, the only ones whose markers the loop reads. */
+  loopComments(number: number): Promise<Array<LoopText<Comment>>>;
   commits(number: number): Promise<PullCommit[]>;
   issue(number: number): Promise<Issue | undefined>;
-  /** The account the loop writes as, read once per pass. */
-  viewerLogin(): Promise<string>;
+  /**
+   * The account the loop writes as, read once per pass. Only text it wrote counts as the loop's:
+   * a marker, signature or claim from any other account is never read.
+   */
+  viewerLogin(): Promise<LoopAccount>;
   /** Whether a runtime can start for this kind of entry. */
   readiness(runtime: RuntimeId, entry: RuntimeProbe['entry']): Promise<Outcome | undefined>;
   /** Every readiness answer this pass has had, in the order it came; no outcome means ready. */

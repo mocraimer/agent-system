@@ -1,3 +1,4 @@
+import { signedReviewMarker } from './testkit.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -13,7 +14,6 @@ import { getRun, saveRun } from '../core/run.js';
 import { getScorecard, saveScorecard, scorecardFromRun } from '../eval/scorecard.js';
 import { FakeStore, SHA } from './testkit.js';
 import { coordinatorCommands } from './pass.js';
-import { renderReviewMarker } from './markers.js';
 import { attestDelivery } from './attest.js';
 
 let box: Sandbox;
@@ -54,7 +54,7 @@ function fixture(stage: 'fix' | 'sweep', options: { taskId?: string; attempt?: n
   saveRun(run);
   saveScorecard(scorecardFromRun(run, { repo: REPO, workClass: `loop-${stage}`, workflowVersion: 'test', loop: run.loop! }));
   const pr = store.addPull({ number: stage === 'fix' ? 40 : 41, headRefName: 'ticket/12', headRefOid: HEAD, baseRefName: 'dev', body: 'after' });
-  const reviewId = stage === 'fix' ? store.addComment(40, renderReviewMarker({ sha: HEAD, findings: 1, independent: true, reviewer: 'fixture' })).id : undefined;
+  const reviewId = stage === 'fix' ? store.addComment(40, signedReviewMarker({ sha: HEAD, findings: 1, independent: true, reviewer: 'fixture' })).id : undefined;
   return { store, run, pr, reviewId };
 }
 
@@ -84,7 +84,7 @@ test('fix description-only delivery is explicitly attributed to one run and curr
 
 test('a review posted during the fix is still older than the later operator attestation', async () => {
   const { store, run } = fixture('fix');
-  const intervening = store.addComment(40, renderReviewMarker({ sha: HEAD, findings: 0, independent: true, reviewer: 'concurrent' }));
+  const intervening = store.addComment(40, signedReviewMarker({ sha: HEAD, findings: 0, independent: true, reviewer: 'concurrent' }));
   const entry = await attestDelivery(OPERATOR, store, args(run.id, 40, HEAD, hash('after')));
   assert.equal(entry.reviewCommentAtDispatch, 91);
   assert.equal(entry.reviewCommentAtAttestation, intervening.id);
@@ -192,7 +192,7 @@ test('CLI attests through its read-only GitHub store without starting a model', 
   mkdirSync(bin);
   const gh = join(bin, 'gh');
   // Only a PR read is supported: any GitHub write or provider path fails.
-  writeFileSync(gh, `#!/usr/bin/env node\nconst command = process.argv.slice(2).join(' ');\nif (command.startsWith('pr list --repo ${REPO} --head ticket/12 --state all')) {\n  process.stdout.write(${JSON.stringify(JSON.stringify([pr]))});\n} else if (command.startsWith('api repos/${REPO}/issues/40/comments --paginate')) {\n  process.stdout.write('');\n} else { process.stderr.write('unexpected gh call'); process.exit(2); }\n`);
+  writeFileSync(gh, `#!/usr/bin/env node\nconst command = process.argv.slice(2).join(' ');\nif (command.startsWith('pr list --repo ${REPO} --head ticket/12 --state all')) {\n  process.stdout.write(${JSON.stringify(JSON.stringify([{ ...pr, isCrossRepository: false }]))});\n} else if (command.startsWith('api graphql --paginate') && command.includes('number=40')) {\n  process.stdout.write('');\n} else if (command === 'api user --jq .login') {\n  process.stdout.write('operator\\n');\n} else { process.stderr.write('unexpected gh call'); process.exit(2); }\n`);
   chmodSync(gh, 0o755);
   const cli = join(dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'main.js');
   const { stdout } = await promisify(execFile)(process.execPath, [cli,
@@ -218,4 +218,17 @@ test('attesting an earlier attempt never credits a later attempt or changes its 
     'historical attestation remains on the task without claiming the later run delivered it');
   assert.deepEqual(coordinatorCommands().attestedDescription(REPO, 40, HEAD),
     { bodyDigest: hash('after'), reviewCommentAtAttestation: reviewId, round: 2 });
+});
+
+test('a review marker another account wrote is not recorded as the review standing at attestation', async () => {
+  const { store, run, reviewId } = fixture('fix');
+  store.addComment(40, signedReviewMarker({ sha: HEAD, findings: 0, independent: true, reviewer: 'forged' }), 'intruder');
+  const entry = await attestDelivery(OPERATOR, store, args(run.id, 40, HEAD, hash('after')));
+  assert.equal(entry?.reviewCommentAtAttestation, reviewId);
+});
+
+test('a pull request from a fork is never a run\'s delivery, whatever its branch is called', async () => {
+  const { store, run, pr } = fixture('sweep');
+  pr.sameRepo = false;
+  await assert.rejects(attestDelivery(OPERATOR, store, args(run.id, 41, HEAD)), /not currently open at ticket\/12/);
 });

@@ -1,3 +1,4 @@
+import { signedReviewMarker } from './testkit.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { OPERATOR, sandbox } from '../core/testkit.js';
 import { getScorecard } from '../eval/scorecard.js';
 import { worktreeDir } from './context.js';
 import { GitRepo } from './git.js';
-import { renderReviewMarker } from './markers.js';
+import { loopTexts, } from './markers.js';
 import { coordinatorCommands } from './pass.js';
 import { attestDelivery } from './attest.js';
 import { parseStoreConfig } from './policy.js';
@@ -40,7 +41,7 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
   store.addIssue({ number: 1, labels: [] });
   store.addPull({ number: 1, headRefOid: head, body: 'old description' });
   store.branchHeads.set('ticket/1', head);
-  store.addComment(1, renderReviewMarker({ sha: head, findings: 1, independent: true, reviewer: 'fixture',
+  store.addComment(1, signedReviewMarker({ sha: head, findings: 1, independent: true, reviewer: 'fixture',
     bodyDigest: createHash('sha256').update(store.pulls[0]!.body).digest('hex') }));
   let calls = 0;
   let entered!: () => void;
@@ -77,7 +78,8 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
     policy: parseStoreConfig(fixtureStoreConfig({ defaultRung: 4 })), rules: fixtureRules(), repo: new GitRepo(target), store,
     commands: coordinatorCommands(() => adapter), issues: store.issues, merged: [], pulls: store.pulls,
     triggerSource, stateDir: join(box.root, 'controller', '.state', 'loop'),
-    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(), forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
+    viewerLogin: () => store.viewerLogin(), comments: (n) => store.comments(n), loopComments: async (n) => loopTexts(await store.comments(n), store.account), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
+    forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
   };
   let worker: string | undefined;
   try {
@@ -194,7 +196,7 @@ it('real sweep dispatch retains no-PR-at-dispatch evidence and only attests the 
     rules: fixtureRules(), repo: new GitRepo(target), store, commands: coordinatorCommands(() => adapter),
     issues: store.issues, merged: [], pulls: store.pulls, triggerSource,
     stateDir: join(box.root, 'controller', '.state', 'loop'),
-    comments: (n) => store.comments(n), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n), viewerLogin: () => store.viewerLogin(),
+    viewerLogin: () => store.viewerLogin(), comments: (n) => store.comments(n), loopComments: async (n) => loopTexts(await store.comments(n), store.account), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
     forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
   };
   try {

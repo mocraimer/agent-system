@@ -8,8 +8,9 @@ import {
 import type { Unavailable } from '../context.js';
 import type { Comment, PullCommit, PullRequest, PullReview, StoreReader } from '../github.js';
 import {
-  LOOP_SIGNATURE, markerAt, newestReview, newestReviewRestart, parseFixMarkers, parseReviewMarkers, renderReviewMarker, reviewMatchesBody,
+  isReviewFinding, LOOP_SIGNATURE, loopTexts, markerAt, newestReview, newestReviewRestart, parseFixMarkers, parseReviewMarkers, renderReviewMarker, reviewMatchesBody, wroteIt,
 } from '../markers.js';
+import type { LoopAccount, LoopText } from '../markers.js';
 import type { Family, LoopPolicy, ReviewTier } from '../policy.js';
 import { familyOf, optionalNumericLimit, reviewTiersFor, rung, tierLabel } from '../policy.js';
 import { reviewPrompt } from '../prompts.js';
@@ -80,7 +81,7 @@ const minutes = (ms: number): number => Math.ceil(ms / 60_000);
  * newest commit to be old enough that a review has a head to settle on.
  */
 async function outsideHold(
-  ctx: PassContext, pr: PullRequest, comments: readonly Comment[], rules: OutsideReviewRules,
+  ctx: PassContext, pr: PullRequest, comments: ReadonlyArray<LoopText<Comment>>, rules: OutsideReviewRules,
 ): Promise<{ reason: string; owner: StatusLabel } | undefined> {
   const head = pr.headRefOid.toLowerCase();
   const digest = createHash('sha256').update(pr.body).digest('hex');
@@ -154,17 +155,11 @@ const independentOf = (tier: ReviewTier, author: Family): boolean => familyOf(ti
 /** Independent rows first, in the table's order; the author's family only after all of them. */
 const independentFirst = (tiers: ReviewTier[], author: Family): ReviewTier[] =>
   [...tiers.filter((t) => independentOf(t, author)), ...tiers.filter((t) => !independentOf(t, author))];
-const REVIEW_PR_MARKER = /<!--\s*manifest-dev:review-pr(?:\s|--)/;
-const JUDGMENT_MARKER = /<!--\s*manifest-dev:review-pr\s+judgment(?:\s|--)/;
 
 async function verifiedFindingCount(ctx: PassContext, pr: PullRequest): Promise<number> {
-  const threads = await ctx.store.reviewThreads(pr.number);
-  return threads.filter((thread) => !thread.resolved && thread.comments.some((comment) => {
-    // Judgment questions are non-blocking in review-pr and must not trigger a fix.
-    if (JUDGMENT_MARKER.test(comment.body)) return false;
-    if (!REVIEW_PR_MARKER.test(comment.body)) return false;
-    return true;
-  })).length;
+  const [threads, account] = [await ctx.store.reviewThreads(pr.number), await ctx.viewerLogin()];
+  // The review run posts under the loop's account; a thread anyone else dressed as its finding is not one.
+  return threads.filter((thread) => !thread.resolved && loopTexts(thread.comments, account).some(isReviewFinding)).length;
 }
 
 /**
@@ -194,13 +189,13 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
     if (pr.isDraft) { skip('draft', STATUS_SKIPPED); return; }
     if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`, STATUS_READY); return; }
 
-    const comments = await ctx.comments(pr.number);
+    const comments = await ctx.loopComments(pr.number);
     const newest = newestReview(comments);
     const head = pr.headRefOid;
-    const reviewAt = comments.findLastIndex((c) => parseReviewMarkers(c.body).length > 0);
+    const reviewAt = comments.findLastIndex((c) => parseReviewMarkers(c).length > 0);
     // A fix round that answered at this head without changing code comes after the
     // review it answered; that review is then redone, with the answer in hand.
-    const answeredAt = comments.findLastIndex((c) => parseFixMarkers(c.body)
+    const answeredAt = comments.findLastIndex((c) => parseFixMarkers(c)
       .some((m) => m.from === m.to && head.toLowerCase().startsWith(m.to.toLowerCase())));
     const answeredWithoutCode = answeredAt > reviewAt && reviewAt >= 0;
     const needsFreshReview = !reviewMatchesBody(newest, pr.body, true) || answeredWithoutCode;
@@ -236,7 +231,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
       // run, and records the comment it posted. One that states independent=no and
       // is not in that record was written by something else, which is what the rule
       // forbids. A review from before independence was recorded states nothing.
-      const reviewComment = [...comments].reverse().find((c) => parseReviewMarkers(c.body).length > 0);
+      const reviewComment = [...comments].reverse().find((c) => parseReviewMarkers(c).length > 0);
       const byLoop = reviewComment !== undefined && ctx.commands.wroteComment(reviewComment.id);
       if (newest.stated && !byLoop) {
         plan.faults.push({
@@ -390,9 +385,9 @@ const POSTED_WITHIN_MS = 5 * 60_000;
  * head, while the run was going or shortly after. The loop writes as its operator, so a review the
  * operator submits by hand at that head inside that window looks the same.
  */
-const postedBy = (run: RetainedReview, login: string, head: string) => (r: PullReview): boolean => {
+const postedBy = (run: RetainedReview, login: LoopAccount, head: string) => (r: PullReview): boolean => {
   const at = Date.parse(r.submittedAt ?? ''); // not a number while unsubmitted, which fails both bounds
-  return r.author === login && r.commitId.toLowerCase() === head
+  return wroteIt(r, login) && r.commitId.toLowerCase() === head
     && at >= Date.parse(run.startedAt) && at <= Date.parse(run.endedAt) + POSTED_WITHIN_MS;
 };
 
@@ -411,7 +406,7 @@ async function retainedResult(ctx: PassContext, pr: PullRequest, tiers: ReviewTi
   });
   if (finished.length === 0) return { kind: 'none' };
   const said = `run ${finished[0]!.run.runId} finished a review at ${short(head)}, but`;
-  let login: string;
+  let login: LoopAccount;
   let reviews: PullReview[];
   try {
     login = await ctx.viewerLogin();
@@ -425,12 +420,17 @@ async function retainedResult(ctx: PassContext, pr: PullRequest, tiers: ReviewTi
     : { kind: 'unrecorded', reason: `${said} no review ${login} submitted at that head during the run is on the pull request, so its result is not recorded` };
 }
 
+/** Whether the pull request is still open at the head and description a review was given. Asked by number: a branch lookup leaves forks out. */
+async function stillAsReviewed(ctx: PassContext, pr: PullRequest, was: { head: string; body: string }): Promise<boolean> {
+  const live = await ctx.store.pull(pr.number);
+  return live.state === 'OPEN' && live.headRefOid === was.head && live.body === was.body;
+}
+
 async function adoptReview(
   ctx: PassContext, pr: PullRequest, planned: { head: string; body: string }, family: Family, run: RetainedReview, review: ReviewResult,
   workType: string, stopLine: number,
 ): Promise<ActResult> {
-  const live = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
-  if (live?.headRefOid !== planned.head || live.body !== planned.body) {
+  if (!await stillAsReviewed(ctx, pr, planned)) {
     return { produced: false, summary: 'PR changed before the retained review was recorded', blocked: 'description or head changed; review the current PR in a new pass',
       causes: [stageCause('the pull request changed before its retained review was recorded', run)] };
   }
@@ -490,8 +490,7 @@ async function recordResult(ctx: PassContext, pr: PullRequest, r: Recording): Pr
       };
     }
   }
-  const live = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
-  if (live?.headRefOid !== head || live.body !== r.body) {
+  if (!await stillAsReviewed(ctx, pr, r)) {
     return { produced: false, summary: 'PR changed during review', blocked: 'description or head changed; the review result was not recorded',
       causes: [...passedOver(r.before), stageCause('the pull request changed while its review ran', r)], faults };
   }
@@ -507,7 +506,7 @@ async function recordResult(ctx: PassContext, pr: PullRequest, r: Recording): Pr
       stopLine: r.stopLine, fixRung: rung(ctx.policy, 'clean').number, mergeRung: rung(ctx.policy, 'dev').number,
     }),
     marker: renderReviewMarker({ sha: head, findings, independent: r.independent, reviewer, bodyDigest: digestOf(r.body) }),
-    signature: `— ${reviewer} on ${r.runtime}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
+    signature: `${reviewer} on ${r.runtime}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
   });
   const commentId = await ctx.store.createComment(pr.number, body);
 
@@ -544,8 +543,7 @@ async function reviewOne(
   const body = pr.body;
   const bodyDigest = digestOf(body);
   const unchanged = async (): Promise<boolean> => {
-    const live = (await ctx.store.pullsFromHead(pr.headRefName)).find((p) => p.number === pr.number && p.state === 'OPEN');
-    return live?.headRefOid === head && live.body === body;
+    return stillAsReviewed(ctx, pr, { head, body });
   };
   const dir = worktreeDir(ctx, `review-${pr.number}`);
   await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`, ctx.base]);

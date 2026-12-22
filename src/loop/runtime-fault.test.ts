@@ -8,9 +8,8 @@ import type { Sandbox } from '../core/testkit.js';
 import { PiAdapter } from '../adapters/pi.js';
 import { runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
-import { FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, SHA, fixtureRules } from './testkit.js';
+import { FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, SHA, fixtureRules, signedReviewMarker } from './testkit.js';
 import { writeFloor } from '../core/floor.js';
-import { renderReviewMarker } from './markers.js';
 
 // The recorded stderr of a Pi whose extension failed to load (plugin path shortened).
 const CAUSE = 'Error: Failed to load extension "<pi-plugins>/packages/extensions/btw/index.ts": Failed to load extension: @example/pi-btw requires Pi 1.0.0 or newer; running Pi is 0.99.2.';
@@ -74,7 +73,7 @@ function setup(claudeCanReview: boolean, staysUp = false) {
 /** The loop's own fallback review of PR #20 at its head, by the author's model family. */
 function reviewedBySameFamily(store: FakeStore, commands: FakeCommands): void {
   const bodyDigest = createHash('sha256').update(store.pulls[0]!.body).digest('hex');
-  const comment = store.addComment(20, `x\n${renderReviewMarker({ sha: SHA('runtime-fault'), findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest })}`);
+  const comment = store.addComment(20, `x\n${signedReviewMarker({ sha: SHA('runtime-fault'), findings: 0, independent: false, reviewer: 'model-same·high', bodyDigest })}`);
   commands.loops.push({ taskId: 'earlier-review', record: { wrote: `comment ${comment.id}` } });
 }
 

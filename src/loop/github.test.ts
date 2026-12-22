@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { PiAdapter } from '../adapters/pi.js';
 import { GhStore } from './github.js';
 import { NEEDS_HUMAN_LABEL, onPull, onTicket, STATUS_READY } from './labels.js';
+import { loopComment } from './markers.js';
 
 /** Exercise the production gh subprocess boundary without a network or login. */
 describe('complete workflow history for an exact branch and commit', () => {
@@ -244,11 +245,13 @@ for (const page of data.pages) process.stdout.write(spawnSync('/usr/bin/jq', ['-
     const store = new GhStore('owner/repo');
     respond([{ login: 'operator' }]);
     assert.equal(await store.viewerLogin(), 'operator');
+    assert.deepEqual(calls().at(-1), ['api', 'user', '--jq', '.login']);
     respond([{ login: 'another' }]);
     assert.equal(await store.viewerLogin(), 'another', 'the store outlives a pass, so it remembers no account');
     respond([]);
     await assert.rejects(() => store.viewerLogin(), /named no login/);
     respond([], 'HTTP 502');
+    await assert.rejects(() => store.viewerLogin(), /HTTP 502/);
     await assert.rejects(() => new GhStore('owner/repo').pullReviews(7), /HTTP 502/);
   });
 
@@ -296,7 +299,7 @@ process.stdout.write('7');
 
   it('names no home directory in any comment, issue or pull request, and keeps the rest of the line word for word', async () => {
     const store = new GhStore('owner/repo');
-    const body = `Pi exited at startup: ${line('/home/operator')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is /home/operator.`;
+    const body = loopComment({ text: `Pi exited at startup: ${line('/home/operator')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is /home/operator.` });
     const published = `Pi exited at startup: ${line('~')}\n/home/operator-2/x and /srv/home/operator/y are other places.\nIt is ~.`;
     for (const write of [
       () => store.createComment(1, body), () => store.updateComment(1, body),
@@ -317,7 +320,168 @@ process.stdout.write('7');
 
   it('covers the path of a skill that Pi does not have on disk', async () => {
     const missing = await new PiAdapter('pi', join(homedir(), '.pi/agent/git/manifest-dev')).checkReadiness('review-pr');
-    await new GhStore('owner/repo').createComment(1, missing!.summary);
+    await new GhStore('owner/repo').createComment(1, loopComment({ text: missing!.summary }));
     assert.match(sent(), /skill at ~\/\.pi\/agent\/git\/manifest-dev\/.*SKILL\.md\.$/);
+  });
+});
+
+describe('who wrote what the loop reads', () => {
+  let dir: string;
+  let originalPath: string | undefined;
+  const answer = (stdout: string, code = 0) => writeFileSync(join(dir, 'bin', 'gh'),
+    `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(join(dir, 'args.json'))}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code};\n`, { mode: 0o700 });
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-author-'));
+    mkdirSync(join(dir, 'bin'));
+    originalPath = process.env['PATH'];
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+  });
+
+  afterEach(() => {
+    if (originalPath === undefined) delete process.env['PATH']; else process.env['PATH'] = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports a gh that ends without reading its input as a failed call, not a crash of the process', async () => {
+    writeFileSync(join(dir, 'bin', 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    await assert.rejects(() => new GhStore('owner/repo').createComment(7, loopComment({ text: 'x'.repeat(1_000_000) })), /exited 1/);
+  });
+
+  const node = (over: object = {}) => ({
+    databaseId: 9, body: 'b', author: { __typename: 'User', login: 'octocat' }, authorAssociation: 'NONE', editor: null, lastEditedAt: null, createdAt: 'T', ...over,
+  });
+  /** What each way of writing or editing a comment reads as. */
+  const WRITERS: Array<[object, object]> = [
+    [{}, { author: 'octocat' }],
+    [{ lastEditedAt: 'T', editor: { __typename: 'User', login: 'intruder' } }, { author: 'octocat', editedBy: 'intruder' }],
+    [{ lastEditedAt: 'T', editor: { __typename: 'User', login: 'octocat' } }, { author: 'octocat', editedBy: 'octocat' }],
+    [{ lastEditedAt: 'T', editor: null }, { author: 'octocat', editedBy: '' }],
+    [{ author: { __typename: 'Bot', login: 'octocat' } }, { author: 'octocat[bot]' }],
+    [{ lastEditedAt: 'T', editor: { __typename: 'Bot', login: 'octocat' } }, { author: 'octocat', editedBy: 'octocat[bot]' }],
+  ];
+
+  it('reads who last edited each comment in the one paged query, and tells an app from an account of the same name', async () => {
+    answer(WRITERS.map(([over]) => JSON.stringify(node(over))).join('\n'));
+    assert.deepEqual(await new GhStore('owner/repo').comments(7), WRITERS.map(([over, read]) => ({ id: 9, body: 'b', createdAt: 'T', trusted: false, ...read, ...(node(over)['lastEditedAt'] ? { editedAt: node(over)['lastEditedAt'] } : {}) })));
+    const args = (JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')) as string[]).join(' ');
+    assert.match(args, /^api graphql --paginate /);
+    assert.match(args, /comments\(first:100,after:\$endCursor\)/);
+    answer(['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', undefined].map((authorAssociation) => JSON.stringify(node({ authorAssociation }))).join('\n'));
+    assert.deepEqual((await new GhStore('owner/repo').comments(7)).map((c) => c.trusted), [true, true, true, false, false]);
+    assert.match(args, /\bauthorAssociation\b/);
+  });
+
+  it('reads the same of review-thread comments', async () => {
+    answer(JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [{ isResolved: false, comments: { nodes: WRITERS.map(([over]) => node(over)) } }] } } } } }));
+    assert.deepEqual((await new GhStore('owner/repo').reviewThreads(7))[0]!.comments, WRITERS.map(([, read]) => ({ body: 'b', ...read })));
+  });
+
+  it('carries the author of each open issue and review-thread comment, and leaves it out where the account is gone', async () => {
+    answer(JSON.stringify([{ number: 1, title: 't', state: 'OPEN', updatedAt: 't', labels: [], assignees: [], body: '', author: { login: 'octocat' } }]));
+    assert.equal((await new GhStore('owner/repo').listOpenIssues())[0]!.author, 'octocat');
+    const thread = (author: unknown) => ({ isResolved: false, comments: { nodes: [{ body: 'b', author, commit: null }] } });
+    answer(JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread({ login: 'octocat' }), thread(null)] } } } } }));
+    const threads = await new GhStore('owner/repo').reviewThreads(7);
+    assert.deepEqual(threads.map((t) => t.comments), [[{ body: 'b', author: 'octocat' }], [{ body: 'b' }]]);
+  });
+});
+
+// Holds the decision in docs/adr/20261222-a-grant-covers-the-text-the-person-read.md.
+describe('who changed a ticket since it was granted', () => {
+  let dir: string;
+  let originalPath: string | undefined;
+  const args = (): string => (JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')) as string[]).join(' ');
+  const answer = (stdout: string, error = '') => writeFileSync(join(dir, 'bin', 'gh'),
+    `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(join(dir, 'args.json'))}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(${JSON.stringify(stdout)}); process.stderr.write(${JSON.stringify(error)}); process.exitCode = ${error ? 1 : 0};\n`, { mode: 0o700 });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-granted-'));
+    mkdirSync(join(dir, 'bin'));
+    originalPath = process.env['PATH'];
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+  });
+  afterEach(() => {
+    if (originalPath === undefined) delete process.env['PATH']; else process.env['PATH'] = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const raw = { number: 20, title: 't', body: 'b', labels: { nodes: [{ name: 'auto' }] }, createdAt: 'T1', lastEditedAt: 'T3',
+    authorAssociation: 'MEMBER', author: { __typename: 'User', login: 'octocat' },
+    userContentEdits: { pageInfo: { hasNextPage: false }, nodes: [{ editedAt: 'T3', editor: null }] },
+    timelineItems: { nodes: [{ __typename: 'LabeledEvent', createdAt: 'T2', actor: { __typename: 'User', login: 'octocat' }, label: { name: 'auto' } }] } };
+  const read = { number: 20, title: 't', body: 'b', labels: ['auto'], createdAt: 'T1', openedBy: 'octocat', openedByCollaborator: true, renames: [], edits: [{ at: 'T3', editor: 'ghost' }],
+    events: [{ type: 'labeled', label: 'auto', actor: 'octocat', at: 'T2' }] };
+
+  it('reads the text and the history of every granted ticket in one paged query, with the newest edits first', async () => {
+    answer(`${JSON.stringify(raw)}\n${JSON.stringify({ ...raw, number: 21 })}\n`);
+    assert.deepEqual(await new GhStore('owner/repo').grantedTickets(), [read, { ...read, number: 21 }]);
+    assert.match(args(), /^api graphql --paginate .*label=auto .*states:OPEN,labels:\[\$label\]/);
+    assert.match(args(), /userContentEdits\(first: 50\)/, 'GitHub lists edits newest first, so the last ones are the oldest');
+    assert.match(args(), /authorAssociation author \{ __typename login \}/);
+    assert.match(args(), /timelineItems\(last: 100, .*RENAMED_TITLE_EVENT/);
+    answer('', 'HTTP 502');
+    await assert.rejects(new GhStore('owner/repo').grantedTickets(), /HTTP 502/);
+  });
+
+  it('reads one ticket, tells a missing one from a failed read, and never takes an empty answer for unchanged', async () => {
+    answer(JSON.stringify(raw));
+    assert.deepEqual(await new GhStore('owner/repo').ticketText(20), read);
+    answer('', 'gh: Could not resolve to an Issue with the number of 20.');
+    assert.equal(await new GhStore('owner/repo').ticketText(20), undefined);
+    answer('', 'HTTP 502');
+    await assert.rejects(new GhStore('owner/repo').ticketText(20), /HTTP 502/);
+    answer('null');
+    await assert.rejects(new GhStore('owner/repo').ticketText(20), /without issue #20/);
+  });
+});
+
+// Holds the decision in docs/adr/20261221-only-the-loops-account-speaks-for-the-loop.md.
+describe('which pull requests come from this repository', () => {
+  let dir: string;
+  let originalPath: string | undefined;
+  const calls = (): string[] => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n');
+  const answer = (stdout: string) => writeFileSync(join(dir, 'bin', 'gh'),
+    `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(join(dir, 'calls'))}, process.argv.slice(2).join(' ') + '\\n');\nprocess.stdout.write(${JSON.stringify(stdout)});\n`, { mode: 0o700 });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-forks-'));
+    mkdirSync(join(dir, 'bin'));
+    originalPath = process.env['PATH'];
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+  });
+  afterEach(() => {
+    if (originalPath === undefined) delete process.env['PATH']; else process.env['PATH'] = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const listed = (number: number, over: object = {}) => ({ number, headRefName: 'ticket/20', state: 'OPEN', ...over });
+
+  it('asks GitHub whether the branch is in a fork, and takes no answer as a fork', async () => {
+    answer(JSON.stringify([listed(1, { isCrossRepository: false }), listed(2, { isCrossRepository: true }), listed(3), listed(4, { isCrossRepository: null })]));
+    assert.deepEqual((await new GhStore('owner/repo').listOpenPulls()).map((p) => p.sameRepo), [true, false, false, false]);
+    assert.match(calls()[0]!, /isCrossRepository/);
+  });
+
+  it('looks a branch up as this repository\'s, so a fork\'s branch of the same name is not returned, and does not crowd it out unsaid', async () => {
+    answer(JSON.stringify([listed(1, { isCrossRepository: false }), listed(2, { isCrossRepository: true }), listed(3)]));
+    assert.deepEqual((await new GhStore('owner/repo').pullsFromHead('ticket/20')).map((p) => p.number), [1]);
+    assert.deepEqual((await new GhStore('owner/repo').openPulls('main', 'ticket/20')).map((p) => p.number), [1]);
+    answer(JSON.stringify(Array.from({ length: 1000 }, (_, i) => listed(i + 1, { isCrossRepository: true }))));
+    await assert.rejects(new GhStore('owner/repo').pullsFromHead('ticket/20'), /may be invisible/);
+    await assert.rejects(new GhStore('owner/repo').openPulls('main', 'ticket/20'), /may be invisible/);
+  });
+
+  it('leaves forks out of the merged pull requests of one head, and keeps them among all of them', async () => {
+    answer(JSON.stringify([listed(1, { isCrossRepository: false }), listed(2, { isCrossRepository: true })]));
+    assert.deepEqual((await new GhStore('owner/repo').mergedPulls('main', 'dev')).map((p) => p.number), [1]);
+    assert.deepEqual((await new GhStore('owner/repo').mergedPulls('dev')).map((p) => p.number), [1, 2]);
+  });
+
+  it('refuses to merge a fork\'s pull request, whatever the stage believed', async () => {
+    for (const isCrossRepository of [true, undefined]) {
+      answer(JSON.stringify({ baseRefName: 'dev', isCrossRepository }));
+      await assert.rejects(new GhStore('owner/repo').mergePull(2, 'h', { into: 'dev', never: 'main' }), /Refusing to merge PR #2: its branch is in a fork/);
+    }
+    assert.equal(calls().some((c) => c.startsWith('pr merge')), false);
+    answer(JSON.stringify({ baseRefName: 'dev', isCrossRepository: false }));
+    await new GhStore('owner/repo').mergePull(2, 'h', { into: 'dev', never: 'main' });
+    assert.equal(calls().some((c) => c.startsWith('pr merge 2')), true);
   });
 });

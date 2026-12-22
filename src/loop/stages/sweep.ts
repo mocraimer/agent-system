@@ -1,5 +1,9 @@
+import { AUTO_LABEL } from '../labels.js';
+import { grantStanding, UNREAD, unreadFault } from '../grant.js';
+import type { TicketText } from '../grant.js';
+import { isClaimText, loopComment } from '../markers.js';
 import { randomUUID } from 'node:crypto';
-import { chooseOption, howToSettle, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, whyNot, worktreeDir } from '../context.js';
+import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
@@ -7,6 +11,7 @@ import { resolveStopLine, rung, shapeGrants, stageOptions } from '../policy.js';
 import { sweepPrompt } from '../prompts.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 import type { Issue } from '../github.js';
+import { acceptedShape } from './shape.js';
 
 const ESCALATED_LABEL = 'escalated';
 
@@ -18,6 +23,7 @@ interface Candidate {
   item: Item;
   recovering: boolean;
   claimId?: number;
+  shape?: string;
 }
 
 /**
@@ -26,7 +32,8 @@ interface Candidate {
  * The loop selects — recovery first, then the oldest ready ticket, as the store
  * configuration says — and writes the claim comment before any work starts. The
  * run itself is `run-ticket` on the sweep tier, in a worktree of the base branch,
- * dispatched through the coordinator. One ticket per pass.
+ * dispatched through the coordinator. One ticket per pass. A ticket whose title or body
+ * someone else changed after `auto` was applied is neither started nor resumed.
  */
 export async function planSweep(ctx: PassContext): Promise<StagePlan> {
   const { rules, policy } = ctx;
@@ -34,12 +41,18 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
   const plan: StagePlan = { stage: 'sweep', rung: stageRung, items: [], notes: [], faults: [] };
 
   const granted = ctx.issues
-    .filter((i) => i.labels.includes('auto') && !i.labels.includes('effort'))
+    .filter((i) => i.labels.includes(AUTO_LABEL) && !i.labels.includes('effort'))
     .sort((a, b) => a.number - b.number);
+
+  // Read now, not at the start of the pass: the text checked here is the text the run is given, so a
+  // change that lands after this read is in neither.
+  const texts = granted.length > 0 ? await readGranted(ctx, plan, granted.map((i) => i.number)) : undefined;
 
   const recoveries: Candidate[] = [];
   const ready: Candidate[] = [];
-  for (const issue of granted) {
+  for (const listed of granted) {
+    const text = texts?.get(listed.number);
+    const issue: Issue = text ? { ...listed, title: text.title, body: text.body } : listed;
     const ref = `#${issue.number}`;
     const stopLine = resolveStopLine(policy, issue.labels);
     const skip = (reason: string): void => { plan.items.push({ ref, stopLine, decision: { kind: 'skip', reason } }); };
@@ -50,31 +63,41 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     if (stopLine.rung < stageRung.number) { skip(`stop-line ${stopLine.rung} below this stage (${stageRung.number})`); continue; }
     // Where the shape stage grants, it grants tickets in no effort too, and a grant the sweep cannot see is no grant.
     if (shapeGrants(policy) === 'none' && !issue.labels.some((l) => l.startsWith('effort:'))) { skip('in no effort — the effort filter passes it over'); continue; }
-    const deps = rules.dependsOn(issue.body);
+    if (texts && !text) { skip('`auto` was removed since the pass began'); continue; }
+    const standing = text ? grantStanding(text, await ctx.viewerLogin()) : { ok: false as const, reason: UNREAD };
     const open: number[] = [];
-    for (const n of deps) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);
+    for (const n of standing.ok ? rules.dependsOn(issue.body) : []) if ((await ctx.store.issueState(n)) !== 'CLOSED') open.push(n);
     if (open.length > 0) { skip(`dependency open (${open.map((n) => `#${n}`).join(', ')})`); continue; }
 
-    const comments = await ctx.comments(issue.number);
-    const claim = comments.filter((c) => rules.isClaim(c.body)).pop();
+    const comments = await ctx.loopComments(issue.number);
+    const claim = comments.filter((c) => isClaimText(c, rules)).pop();
     const pulls = await ctx.store.pullsFromHead(`ticket/${issue.number}`);
     const openPull = pulls.find((p) => (p.state ?? '').toUpperCase() === 'OPEN');
     const mergedPull = pulls.find((p) => (p.state ?? '').toUpperCase() === 'MERGED');
+
+    const accepted = text && await acceptedShape(ctx, text, comments);
+    const shape = accepted ? { shape: accepted } : {};
+
+    // Authority refuses a second attempt beside a lost run, and a recovery goes ahead of every ready ticket.
+    // Both are a person's to do, so neither hides the other. The grant's ends the reason, as the loop's status lists it by that.
+    const lost = ctx.commands.lostRun(sweepTaskId(issue.number)) ? `${waitsOnRun(sweepTaskId(issue.number))}${standing.ok ? '' : `; ${standing.reason}`}` : undefined;
 
     if (claim) {
       if (openPull) { skip(`claim outstanding; PR already open (#${openPull.number})`); continue; }
       if (mergedPull) { skip(`claim outstanding; PR #${mergedPull.number} merged — the close step's, not the sweep's`); continue; }
       if (ctx.commands.inFlight(sweepTaskId(issue.number))) { skip('claim outstanding; its run is in flight'); continue; }
-      // Authority refuses a second attempt beside it, and a recovery goes ahead of every ready ticket.
-      if (ctx.commands.lostRun(sweepTaskId(issue.number))) { skip(`claim outstanding; it waits on a run nobody has confirmed stopped (${howToSettle(sweepTaskId(issue.number))})`); continue; }
+      if (lost) { skip(`claim outstanding; ${lost}`); continue; }
+      if (!standing.ok) { skip(standing.reason); continue; }
       const item: Item = { ref, stopLine, decision: { kind: 'dispatch', detail: 'recover the interrupted attempt' } };
-      recoveries.push({ issue, item, recovering: true, claimId: claim.id });
+      recoveries.push({ issue, item, recovering: true, claimId: claim.id, ...shape });
       plan.items.push(item);
       continue;
     }
     if (openPull) { skip(`PR already open (#${openPull.number}) with no claim — someone else's work`); continue; }
+    if (lost) { skip(lost); continue; }
+    if (!standing.ok) { skip(standing.reason); continue; }
     const item: Item = { ref, stopLine, decision: { kind: 'dispatch', detail: 'ready' } };
-    ready.push({ issue, item, recovering: false });
+    ready.push({ issue, item, recovering: false, ...shape });
     plan.items.push(item);
   }
 
@@ -108,13 +131,12 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     const dir = worktreeDir(ctx, `sweep-${issue.number}`);
     try {
       if (claimId === undefined) {
-        claimId = await ctx.store.createComment(issue.number, [
-          rules.CLAIM_MARKER,
+        claimId = await ctx.store.createComment(issue.number, loopComment({ opening: [rules.CLAIM_MARKER], text: [
           rules.LOOP_CLAIM_LINE,
           '',
           `Claimed by the coordinator's loop in pass ${ctx.passId} to run \`run-ticket\` on this ticket. The claim is`,
           'held while this comment exists; deleting it releases the claim.',
-        ].join('\n'));
+        ] }));
         wroteClaim = true;
       }
       await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);
@@ -128,7 +150,7 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
         loop: { stage: 'sweep', item: `#${issue.number}`, workType: chosen.item.stopLine!.workType, stopLine: chosen.item.stopLine!.rung,
           sweepNoPullAtDispatch: true, sweepBase: ctx.base },
         stage: 'sweep', template: 'sweep', tier, taskId, cwd: dir, actions: ['author-changes', 'push-branch', 'open-pr'], timeoutMs: 3_600_000,
-        prompt: sweepPrompt({ repo: ctx.slug, issue, base: ctx.base, claimCommentId: claimId, recovering: chosen.recovering, commitTrailer: `${modelTrailer(tier, 'sweep')}\n${attemptTrailer}`, shapeMarker: rules.SHAPE_MARKER }),
+        prompt: sweepPrompt({ repo: ctx.slug, issue, base: ctx.base, claimCommentId: claimId, recovering: chosen.recovering, commitTrailer: `${modelTrailer(tier, 'sweep')}\n${attemptTrailer}`, ...(chosen.shape ? { shape: chosen.shape } : {}) }),
       });
       dispatched = result.runtimeDispatched;
       const after = await ctx.store.pullsFromHead(`ticket/${issue.number}`);
@@ -168,4 +190,15 @@ export async function planSweep(ctx: PassContext): Promise<StagePlan> {
     }
   };
   return plan;
+}
+
+/** The granted tickets' text and history by number, or undefined, with a fault, when GitHub did not give them. */
+async function readGranted(ctx: PassContext, plan: StagePlan, numbers: number[]): Promise<Map<number, TicketText> | undefined> {
+  try {
+    return new Map((await ctx.store.grantedTickets()).map((t) => [t.number, t]));
+  } catch (err) {
+    plan.faults.push(unreadFault(err));
+    plan.unread = numbers.map((n) => `#${n}`);
+    return undefined;
+  }
 }

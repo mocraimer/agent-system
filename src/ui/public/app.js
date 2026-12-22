@@ -514,7 +514,8 @@ function decisionEvidence(data) {
     el('h3', { text: 'Review and findings' }), el('p', { class: 'small muted mono', text: data.review.marker }),
     el('pre', { class: 'evidence-text', text: data.review.text }),
   ]));
-  if (!nodes.length) nodes.push(el('p', { class: 'muted', text: 'Current decision evidence is unavailable here. Refresh the store read before deciding; do not treat this as a clean review.' }));
+  // A ticket that waits for a new grant says why in its reason, and no refresh of the store read brings more.
+  if (!nodes.length && !data.item.waitsFor?.startsWith('a new grant')) nodes.push(el('p', { class: 'muted', text: 'Current decision evidence is unavailable here. Refresh the store read before deciding; do not treat this as a clean review.' }));
   return nodes;
 }
 function selectDecision(ref) {

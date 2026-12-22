@@ -1038,8 +1038,9 @@ existing `loop-shape` grant. Then:
 
 The proposal comment's header carries a state line (`state=pending|shaped|needs-human`) that the next
 pass reads to wait, retry the review, or reshape. The loop never removes `shaped`, `auto` or
-`loop:needs-human` from a ticket. If you take `shaped` off a ticket it shaped, it leaves the ticket alone
-until the body changes, then shapes it again; to keep the loop off a ticket, add `HUMAN`.
+`loop:needs-human` from a ticket. If `shaped` or `auto` came off a ticket since its body last changed, a
+person took it off, and the loop never puts it back: it starts nothing on that ticket and labels nothing until
+the body changes or you label it yourself. To keep the loop off a ticket whatever its text, add `HUMAN`.
 To keep self-shaping but stop self-granting, change the row to `shaped`.
 
 ### Guarded local software and policy upgrade
@@ -1145,13 +1146,13 @@ These 16 named exports are required:
 | `SHAPE_MARKER` | Hidden comment marker for shape proposals |
 | `shapeable` | Which issues need a shape proposal |
 | `issueBodyHash` | Digest of an issue body for fingerprinting |
-| `readShapeFingerprint` | Read the fingerprint from a shape comment |
+| `readShapeFingerprint` | Read the fingerprint from the marker lines that open a shape comment |
 | `renderShapeFingerprint` | Render the fingerprint into a shape comment |
 | `MARKER` | Hidden comment marker for assessment comments |
 | `CLAIM_MARKER` | Hidden comment marker for claim comments |
 | `LOOP_CLAIM_LINE` | Claim line the loop writes in a claim comment |
 | `ALL_EFFORTS` | Symbol meaning "every effort" |
-| `isClaim` | Whether a comment body is a claim |
+| `isClaim` | Whether a comment is a claim, given its text without quoted lines and code |
 | `trackingIssue` | The tracking issue for an effort |
 | `dependsOn` | Issue numbers this issue depends on |
 | `candidates` | Issues that are candidates for a given effort |
@@ -1230,13 +1231,67 @@ A pass reads the store once, then takes each stage in order. For every item it
 decides *dispatch*, *skip* with a reason, or *blocked* with a reason, and in a real
 pass acts on what it decided.
 
+**Whose comments the loop believes.** The loop keeps its records on GitHub as hidden markers in its own
+comments and issues. Before a pass reads any of them it asks GitHub which account `gh` posts as, and from
+then on a marker, signature or claim counts only where that account wrote it and was the last to edit it.
+The same text from anyone else changes nothing: it is not a review, does not hold a ticket, and is never
+edited or deleted. Nor does a marker the loop's own comment only quotes: one counts in the first lines of a
+comment or right above the loop's signature. So do not edit the loop's comments from another account.
+
+If GitHub does not name the account, the pass runs no stage, writes nothing to GitHub, and records a `loop
+account` fault with the reason in the pass log. It sends you one Telegram message per outage, and the next
+pass asks again. `gh api user --jq .login` shows you the same answer. It must be a user account: that call
+does not answer for a GitHub App's installation token or the one GitHub Actions gives a workflow, so the loop cannot run
+under either.
+
+If you move the loop to another login, it no longer recognises the old one's comments, so it reviews open
+pull requests again and does not see their claims. For the same reason, two installations that post under
+different logins do not see each other's claims and can work the same ticket. The console follows the same
+rules. See
+[the decision](adr/20261221-only-the-loops-account-speaks-for-the-loop.md).
+
+**What `auto` covers.** The ticket's title and body as they stood when it was applied, by you or by the
+loop's own shape stage. On a ticket that carries `shaped` it covers the accepted proposal as well, since the
+sweep's run is given all three: read the proposal before you apply `auto`.
+
+An issue's author can edit the title and body at any time, so before the sweep starts or resumes a ticket it
+asks GitHub who changed them since. Edits by the account that applied the label, and the loop's, are fine.
+After anyone else's, or one GitHub names nobody for, it dispatches nothing. The pass report, the loop's status
+comment and the console's *Needs you* column then say what changed, who changed it and when. Read the ticket,
+then remove `auto` and apply it again to grant it as it is now. A teammate's edit after your grant needs a new
+one too, even when you edited after them. A fix on the ticket's pull request waits the same way, since it is
+given that text, and not the shape proposal, as its scope.
+
+`auto` grants nothing when the ticket's own author put it on and is not the repository's owner, a member or
+a collaborator: an issue template that names a label adds it for whoever opens the ticket.
+
+A ticket that waits for a new grant never counts toward a stall. When the loop cannot read who changed a
+ticket, it starts no sweep, and no fix for the review findings on any `ticket/<n>` pull request, granted or
+not, and one `sweep error` fault issue names the error until a pass can read it. In both cases an
+`apply-comment` instruction is still carried out, without the ticket's text.
+
+`shaped` accepts the proposal as it stood when the label was last applied. The sweep's run is given it only
+if all of these hold; otherwise it works from the title and body alone:
+
+- The loop's account wrote and last edited the proposal, before the label was applied. One posted or edited
+  after it, or whose times GitHub does not give, is not accepted. To accept it, remove `shaped` and apply it again.
+- It was made from the body that was granted.
+- Where `shape grants` is `shaped` or `auto`, the loop itself posted it, not you by hand.
+- If the loop's account applied `shaped`, the proposal's review was clean. You share that account, so your own
+  `shaped` on a proposal whose review is not done, or asked you something, does not accept that proposal.
+
+If you label a ticket `shaped`, `auto` or `HUMAN`, or close it, while a shape run or its review works on it,
+the loop posts nothing more there and leaves the ticket alone. The pass log says so. The shape stage never
+starts on a ticket that carries `auto`. See [the
+decision](adr/20261222-a-grant-covers-the-text-the-person-read.md).
+
 | Stage | Moves work to | What it does |
 |---|---|---|
 | shape | proposal, or granted where the store opts in | Drafts a shape and its Manifest (`figure-out`, then `define`) for an unshaped ticket whose proposal is missing or stale, and posts it as the proposal comment with the body's fingerprint. With the Loop limits row `shape grants` missing or `none`, that is all: it applies no label. Where the row is `shaped` or `auto`, a model of the other family reviews the proposal and the loop labels the ticket; see [When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself). |
 | assess | granted | For each effort whose assessment fingerprint moved, proposes a verdict per ungranted ticket and posts it as that effort's one assessment comment. Changes no ticket. |
 | sweep | pr-open | Picks one granted ticket — an interrupted claim first, otherwise the oldest ready one — writes the claim comment, and runs `run-ticket` in a worktree of `dev`, which opens the pull request and stops. The run is told to end every commit with a one-time attempt trailer; a pull request whose commits all carry it is credited as delivered, and any other stays unverified for you to attest. |
 | review | reviewed | Tries independent review tiers against `dev` at the current head. If none can start, it may use a same-family fallback marked `independent=no`; a tier that began reviewing but failed, has used its attempts, or may still be running does not trigger that fallback. Posts the review with its marker, as a comment that opens with a one-line verdict, folds `/review-pr`'s summary away, and ends with a `Next:` line saying who acts. The marker's `findings=<N>` counts only findings at medium or above; low findings stay in the review text and never trigger a fix. A re-review — whenever the newest loop review sits at an older head, whoever pushed since — is given the previous review and its head, and counts as blocking: previous medium-or-above findings still unresolved, new medium-or-above findings in the change since that head, and new high or critical findings anywhere in the pull request. A pull request the loop did not open is reviewed only after its newest commit has aged past a quiet period, and only up to a limit; see [Pull requests the loop did not open](#pull-requests-the-loop-did-not-open). |
-| fix | clean | For a pull request the loop opened, runs one fix only when its newest review at the current head has findings and matches the current PR description digest, rechecked before dispatch. A same-family fallback review (`independent=no`) is eligible; fix does not require independence. A changed description or historical digestless review needs a fresh review before automatic fixing; an explicit operator comment instruction is a separate path. The fix pushes to the branch and replies per finding. A run that pushes nothing but answers the findings (with evidence rather than code) has its reply posted as that round, and the review stage then re-reviews the same head with the answer in hand. Stops at the round cap, or when the re-review after such an answer still has findings. Each fix run is given the ticket's accepted scope (the shape proposal it was granted on, or the ticket body); a finding outside that scope is answered `[out-of-scope]`, not done. An `apply-comment` label sends your own comment to a fix run in place of the review, and does so on a pull request the loop did not open only when its author applied it; see [Operator labels](#operator-labels). |
+| fix | clean | For a pull request the loop opened, runs one fix only when its newest review at the current head has findings and matches the current PR description digest, rechecked before dispatch. A same-family fallback review (`independent=no`) is eligible; fix does not require independence. A changed description or historical digestless review needs a fresh review before automatic fixing; an explicit operator comment instruction is a separate path. The fix pushes to the branch and replies per finding. A run that pushes nothing but answers the findings (with evidence rather than code) has its reply posted as that round, and the review stage then re-reviews the same head with the answer in hand. Stops at the round cap, or when the re-review after such an answer still has findings. Each fix run is given the ticket's title and body, as granted, as its scope; a finding outside that scope is answered `[out-of-scope]`, not done. An `apply-comment` label sends your own comment to a fix run in place of the review, and does so on a pull request the loop did not open only when its author applied it; see [Operator labels](#operator-labels). |
 | merge | dev | See `merge-dev` above. Closed until a stop-line reaches 5. |
 | close | dev | Closes a ticket whose work has merged into `dev` — its `ticket/<n>` pull request, or one with a line starting `Closes`/`Fixes`/`Resolves #<n>` — when it carries the label the store configuration names (`auto` today): a DONE comment, its claim released, closed as completed. A merged ticket without that label, and without a human assignee or `HUMAN` label, gets a one-time warning comment and a grace period: the *Loop limits* row `close other merged tickets after days`, or 3 days when the row is absent. A reply after the warning, or a `HUMAN` label, keeps the ticket open and on the status comment for a person. If nobody replies and the grace period elapses, the loop closes it. When `close on assessment verdict: yes` is in the *Loop limits* table, the stage also acts on "should be closed" verdicts in the effort's current assessment: for each such ticket (duplicate, already done, or no longer true) it posts one comment citing the kind and the evidence, then closes the ticket as not planned. The assessment must be current; if any candidate changed since it was written, verdict closes for that effort are skipped. Tickets with a human assignee, `HUMAN`, `auto`, or `escalated` are left alone. Without the setting, only a person may close on a verdict. No model runs. |
 | release | release | When the store's release rule says one is due, opens the `dev` → `main` pull request, or refreshes the open one's body, and stops. Never merges and never runs `scripts/release.sh`. |
@@ -1257,8 +1312,9 @@ verify stage does nothing.
 
 ### Pull requests the loop did not open
 
-A pull request whose head branch is not `ticket/<n>` is an *outside* one: someone or something else
-works on it, and may push after every review. The merge stage leaves it to its author. So does the fix stage, unless its author asks with an `apply-comment` label (see [Operator labels](#operator-labels)).
+A pull request whose head branch is not `ticket/<n>` in the repository itself is an *outside* one: someone
+or something else works on it. A fork's pull request is always outside, whatever its branch is called. Its
+author may push after every review. The merge stage leaves it to its author. So does the fix stage, unless its author asks with an `apply-comment` label (see [Operator labels](#operator-labels)).
 The review stage holds it to two limits. A review of a head that is about to change costs a model run
 and leaves findings on a head its author is about to replace.
 
@@ -1312,7 +1368,7 @@ Every whole real pass leaves each open pull request against the loop's base with
 |---|---|---|
 | `loop:working` | A stage dispatched it, or has it queued. | The loop. |
 | `loop:blocked` | A stage wanted to act and was refused: quota, concurrency, authority, or no reachable tier. | The loop retries; the status comment says when it needs you. |
-| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a review run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
+| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
 | `loop:ready` | It is at its stop-line. The loop is done, which does not mean the change is good: below the fix stage, findings may stand. | You review and merge it. |
 | `loop:skipped` | The loop does not act on it: a draft, `HUMAN`, or another author's. | Nobody, unless you want the loop to take it. |
 
@@ -1336,7 +1392,13 @@ nothing ends it: the comment names its task and the command that settles it, and
 request under **Needs you**. Confirm that it stopped, then run `agentsys resolve-pi`
 (see [After an interruption](#after-an-interruption)). The next pass then reviews again, or says that the
 attempts are used up. A sweep left the same way is skipped with the same instruction, and the loop takes the
-next ready ticket.
+next ready ticket. If the ticket's text also changed after `auto` was applied, the sweep, a review fix and
+the console name both: settle the run, and grant the ticket again. Either can come first.
+
+**When the loop was killed during any other run,** the stage starts nothing more on that item until the run is
+settled, and says so with the commands: on a pull request (a fix, or the check before a merge) with
+`loop:needs-human` and in its status comment, and for a ticket (a sweep, shape or assess run) under "Runs nobody
+has confirmed stopped" in the loop's status comment. The console shows it under *Needs you*.
 
 **When a finished review was lost.** If a run finished and only its result was lost, the loop records it from
 the run's retained reply on a later pass, with no new run; the pass log then says
@@ -1379,6 +1441,8 @@ answers and takes no label off. This section does not cover the console, which s
 #### apply-comment
 
 The loop hands the fix run your newest comment that the loop did not write, in place of the review.
+On a pull request the loop opened, "you" is whoever applied the label. Where GitHub does not say who that
+was, it is the account the loop posts as. A comment by anyone else is never carried out.
 It does this whether or not a review has findings, and it ignores the round cap and the no-progress
 check, because your comment is new information. Each comment is used once: the loop's reply carries a
 marker naming it, and the label can come back without the same comment being carried out twice. A quote
@@ -1402,9 +1466,9 @@ What you see on the pull request:
 |---|---|---|
 | Carried out | The fix run's reply, ending with the marker that names your comment. | Taken back. |
 | The pull request is a draft, carries `HUMAN`, sits below the fix stage's stop-line, or the loop could not read who applied the label | One comment saying which. | Left on. The loop looks again every pass and carries your comment out after the cause clears. |
-| No comment of yours is waiting: the newest one is the loop's, or was already carried out | One comment saying so. | Left on. Write a new comment and the loop carries it out on its next pass. |
+| No comment of yours is waiting: you wrote none, or your newest was already carried out | One comment saying so, naming whose comments count here, and whose newer comment was passed over and why. You get it beside a fix run for a review's findings too. | Left on. Write a new comment and the loop carries it out on its next pass. |
 | The run could not start (no subscription room, no reachable tier) or did not finish | One comment with what happened. | Left on. The loop tries again every pass. |
-| It is against another base, or someone other than the author applied the label on a pull request the loop did not open | One comment saying so, naming who applied the label. | Taken back. |
+| It is against another base, it comes from a fork, or someone other than the author applied the label on a pull request the loop did not open | One comment saying which. | Taken back. |
 
 The loop posts one comment for each situation. It writes another only when the reason changes or you write
 a new comment, so the label sitting on a draft for a day gives one comment, not one every 15 minutes.
@@ -1556,7 +1620,7 @@ coordinator's records say now; nothing about the placement is stored.
 
 | Column | What puts an item there |
 |---|---|
-| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description; an item with a run whose dispatcher is gone. |
+| **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); a ticket whose title or body someone else changed after `auto` was applied, or its pull request when that has findings to fix; an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description; an item with a run whose dispatcher is gone. |
 | **Working** | A loop run in flight for the item whose dispatcher is alive, or a loop claim with no pull request yet. |
 | **In review** | Without `loop:needs-human`: a pull request with no review at its head, or a review waiting for an independent tier. Also findings with fix rounds left, or checks still pending. |
 | **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |
@@ -1659,7 +1723,7 @@ proposal: sample below N for every knob*, naming N.
 
 ### Being pulled in
 
-The loop pulls you in on two transitions only: the Needs-you set going from empty
+On GitHub, the loop pulls you in on two transitions only: the Needs-you set going from empty
 to non-empty, and a fault it has not reported before. On either, the status comment
 on the status-home tracking issue mentions your GitHub login, and one Telegram
 message names what is waiting and links that issue. An item that stays waiting, one
@@ -1668,6 +1732,11 @@ that clears, and a fault seen again send nothing. The message uses the Bot API's
 environment; sending does not compete with a gateway polling the same bot. Without
 the token the pass logs `notification skipped: no token` (or `no chat id` without the chat id) and the mention still
 fires; a failed send is logged and the pass goes on.
+
+One more thing sends a Telegram message: a pass that cannot learn which GitHub account the loop posts as.
+That pass can write nothing on GitHub, so the message is the only word of it. You get one per outage, sent
+again on the next pass when the send failed, and another only after a pass has read the account since.
+Without the token, only the pass log says so.
 
 ---
 

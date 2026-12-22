@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { LOOP_SIGNATURE, newestReview, parseReviewMarkers, renderReviewMarker, reviewMatchesBody } from './markers.js';
 import { renderReviewComment, reviewNext, reviewSummary } from './review-comment.js';
 import type { NextInput } from './review-comment.js';
+import { loopBody, ownTexts } from './testkit.js';
 
 const HEAD = '12006359aaaa';
 const DIGEST = createHash('sha256').update('').digest('hex');
@@ -32,11 +33,11 @@ describe('the review record comment', () => {
 
   it('leaves the marker and everything that reads it as they were', () => {
     const body = render();
-    assert.deepEqual(parseReviewMarkers(body), [{ sha: HEAD, findings: 2, independent: true, stated: true, reviewer: 'gpt-6.1-sol·high', bodyDigest: DIGEST }]);
-    assert.equal(newestReview([{ body }])?.sha, HEAD);
-    assert.equal(reviewMatchesBody(newestReview([{ body }]), '', true), true);
-    const old = `${SUMMARY}\n\n${marker}\n— x`;
-    assert.deepEqual(parseReviewMarkers(body), parseReviewMarkers(old));
+    assert.deepEqual(parseReviewMarkers(loopBody(body)), [{ sha: HEAD, findings: 2, independent: true, stated: true, reviewer: 'gpt-6.1-sol·high', bodyDigest: DIGEST }]);
+    assert.equal(newestReview(ownTexts([{ body }]))?.sha, HEAD);
+    assert.equal(reviewMatchesBody(newestReview(ownTexts([{ body }])), '', true), true);
+    const old = `${SUMMARY}\n\n${marker}\n— x, ${LOOP_SIGNATURE} in pass p`;
+    assert.deepEqual(parseReviewMarkers(loopBody(body)), parseReviewMarkers(loopBody(old)));
   });
 
   it('hands a fixer the agent\'s summary and nothing the loop wrote around it', () => {
@@ -50,7 +51,7 @@ describe('the review record comment', () => {
     assert.equal((body.match(/^<\/details>$/gm) ?? []).length, 1, 'only the loop closes the fold');
     assert.equal((body.match(/^<details>$/gm) ?? []).length, 1);
     assert.equal(reviewSummary(body), hostile, 'and the summary comes back as written');
-    assert.deepEqual(parseReviewMarkers(body).map((m) => m.sha), [HEAD]);
+    assert.deepEqual(parseReviewMarkers(loopBody(body)).map((m) => m.sha), [HEAD]);
   });
 });
 

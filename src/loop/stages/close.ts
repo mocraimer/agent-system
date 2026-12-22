@@ -1,5 +1,6 @@
 import { HUMAN_LABEL } from '../context.js';
-import { CLOSE_WARNING_MARKER, DONE_MARKER, VERDICT_CLOSE_MARKER, writtenByLoop } from '../markers.js';
+import { carries, CLOSE_WARNING_MARKER, DONE_MARKER, isClaimText, loopComment, loopText, loopWords, VERDICT_CLOSE_MARKER, wholeBody, writtenByLoop } from '../markers.js';
+import type { LoopWords } from '../markers.js';
 import { limit, optionalNumericLimit, resolveStopLine, rung } from '../policy.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 
@@ -39,8 +40,8 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
       // unless a human responds. Tickets with a human assignee or HUMAN label are already
       // handled above; this path handles the remaining merged-but-not-auto tickets.
       const graceDays = optionalNumericLimit(ctx.policy, 'close other merged tickets after days', 3);
-      const comments = await ctx.comments(issue.number);
-      const warningIdx = comments.findIndex((c) => c.body.includes(CLOSE_WARNING_MARKER));
+      const [comments, account] = [await ctx.comments(issue.number), await ctx.viewerLogin()];
+      const warningIdx = comments.findIndex((c) => { const own = loopText(c, account); return own !== undefined && carries(own, CLOSE_WARNING_MARKER); });
 
       if (warningIdx === -1) {
         // No warning yet — post one.
@@ -48,11 +49,10 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
           ref, stopLine,
           decision: { kind: 'dispatch', detail: `${merged}; no \`${closeLabel.value}\` label — posting ${graceDays}-day grace-close warning` },
           act: async () => {
-            await ctx.store.createComment(issue.number, [
-              CLOSE_WARNING_MARKER,
+            await ctx.store.createComment(issue.number, loopComment({ opening: [CLOSE_WARNING_MARKER], text: [
               `This ticket's work has merged (${merged}), but it does not carry \`${closeLabel.value}\`.`,
               `The coordinator's loop will close it in ${graceDays} day(s). If something past the code remains, say what here or label it \`${HUMAN_LABEL}\`, and it stays open.`,
-            ].join('\n'));
+            ] }));
             ctx.log(`close: ${ref} — grace-close warning posted (${graceDays}-day grace period)`);
             return { produced: true, summary: `grace-close warning posted (${graceDays}-day grace period)` };
           },
@@ -62,7 +62,7 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
       }
 
       // Warning exists. Check if a human replied after it.
-      const humanReplied = comments.slice(warningIdx + 1).some((c) => !writtenByLoop(c.body));
+      const humanReplied = comments.slice(warningIdx + 1).some((c) => !writtenByLoop(c, account));
       if (humanReplied) {
         skip(`${merged}; human replied after grace-close warning — left for them`);
         continue;
@@ -84,10 +84,10 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
         ref, stopLine,
         decision: { kind: 'dispatch', detail: `${merged}; grace period (${graceDays} day(s)) elapsed with no response — closing` },
         act: async () => {
-          await ctx.store.createComment(issue.number, [
-            CLOSE_WARNING_MARKER,
-            `Grace period elapsed with no response. Closing — the work merged in #${pr.number} and no one indicated further work is needed.`,
-          ].join('\n'));
+          await ctx.store.createComment(issue.number, loopComment({
+            opening: [CLOSE_WARNING_MARKER],
+            text: `Grace period elapsed with no response. Closing — the work merged in #${pr.number} and no one indicated further work is needed.`,
+          }));
           await ctx.store.closeIssue(issue.number, 'completed');
           ctx.log(`close: ${ref} grace-closed (${graceDays}-day grace elapsed)`);
           return { produced: true, summary: `grace-closed after ${graceDays}-day grace period` };
@@ -102,19 +102,18 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
       stopLine,
       decision: { kind: 'dispatch', detail: `${merged}; carries \`${closeLabel.value}\` (${closeLabel.line}), so close it as done` },
       act: async () => {
-        const comments = await ctx.comments(issue.number);
+        const comments = await ctx.loopComments(issue.number);
         // A pass that posted the DONE comment and then failed to close leaves it
         // behind; the retry finishes the close without saying it twice.
-        const posted = comments.find((c) => c.body.includes(DONE_MARKER));
-        const commentId = posted?.id ?? await ctx.store.createComment(issue.number, [
-          DONE_MARKER,
+        const posted = comments.find((c) => carries(c, DONE_MARKER));
+        const commentId = posted?.id ?? await ctx.store.createComment(issue.number, loopComment({ opening: [DONE_MARKER], text: [
           `Done: the work merged into \`${ctx.base}\` in #${pr.number}${pr.mergeCommit ? ` (merge commit ${pr.mergeCommit})` : ''}${pr.mergedAt ? ` at ${pr.mergedAt}` : ''}.`,
           '',
           `This ticket carries \`${closeLabel.value}\`, so under the store's rule its definition of done ends at that pull request`,
           '(`tickets/store-config.md`, *When merged work closes its ticket*). GitHub does not close an issue from a merge into',
           `\`${ctx.base}\`, so the coordinator's loop closes it in pass ${ctx.passId}.`,
-        ].join('\n'));
-        const claims = comments.filter((c) => ctx.rules.isClaim(c.body));
+        ] }));
+        const claims = comments.filter((c) => isClaimText(c, ctx.rules));
         for (const claim of claims) await ctx.store.deleteComment(claim.id);
         await ctx.store.closeIssue(issue.number);
         ctx.log(`close: ${ref} closed; DONE comment ${commentId}; ${claims.length} claim comment(s) released`);
@@ -151,16 +150,17 @@ export interface CloseVerdict {
 }
 
 /**
- * Parse every `CLOSE_VERDICT:` line in an assessment comment body.
+ * Parse every `CLOSE_VERDICT:` line the assessment writes in its own words. One it
+ * quotes from a ticket, or shows in a code block, is not its verdict.
  *
  * Lines that do not match the format are silently ignored; they come from prose
  * in the assessment and are not machine-readable verdicts.
  *
  * Exported for tests.
  */
-export function parseCloseVerdicts(body: string): CloseVerdict[] {
+export function parseCloseVerdicts(words: LoopWords): CloseVerdict[] {
   const out: CloseVerdict[] = [];
-  for (const line of body.split('\n')) {
+  for (const line of words.split('\n')) {
     const m = /^CLOSE_VERDICT:\s+ticket=#(\d+)\s+kind=(duplicate|already-done|no-longer-true)(?:\s+dup=#(\d+))?/.exec(line.trim());
     if (!m) continue;
     const ticket = Number(m[1]);
@@ -190,8 +190,8 @@ async function planVerdictCloses(ctx: PassContext, plan: StagePlan): Promise<voi
     try { tracking = rules.trackingIssue(ctx.issues, effort); }
     catch { continue; }
 
-    const comments = await ctx.comments(tracking.number);
-    const assessmentComment = comments.filter((c) => c.body.includes(rules.MARKER)).pop();
+    const comments = await ctx.loopComments(tracking.number);
+    const assessmentComment = comments.filter((c) => carries(c, rules.MARKER)).pop();
     if (!assessmentComment) continue;
 
     // Collect dependency states to match the fingerprint the assess run computed.
@@ -203,11 +203,11 @@ async function planVerdictCloses(ctx: PassContext, plan: StagePlan): Promise<voi
 
     const decision = rules.decide({
       issues: ctx.issues, effortLabel: effort, dependencyStates,
-      devHead: ctx.baseSha, priorComment: assessmentComment.body,
+      devHead: ctx.baseSha, priorComment: loopWords(assessmentComment),
     });
     if (decision.shouldRun) continue; // Assessment is stale — skip all verdict closes for this effort.
 
-    const verdicts = parseCloseVerdicts(assessmentComment.body);
+    const verdicts = parseCloseVerdicts(loopWords(assessmentComment));
     for (const v of verdicts) {
       const ref = `#${v.ticket}`;
       const issue = ctx.issues.find((i) => i.number === v.ticket && i.state === 'OPEN');
@@ -226,7 +226,7 @@ async function planVerdictCloses(ctx: PassContext, plan: StagePlan): Promise<voi
         skip(issue.labels.includes('auto') ? 'auto label' : 'escalated label'); continue;
       }
       if (v.kind === 'duplicate' && v.dup === undefined) { skip('duplicate verdict has no dup number'); continue; }
-      const evidence = proseEvidence(assessmentComment.body, v.ticket);
+      const evidence = proseEvidence(wholeBody(assessmentComment), v.ticket);
       if (v.kind !== 'duplicate' && evidence.length === 0) {
         skip('no prose evidence in assessment'); continue;
       }
@@ -236,12 +236,12 @@ async function planVerdictCloses(ctx: PassContext, plan: StagePlan): Promise<voi
         ref, stopLine,
         decision: { kind: 'dispatch', detail: `verdict close: ${kindLabel} (assessment comment ${assessmentComment.id} in #${tracking.number})` },
         act: async () => {
-          const issueComments = await ctx.comments(issue.number);
+          const issueComments = await ctx.loopComments(issue.number);
           // A pass that posted the VERDICT_CLOSE comment and then failed to close
           // leaves it behind; the retry finishes the close without a second comment.
-          const posted = issueComments.find((c) => c.body.includes(VERDICT_CLOSE_MARKER));
+          const posted = issueComments.find((c) => carries(c, VERDICT_CLOSE_MARKER));
           if (!posted) {
-            const lines = [VERDICT_CLOSE_MARKER];
+            const lines: string[] = [];
             if (v.kind === 'duplicate') {
               lines.push(`Closing as not planned: this ticket duplicates #${v.dup}.`);
             } else if (v.kind === 'already-done') {
@@ -259,7 +259,7 @@ async function planVerdictCloses(ctx: PassContext, plan: StagePlan): Promise<voi
             }
             lines.push('');
             lines.push(`The coordinator's loop closed this ticket in pass ${ctx.passId} under \`close on assessment verdict: yes\` in the store configuration (\`tickets/store-config.md\`, *Loop limits*).`);
-            await ctx.store.createComment(issue.number, lines.join('\n'));
+            await ctx.store.createComment(issue.number, loopComment({ opening: [VERDICT_CLOSE_MARKER], text: lines }));
           }
           await ctx.store.closeIssue(issue.number, 'not planned');
           ctx.log(`close: ${ref} closed on verdict (${kindLabel}; assessment comment ${assessmentComment.id})`);
