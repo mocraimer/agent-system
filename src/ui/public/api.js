@@ -1,0 +1,56 @@
+/* global window, history, fetch */
+/* The session and every request. */
+
+let csrf = null;
+export let operator = null;
+
+export class ApiError extends Error {
+  constructor(message, status, code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const EXPIRED = 'The UI session expired. Start a new local UI server and use its printed URL.';
+
+export async function api(path, options = {}) {
+  const headers = { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
+  if (csrf && options.method && options.method !== 'GET') headers['X-CSRF-Token'] = csrf;
+  const response = await fetch(path, { credentials: 'same-origin', ...options, headers });
+  const payload = await response.json().catch(() => ({ ok: false, error: { message: `HTTP ${response.status}` } }));
+  if (response.status === 401) {
+    // Name the real cause: a bootstrap link that was already used or belongs to another server is not an expired session.
+    const code = payload.error?.code;
+    throw new ApiError(code === 'bootstrap-used' ? 'This link was already used. Restart the UI server for a new one, or open the page without the #bootstrap part if this browser already has a session.'
+      : code === 'bootstrap-invalid' ? 'This link is not from the running UI server. Use the URL it printed most recently.'
+        : EXPIRED, 401, code || 'unauthorized');
+  }
+  if (!response.ok && !payload.outcome && !payload.stdout) {
+    throw new ApiError(payload.error?.message || `Request failed (${response.status}).`, response.status, payload.error?.code);
+  }
+  return payload;
+}
+
+export const post = (path, body = {}) => api(path, { method: 'POST', body: JSON.stringify(body) });
+
+export async function apiText(path) {
+  const response = await fetch(path, { credentials: 'same-origin', headers: { Accept: 'text/plain' } });
+  if (response.status === 401) throw new ApiError(EXPIRED, 401, 'unauthorized');
+  if (!response.ok) throw new ApiError(`Request failed (${response.status}).`, response.status);
+  return response.text();
+}
+
+/** Exchange the one-time link for a session, or pick up the session this browser already has. */
+export async function connect() {
+  const match = /(?:^|#)bootstrap=([^&]+)/.exec(window.location.hash);
+  const payload = match
+    ? await api('/api/session/bootstrap', { method: 'POST', headers: { 'X-UI-Bootstrap': decodeURIComponent(match[1]) } })
+    : await api('/api/session');
+  csrf = payload.csrfToken;
+  operator = payload.operator;
+  if (match) history.replaceState(null, '', window.location.pathname);
+}
+
+/** A route of one project the server named at startup. */
+export const projectPath = (id, rest) => `/api/projects/${encodeURIComponent(id)}/${rest}`;
