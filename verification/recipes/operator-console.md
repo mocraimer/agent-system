@@ -45,7 +45,15 @@ the decision panels.
 ### saved-board
 Run: `npm run --silent build && npx playwright test ui-tests/console-saved.spec.ts`
 Proves: the page paints the saved snapshot while the store is still being read, says so, and
-updates when the read ends without losing typed text, focus or the selection.
+updates when the read ends without losing typed text, focus or the selection. It offers no decision
+meanwhile.
+
+### acting
+Run: `npm run --silent build && npx playwright test ui-tests/console-acting.spec.ts`
+Proves: while the board moves under an open page, an inbox action carries the token of the row that
+was clicked and a changed row is refused and read again, the open decision stays without buttons
+when it leaves the queue and its refusal stays its own, the other grants are read again after an
+action, and the freshness line says when the server cannot be reached.
 
 ### print-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js console --repo "$VERIFY_TARGET_REPO" --print`
