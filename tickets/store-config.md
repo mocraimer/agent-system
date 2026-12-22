@@ -147,7 +147,7 @@ stage's review of its own proposal, run under the same grant on the family that 
 | fix | pi-local | gpt-6.1-terra | high | 0 | 2 |
 | check | claude-local | claude-sonnet-5-5 | high | 2 | 1 |
 | check | pi-local | gpt-6.1-terra | high | 0 | 1 |
-| shape-review | claude-local | claude-sonnet-5-5 | high | 3 | 1 |
+| shape-review | claude-local | claude-sonnet-5-6 | high | 3 | 1 |
 | shape-review | pi-local | gpt-6.1-sol | high | 0 | 1 |
 
 ### Loop limits

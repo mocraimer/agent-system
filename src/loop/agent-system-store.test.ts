@@ -54,7 +54,7 @@ describe('agent-system\'s store configuration', () => {
   it('shapes and grants its own tickets, as the owner ruled, reviewing on both families', () => {
     assert.equal(shapeGrants(policy), 'auto');
     assert.match(STORE_CONFIG, /^## What the loop grants by itself$/m);
-    assert.deepEqual(stageOptions(policy, SHAPE_REVIEW_ROWS).map((o) => [o.runtime, o.model]), [['claude-local', 'claude-sonnet-5-5'], ['pi-local', 'gpt-6.1-sol']]);
+    assert.deepEqual(stageOptions(policy, SHAPE_REVIEW_ROWS).map((o) => [o.runtime, o.model]), [['claude-local', 'claude-sonnet-5-6'], ['pi-local', 'gpt-6.1-sol']]);
     assert.doesNotMatch(STORE_CONFIG, /only a person (applies|grants)|Granting stays a person's/i);
   });
 
