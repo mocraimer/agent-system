@@ -363,10 +363,16 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     return { item, read: r };
   };
 
-  /** Runs are files every repository shares, so this console refuses one another repository owns. */
-  const ownRun = (runId: string): void => {
-    const owner = getRun(runId)?.repo;
-    if (owner !== undefined && owner !== target.slug) throw new ConsoleRefusal(`${runId} is not a run of ${target.slug}; no action was taken.`);
+  /**
+   * Runs are files every repository shares, so this console acts only on one it shows as its own:
+   * one that names this repository, or names none and is linked by a scorecard of this repository.
+   */
+  const ownRun = async (runId: string): Promise<void> => {
+    const run = getRun(runId);
+    // There is no such run: the command says so.
+    if (!run) return;
+    const own = run.repo === undefined ? cardsOfRepo(await readAll(), target.slug).some((c) => c.runIds.includes(runId)) : run.repo === target.slug;
+    if (!own) throw new ConsoleRefusal(`${runId} is not a run of ${target.slug}; no action was taken.`);
   };
 
   /** The item among these facts, open on the board or closed in the snapshot. */
@@ -569,8 +575,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return setPaused(deps.target.slug, stage, paused, actor.id);
     },
 
-    stopRun: async (actor, runId) => { ownRun(runId); return deps.coordinator.runStop(actor, runId); },
-    redispatchRun: async (actor, runId) => { ownRun(runId); return deps.coordinator.runRedispatch(actor, runId); },
+    stopRun: async (actor, runId) => { await ownRun(runId); return deps.coordinator.runStop(actor, runId); },
+    redispatchRun: async (actor, runId) => { await ownRun(runId); return deps.coordinator.runRedispatch(actor, runId); },
 
     async freezeCase(actor, input) {
       assertOperator(actor);

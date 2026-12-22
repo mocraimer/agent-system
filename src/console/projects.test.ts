@@ -14,6 +14,7 @@ import type { StoreFile } from './file-store.js';
 import { readPauses } from './pauses.js';
 import { findProjects, recordsFor, WorkerProject } from './projects.js';
 import type { FoundProject, ProjectSource } from './projects.js';
+import { saveScorecard } from '../eval/scorecard.js';
 import { consoleRecords } from './records.js';
 import { card, fixtureTargetRepo, issue, proposal, snapshot, writeStoreFile } from './testkit.js';
 
@@ -96,6 +97,17 @@ describe('the projects of one console', () => {
     for (const act of [heron!.console.stopRun, heron!.console.redispatchRun]) {
       await assert.rejects(act(OPERATOR, run.id), { name: 'ConsoleRefusal', message: /not a run of example-org\/heron/ });
     }
+
+    // A run that names no repository is acted on only where it is shown: with the scorecard that links it.
+    const { repo: _, ...loose } = { ...run, id: 'run_loose' };
+    saveRun(loose);
+    for (const act of [heron!.console.stopRun, heron!.console.redispatchRun]) {
+      await assert.rejects(act(OPERATOR, loose.id), { name: 'ConsoleRefusal', message: /not a run of example-org\/heron/ });
+    }
+    saveScorecard(card('card_loop-fix-pr1-a', { stage: 'fix', item: 'PR #1', workType: 'bug' }, { repo: 'example-org/larkspur', runIds: [loose.id] }));
+    await assert.rejects(heron!.console.stopRun(OPERATOR, loose.id), /not a run of example-org\/heron/);
+    const answer = await larkspur!.console.stopRun(OPERATOR, loose.id).then(() => 'stopped', (err: Error) => err.message);
+    assert.doesNotMatch(answer, /not a run of/);
   });
 
   it('is not delayed by another project whose store never answers', async () => {
