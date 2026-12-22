@@ -1,6 +1,6 @@
 import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { Choice, ChoiceRequest } from '../context.js';
-import { closeWorktree, openWorktree } from '../kept-work.js';
+import { closeWorktree, lostRunAt, openWorktree } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
 import { AT_ONCE, NotWritten } from '../github.js';
 import type { Comment, Issue } from '../github.js';
@@ -103,7 +103,8 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     const round = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).length;
     const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}${round ? `-r${round}` : ''}`;
     const running = next.kind === 'review' ? reviewTaskId(issue.number, fingerprint, round, state!) : taskId;
-    if (ctx.commands.lostRun(running)) { skip(waitsOnRun(running)); continue; }
+    const lost = ctx.commands.lostRun(running) ? running : lostRunAt(ctx, ['shape', 'shape-review'], ref);
+    if (lost) { skip(waitsOnRun(lost)); continue; }
     planned++;
     const header = [rules.SHAPE_MARKER, rules.renderShapeFingerprint(fingerprint)];
     const request: ChoiceRequest = {

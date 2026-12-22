@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { EarlierWork } from './kept-work.js';
 import { loopName } from './markers.js';
 import { reviewResultLine } from './review-result.js';
 
@@ -225,13 +226,17 @@ export interface FixPromptInput {
   commitTrailer: string;
   /** The ticket's title and body as granted. Absent for a pull request with no ticket, or one nobody granted. */
   scope?: string;
-  /** The patch an earlier attempt at this head left when it stopped before pushing. */
-  earlier?: string;
+  /** What an earlier attempt at this head left. */
+  earlier?: EarlierWork;
 }
 
 /** Tells an attempt about the work an earlier one left. */
-const earlierPatch = (file: string): string =>
-  `An earlier attempt stopped before it pushed. What it had changed is the patch ${file}: read it, and apply it with \`git apply\` where it is right instead of doing that work again. It is unfinished, so check it as you would your own.`;
+const earlierPatch = ({ head, patch, refs }: EarlierWork): string => [
+  'An earlier attempt left work the loop could not confirm was delivered.',
+  ...(patch ? [`The files it changed are the patch ${patch}, which \`git apply\` takes at commit ${head}.`] : []),
+  ...(refs.length ? [`Commits it made and did not push are kept in this clone as ${refs.join(' and ')}.`] : []),
+  'Read that and use what is right instead of doing the work again. It is unfinished, so check it as you would your own.',
+].join(' ');
 
 export function fixPrompt(p: FixPromptInput, template = promptTemplate('fix')): string {
   return renderTemplate(template, {
@@ -258,8 +263,8 @@ export interface SweepPromptInput {
   commitTrailer: string;
   /** The proposal the ticket's `shaped` label accepted, checked by the loop. */
   shape?: string;
-  /** The patch an earlier attempt left when it stopped before its work was pushed. */
-  earlier?: string;
+  /** What an earlier attempt left. */
+  earlier?: EarlierWork;
 }
 
 export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('sweep')): string {

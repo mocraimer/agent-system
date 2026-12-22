@@ -3,7 +3,7 @@ import {
   chooseOption, eachPull, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, stopLineOfPull, ticketOf, tierRequest, waitsOnRun, whyNot, worktreeDir,
 } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
-import { closeWorktree, earlierWork, openWorktree, PATCH } from '../kept-work.js';
+import { closeWorktree, earlierWork, lostRunAt, openWorktree } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import {
@@ -178,16 +178,16 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
     // The person's own comment says what to do, so it is carried out without the ticket's text.
     if (ticket.unread && !instruction) (plan.unread ??= []).push(ref);
     const taskId = `loop-fix-pr${pr.number}-${short(head)}`;
-    const lost = ctx.commands.lostRun(taskId);
+    const lost = ctx.commands.lostRun(taskId) ? taskId : lostRunAt(ctx, ['fix'], ref);
     if (ticket.refusal && !instruction) {
-      skip(`ticket #${ticketNumber}: ${lost ? `${waitsOnRun(taskId)}; ` : ''}${ticket.refusal.reason}`, ticket.refusal.owner);
+      skip(`ticket #${ticketNumber}: ${lost ? `${waitsOnRun(lost)}; ` : ''}${ticket.refusal.reason}`, ticket.refusal.owner);
       return;
     }
-    if (lost) { skip(waitsOnRun(taskId), STATUS_NEEDS_HUMAN); return; }
+    if (lost) { skip(waitsOnRun(lost), STATUS_NEEDS_HUMAN); return; }
     // Said while planning: a dispatch that can only be refused would call the pull request `working` on every pass.
     const spent = stageOptions(ctx.policy, 'fix').map((tier) => ctx.commands.attempts(tierRequest(ctx, 'fix', tier, taskId, [...FIX_ACTIONS])));
     if (spent.length > 0 && spent.every(({ used, permitted }) => permitted !== undefined && used >= permitted) && !ctx.commands.inFlight(taskId)) {
-      skip(`fix attempts used up at ${short(head)} (${spent[0]!.used} of ${spent[0]!.permitted})${earlierWork(taskId) === undefined ? '' : `; what they changed was not pushed, and is kept as ${PATCH} in the evidence folder of a run \`agentsys status --task ${taskId}\` lists`}`, STATUS_NEEDS_HUMAN);
+      skip(`fix attempts used up at ${short(head)} (${spent[0]!.used} of ${spent[0]!.permitted})${earlierWork(ctx, taskId) === undefined ? '' : `; what they changed was not pushed, and is kept with a run \`agentsys status --task ${taskId}\` lists: worktree.json in its evidence folder says where`}`, STATUS_NEEDS_HUMAN);
       return;
     }
     const scope = ticket.scope;
@@ -223,7 +223,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
           if (!instruction && (granted.refusal || granted.scope !== scope)) return withdrawn(`the grant of #${ticketNumber} stopped covering it${granted.refusal ? ` (${granted.refusal.reason})` : ''}`);
           const descriptionBeforeDigest = createHash('sha256').update(current.body).digest('hex');
           const out = outputPath(ctx, taskId);
-          const earlier = earlierWork(taskId);
+          const earlier = earlierWork(ctx, taskId);
           const result = await runModel(ctx, {
             outputPath: out, loop: { stage: 'fix', item: ref, workType: stopLine.workType, stopLine: stopLine.rung, head, round, descriptionBeforeDigest,
               fixBranch: pr.headRefName, fixBase: ctx.base,
@@ -275,7 +275,7 @@ export async function planFix(ctx: PassContext): Promise<StagePlan> {
             // check wrote into the tree looks the same as a new source file, so nothing here guesses:
             // the fix prompt has a run that answers without code leave the checkout as it found it.
             if (kept.changed !== false) {
-              const left = kept.changed ? 'left changes it did not commit' : 'left a worktree that could not be read';
+              const left = kept.changed ? 'left changes it did not push' : 'left work that could not all be read';
               return {
                 produced: false,
                 summary: `Runtime completed without pushing, and ${left}, so its reply is not posted as an answer and stays with the run.${kept.said}`,

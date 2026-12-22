@@ -1,23 +1,31 @@
-import { existsSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { DispatchCommandResult } from '../commands.js';
-import { listRuns } from '../core/run.js';
+import { listRuns, lostDispatcher } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
 import { readJson, writeJson } from '../core/store.js';
+import type { CommitMarks } from './git.js';
 import type { PassContext } from './types.js';
 
-// A run that may change files works in a worktree the loop removes. What it changed is saved first, as a
-// patch in its evidence folder, whatever the run came to. Until that is done a note beside the worktree
-// says so, and nothing here removes a worktree that has one: not when a save fails, and not when the
-// loop was killed during the run and a later attempt finds the folder.
+// A run that may change files works in a worktree the loop removes. What it changed is saved first,
+// whatever the run came to: its files as a patch in its evidence folder, and commits no remote has under
+// local refs. Until that is done a note beside the worktree says so, and nothing here removes a worktree
+// that has one: not when a save fails, and not when the loop was killed during the run and a later
+// attempt finds the folder.
 
 /** The file in a run's evidence folder that holds what it changed. */
 export const PATCH = 'worktree.patch';
+/** Beside it, once everything is saved: what there is, for the next attempt. */
+const RECORD = 'worktree.json';
 
-interface Unsaved { taskId: string; /** The snapshot the run started from, and the commit that was. */ before: string; head: string }
+interface Unsaved { taskId: string; /** The snapshot the run started from. */ before: string; marks: CommitMarks }
 const noteOf = (dir: string): string => `${dir}.unsaved.json`;
 
+/** What an earlier attempt left: a patch and the commit it applies to, and refs to commits it made. */
+export interface EarlierWork { head: string; patch?: string; refs: string[] }
+
 export interface KeptWork {
-  /** Whether the run changed any file, committed or not; undefined when that could not be read. */
+  /** Whether the run changed any file or made a commit no remote has; undefined when that could not be told. */
   changed?: boolean;
   /**
    * Where its changes are, for the summary of a run whose work is not delivered; empty when there are
@@ -28,32 +36,43 @@ export interface KeptWork {
 
 /** Note what a run about to start in `dir` starts from. */
 export async function beginWork(ctx: PassContext, dir: string, taskId: string): Promise<void> {
-  const note: Unsaved = { taskId, before: await ctx.repo.snapshot(dir), head: await ctx.repo.revParse('HEAD', dir) };
+  const note: Unsaved = { taskId, before: await ctx.repo.snapshot(dir), marks: await ctx.repo.commitMarks(dir) };
   writeJson(noteOf(dir), note);
 }
 
-async function save(ctx: PassContext, dir: string, ran?: string): Promise<KeptWork> {
+async function save(ctx: PassContext, dir: string, ran?: RunRecord): Promise<KeptWork & { commitsKept: boolean }> {
   const note = readJson<Unsaved>(noteOf(dir))!;
-  const evidenceDir = ran ?? runsOf(note.taskId).at(-1)?.evidenceDir;
+  const { head } = note.marks;
   let changed: boolean | undefined;
+  let commitsKept = false;
+  const said: string[] = [];
   try {
-    const after = await ctx.repo.snapshot(dir);
-    changed = after !== note.before;
-    let said = '';
-    if (changed) {
-      if (!evidenceDir) throw new Error('its run has no evidence folder');
-      const file = join(evidenceDir, PATCH);
-      await ctx.repo.writePatch(note.before, after, file);
-      ctx.log(`what the run of task ${note.taskId} changed is kept in ${file}`);
-      said = ` What it changed is kept in the state directory as evidence/${basename(evidenceDir)}/${PATCH}; \`git apply\` takes it at ${note.head.slice(0, 8)}.`;
+    const run = ran ?? runsOf(ctx, note.taskId).at(-1);
+    if (!run?.evidenceDir) throw new Error('its run has no evidence folder');
+    const { refs, unsure } = await ctx.repo.keepCommits(dir, note.marks, run.id);
+    commitsKept = true;
+    if (refs.length > 0) {
+      changed = true;
+      said.push(`Commits it made that no remote has are kept in the clone as ${refs.map((r) => `\`${r}\``).join(' and ')}.`);
     }
+    const after = await ctx.repo.snapshot(dir);
+    const files = after !== note.before;
+    if (files) {
+      changed = true;
+      const file = join(run.evidenceDir, PATCH);
+      await ctx.repo.writePatch(dir, note.before, after, file);
+      ctx.log(`what the run of task ${note.taskId} changed is kept in ${file}`);
+      said.push(`What it changed is kept in the state directory as evidence/${basename(run.evidenceDir)}/${PATCH}; \`git apply\` takes it at ${head.slice(0, 8)}.`);
+    }
+    if (unsure) said.push('A stash made meanwhile may be its work too: `git stash list` in the clone shows it.');
+    changed ??= unsure ? undefined : false;
+    if (files || refs.length > 0) writeJson(join(run.evidenceDir, RECORD), { head, patch: files, refs });
     rmSync(noteOf(dir), { force: true });
-    return { changed, said };
   } catch (err) {
     ctx.log(`could not save the changes in ${dir}: ${err instanceof Error ? err.message : String(err)}`);
-    return { ...(changed !== undefined ? { changed } : {}),
-      said: ` What it changed could not be saved. The only copy is its worktree ${basename(dir)}, whose path is in the pass log: the next attempt tries to save it again, and moves it aside if it cannot.` };
+    said.push(`What it changed could not be saved. The only copy is its worktree ${basename(dir)}, whose path is in the pass log: the next attempt tries to save it again, and does not remove it if it cannot.`);
   }
+  return { ...(changed !== undefined ? { changed } : {}), said: said.map((s) => ` ${s}`).join(''), commitsKept };
 }
 
 /**
@@ -61,20 +80,20 @@ async function save(ctx: PassContext, dir: string, ran?: string): Promise<KeptWo
  * throws: what the run did is told either way.
  */
 export async function endWork(ctx: PassContext, dir: string, result?: DispatchCommandResult): Promise<KeptWork> {
-  if (!result || result.runtimeDispatched) return save(ctx, dir, result?.run?.evidenceDir);
+  if (!result || result.runtimeDispatched) return save(ctx, dir, result?.run);
   rmSync(noteOf(dir), { force: true });
   return { changed: false, said: '' };
 }
 
 /** A worktree for a run that may change files, after saving what an earlier one left unsaved in the same place. */
 export async function openWorktree(ctx: PassContext, dir: string, ref: string, branch?: string): Promise<void> {
-  const note = readJson<Unsaved>(noteOf(dir));
-  if (note && existsSync(dir)) {
-    await save(ctx, dir);
-    // A run nobody has confirmed stopped may still be writing: moved, its folder goes on taking that.
-    if (existsSync(noteOf(dir)) || ctx.commands.lostRun(note.taskId)) {
+  if (existsSync(noteOf(dir)) && existsSync(dir)) {
+    const { commitsKept } = await save(ctx, dir);
+    if (existsSync(noteOf(dir))) {
+      // Its files can be moved out of the way. Its commits cannot: git forgets them with the worktree.
+      if (!commitsKept) throw new Error(`the worktree ${basename(dir)} holds work of an earlier run that could not be saved, so no attempt replaces it; the pass log has its path and the cause`);
       const aside = `${dir}-unsaved-${Date.now()}`;
-      renameSync(dir, aside);
+      ctx.repo.setAside(dir, aside);
       ctx.log(`moved ${dir} aside to ${aside}`);
     }
   }
@@ -87,9 +106,23 @@ export async function closeWorktree(ctx: PassContext, dir: string): Promise<void
   if (!existsSync(noteOf(dir))) await ctx.repo.removeWorktree(dir);
 }
 
-const runsOf = (taskId: string) => listRuns().filter((r) => r.taskId === taskId && r.evidenceDir !== undefined).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+/** The runs of a task in this repository, oldest first: a task id names no repository, and one state directory serves several. */
+const runsOf = (ctx: PassContext, taskId: string): RunRecord[] =>
+  listRuns().filter((r) => r.repo === ctx.slug && r.taskId === taskId && r.evidenceDir !== undefined).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 
-/** The patch the newest earlier attempt at a task left, for the prompt of the next one. */
-export function earlierWork(taskId: string): string | undefined {
-  return runsOf(taskId).map((r) => join(r.evidenceDir!, PATCH)).filter((file) => existsSync(file)).at(-1);
+/** What the newest earlier attempt at a task left since one last delivered, for the prompt of the next one. */
+export function earlierWork(ctx: PassContext, taskId: string): EarlierWork | undefined {
+  const runs = runsOf(ctx, taskId);
+  for (const run of runs.slice(runs.findLastIndex((r) => r.delivery?.status === 'delivered') + 1).reverse()) {
+    const kept = readJson<{ head: string; patch: boolean; refs: string[] }>(join(run.evidenceDir!, RECORD));
+    if (kept) return { head: kept.head, refs: kept.refs, ...(kept.patch ? { patch: join(run.evidenceDir!, PATCH) } : {}) };
+  }
+  return undefined;
 }
+
+/**
+ * The task of a run at a pull request or ticket that nobody has confirmed stopped, whatever head or text
+ * it was for. It works by its folder's path, so it would write in, and push from, a worktree put there.
+ */
+export const lostRunAt = (ctx: PassContext, stages: readonly string[], item: string): string | undefined =>
+  listRuns().find((r) => r.repo === ctx.slug && r.loop?.item === item && stages.includes(r.loop.stage) && lostDispatcher(r))?.taskId;

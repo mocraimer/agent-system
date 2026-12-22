@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -16,7 +16,7 @@ import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { worktreeDir } from './context.js';
 import { GitRepo } from './git.js';
-import { beginWork, openWorktree } from './kept-work.js';
+import { beginWork, earlierWork, openWorktree } from './kept-work.js';
 import { STATUS_BLOCKED, STATUS_NEEDS_HUMAN } from './labels.js';
 import { parseFixMarkers, parsePrStatus } from './markers.js';
 import { coordinatorCommands, loopDir, runPass } from './pass.js';
@@ -134,7 +134,7 @@ function setup(work: (dir: string, attempt: number, runId: string) => string | u
 /** A fix run the loop was killed during, with one change committed and one not. */
 async function killedDuring(t: ReturnType<typeof setup>, over: Partial<RunRecord>): Promise<{ dir: string; patch: string; run: RunRecord }> {
   const taskId = `loop-fix-pr20-${t.head.slice(0, 8)}`;
-  const ctx = { stateDir: loopDir('example-org/larkspur'), repo: t.repo, commands: t.commands, log: () => {} } as unknown as PassContext;
+  const ctx = { slug: 'example-org/larkspur', stateDir: loopDir('example-org/larkspur'), repo: t.repo, commands: t.commands, log: () => {} } as unknown as PassContext;
   const dir = worktreeDir(ctx, 'fix-20');
   await openWorktree(ctx, dir, 'origin/ticket/20', 'ticket/20');
   await beginWork(ctx, dir, taskId);
@@ -144,13 +144,14 @@ async function killedDuring(t: ReturnType<typeof setup>, over: Partial<RunRecord
   const evidenceDir = join(box.root, 'evidence', 'run_killed');
   mkdirSync(evidenceDir, { recursive: true });
   const run: RunRecord = { ...completed({ taskId, runtime: 'pi-local', actions: ['author-changes'], settings: {} } as unknown as DispatchTaskInput).run!, id: 'run_killed', evidenceDir,
-    repo: 'example-org/larkspur', workClass: 'loop-fix', startedAt: new Date(Date.now() - 60_000).toISOString(), runtimeDispatched: true, admissionId: 'res_killed', ...over };
+    repo: 'example-org/larkspur', workClass: 'loop-fix', loop: { stage: 'fix', item: 'PR #20', workType: 'type:bug', stopLine: 4, head: t.head, round: 1 }, startedAt: new Date(Date.now() - 60_000).toISOString(), runtimeDispatched: true, admissionId: 'res_killed', ...over };
   saveRun(run);
   mkdirSync(join(box.root, 'reservations'), { recursive: true });
   writeFileSync(join(box.root, 'reservations', 'res_killed.json'), JSON.stringify({ id: 'res_killed', subscriptionId: 'pi-local', taskId, runId: 'run_killed',
     estimate: { fiveHourPercent: 0, weeklyPercent: 1, uncertaintyPercent: 1, basis: 'operator-bound', detail: 'fixture' }, createdAt: new Date().toISOString(), state: run.status === 'running' ? 'held' : 'released' }));
   return { dir, patch: join(evidenceDir, 'worktree.patch'), run };
 }
+const settle = () => resolvePiStopped(OPERATOR, { runId: 'run_killed', confirmStopped: true, evidence: 'inspected the process group', reason: 'the loop was killed' });
 function assertLeft(patch: string, head: string): void {
   const got = applied(patch, head);
   assert.equal(readFileSync(join(got, 'code.txt'), 'utf8'), 'committed\n');
@@ -196,7 +197,7 @@ describe('a fix run that stops before it pushes', () => {
   it('is no answer when it leaves changes it did not commit, and they are kept as a patch', async () => {
     const t = setup((dir) => { edit(dir); return REPLY; });
     const item = await t.pass();
-    assert.match(item.result!, /left changes it did not commit/);
+    assert.match(item.result!, /left changes it did not push/);
     assert.deepEqual(t.rounds(), [], 'no round is posted');
     const patch = patchOf(item.result!);
     assert.equal(dirname(patch), listRuns()[0]!.evidenceDir);
@@ -207,7 +208,7 @@ describe('a fix run that stops before it pushes', () => {
   it('is no answer when all it left is one new file', async () => {
     const t = setup((dir) => { writeFileSync(join(dir, 'fix.test.txt'), 'new test\n'); return REPLY; });
     const item = await t.pass();
-    assert.match(item.result!, /left changes it did not commit/);
+    assert.match(item.result!, /left changes it did not push/);
     assert.deepEqual(t.rounds(), []);
     assert.equal(readFileSync(join(applied(patchOf(item.result!), t.head), 'fix.test.txt'), 'utf8'), 'new test\n');
   });
@@ -265,7 +266,7 @@ describe('a fix run that stops before it pushes', () => {
     // A folder where the patch belongs: the write fails, whoever runs the test.
     const t = setup((dir, _attempt, runId) => { edit(dir); mkdirSync(join(getRun(runId)!.evidenceDir!, 'worktree.patch')); return REPLY; });
     const item = await t.pass();
-    assert.match(item.result!, /left changes it did not commit/, 'the original result is still told');
+    assert.match(item.result!, /left changes it did not push/, 'the original result is still told');
     assert.match(item.result!, /could not be saved/);
     const dir = [...worktrees][0]!;
     assert.ok(item.result!.includes(basename(dir)), 'it names where they are');
@@ -285,7 +286,7 @@ describe('a fix run that stops before it pushes', () => {
     // Git refuses to add a repository that has no commit, so the worktree has no snapshot.
     const t = setup((dir) => { git(dir, 'init', '-q', 'nested'); return REPLY; });
     const item = await t.pass();
-    assert.match(item.result!, /left a worktree that could not be read/);
+    assert.match(item.result!, /left work that could not all be read/);
     assert.match(item.result!, /could not be saved/);
     assert.deepEqual(t.rounds(), []);
     assert.ok(existsSync(join([...worktrees][0]!, 'nested')));
@@ -329,7 +330,7 @@ describe('a fix run that stops before it pushes', () => {
       assert.equal(t.prompts.length, 0);
       assert.equal(readFileSync(join(dir, 'later.txt'), 'utf8'), 'not committed\n');
       assert.equal(existsSync(patch), false);
-      resolvePiStopped(OPERATOR, { runId: 'run_killed', confirmStopped: true, evidence: 'inspected the process group', reason: 'the loop was killed' });
+      settle();
       const item = await t.pass();
       if (attempts === 2) {
         assert.match(item.reason, /fix attempts used up/);
@@ -341,16 +342,17 @@ describe('a fix run that stops before it pushes', () => {
     }
   });
 
-  it('keeps the folder of a run nobody has confirmed stopped when a new head needs it, for what that run may still write', async () => {
+  it('starts nothing beside a run nobody has confirmed stopped, at a new head either: that run works by the folder\'s path', async () => {
     const t = setup(() => REPLY);
     const { dir, patch } = await killedDuring(t, { status: 'running', dispatchOwner: gone() });
     t.push();
+    assert.match((await t.pass()).reason, new RegExp(`nobody has confirmed stopped.*--task loop-fix-pr20-${t.head.slice(0, 8)}`));
+    assert.equal(t.prompts.length, 0);
+    assert.ok(existsSync(join(dir, 'later.txt')));
+    settle();
     await t.pass();
     assert.equal(t.prompts.length, 1);
     assertLeft(patch, t.head);
-    const aside = readdirSync(dirname(dir)).filter((n) => n.startsWith(`${basename(dir)}-unsaved-`));
-    assert.equal(aside.length, 1);
-    assert.equal(readFileSync(join(dirname(dir), aside[0]!, 'later.txt'), 'utf8'), 'not committed\n');
   });
 
   it('gives the next attempt the patch, then stops at the attempt limit with the pull request labelled and explained', async (c) => {
@@ -366,7 +368,7 @@ describe('a fix run that stops before it pushes', () => {
     const said = t.store.commentsBy.get(20)!.filter((m) => parsePrStatus(loopBody(m.body))).at(-1)!.body.split('<details>')[0]!;
     c.diagnostic(said);
     assert.match(said, /Needs you: push a fix/);
-    assert.match(said, /worktree\.patch.*agentsys status --task/);
+    assert.match(said, /kept with a run `agentsys status --task.*worktree\.json/);
     for (const w of t.store.writes) assert.ok(!(w.body ?? '').includes(box.root), `a local path in a public ${w.kind}`);
     assert.match(said, /attempts/);
     assert.match(said, /not pushed|did not push/);
@@ -391,5 +393,226 @@ describe('a shape run that writes its draft into the checkout', () => {
     const item = await t.pass();
     assert.match(item.result!, /no proposal/);
     assert.equal(readFileSync(join(applied(patchOf(item.result!), t.head), 'shape.md'), 'utf8'), 'the draft\n');
+  });
+});
+
+const HEADS = (dir: string) => git(dir, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/agentsys').split('\n').filter(Boolean).map((l) => l.split(' '));
+const commit = (dir: string, file: string, text: string): string => {
+  writeFileSync(join(dir, file), text);
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-qm', `add ${file}`);
+  return git(dir, 'rev-parse', 'HEAD').trim();
+};
+
+describe('a shape run nobody has confirmed stopped', () => {
+  it('holds the ticket, whatever text or review it was for', async () => {
+    const t = setup(() => 'never', 'shape');
+    const other = completed({ taskId: 'loop-shape-review-20-01234567-r0-a1', runtime: 'pi-local', actions: ['author-changes'], settings: {} } as unknown as DispatchTaskInput).run!;
+    saveRun({ ...other, id: 'run_lost', repo: 'example-org/larkspur', status: 'running', runtimeDispatched: true, dispatchOwner: gone(), loop: { stage: 'shape-review', item: '#20', workType: 'type:bug', stopLine: 4 } });
+    assert.match((await t.pass()).reason, /nobody has confirmed stopped.*--task loop-shape-review-20-01234567-r0-a1/);
+    assert.equal(t.prompts.length, 0);
+  });
+});
+
+describe('commits a fix run made that its last files do not show', () => {
+  /** The run says it accepted the finding and pushed nothing: that is posted only when nothing is left behind. */
+  async function unposted(work: (dir: string) => string[]): Promise<{ t: ReturnType<typeof setup>; said: string }> {
+    let made: string[] = [];
+    const t = setup((dir) => { made = work(dir); return REPLY; });
+    const said = (await t.pass()).result!;
+    assert.deepEqual(t.rounds(), [], said);
+    // What git no longer reaches from anywhere else is still reached from the refs, which the result names.
+    git(target, 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');
+    git(target, 'gc', '-q', '--prune=now');
+    const refs = HEADS(target);
+    for (const sha of made) assert.ok(refs.some(([ref, tip]) => said.includes(ref!) && git(target, 'rev-list', tip!).includes(sha)), `${sha} is not kept: ${said}`);
+    await t.pass();
+    for (const [ref] of refs) assert.ok(t.prompts[1]!.includes(ref!), 'the next attempt is told');
+    return { t, said };
+  }
+
+  it('keeps every commit of a rebase stopped at a conflict', async () => {
+    await unposted((dir) => {
+      const first = commit(dir, 'code.txt', 'one\nmine\nthree\n');
+      const second = commit(dir, 'second.txt', 'later\n');
+      git(dir, 'checkout', '-q', '--detach', t0(dir));
+      commit(dir, 'code.txt', 'one\ntheirs\nthree\n');
+      git(dir, 'branch', 'onto');
+      git(dir, 'checkout', '-q', 'ticket/20');
+      assert.throws(() => git(dir, 'rebase', '-q', 'onto'));
+      return [first, second];
+    });
+  });
+
+  it('keeps a commit the run moved away from, on a branch or on none', async () => {
+    for (const away of [['checkout', '-q', '--detach', 'HEAD~1'], ['reset', '-q', '--hard', 'HEAD~1']]) {
+      box.cleanup(); fixture();
+      await unposted((dir) => { const sha = commit(dir, 'code.txt', 'two\n'); git(dir, ...away); return [sha]; });
+    }
+  });
+
+  it('keeps a branch tip its HEAD was never at, and what a rebase set aside', async () => {
+    await unposted((dir) => {
+      const sha = git(dir, 'commit-tree', '-p', 'HEAD', '-m', 'made apart', 'HEAD^{tree}').trim();
+      git(dir, 'checkout', '-q', '--detach');
+      git(dir, 'branch', '-f', 'ticket/20', sha);
+      return [sha];
+    });
+    box.cleanup(); fixture();
+    await unposted((dir) => {
+      const mine = commit(dir, 'code.txt', 'one\nmine\nthree\n');
+      git(dir, 'checkout', '-q', '--detach', t0(dir));
+      commit(dir, 'code.txt', 'one\ntheirs\nthree\n');
+      git(dir, 'branch', 'onto');
+      git(dir, 'checkout', '-q', 'ticket/20');
+      writeFileSync(join(dir, 'gone.txt'), 'not committed\n');
+      assert.throws(() => git(dir, 'rebase', '-q', '--autostash', 'onto'));
+      const entry = git(dir, 'rev-parse', '--absolute-git-dir').trim();
+      return [mine, readFileSync(join(entry, 'rebase-merge', 'autostash'), 'utf8').trim()];
+    });
+  });
+
+  it('keeps a stash the run made, untracked files in it too', async () => {
+    await unposted((dir) => { writeFileSync(join(dir, 'new.txt'), 'new\n'); git(dir, 'stash', '-q', '-u'); return [git(dir, 'rev-parse', 'stash@{0}').trim()]; });
+  });
+
+  it('leaves a person\'s stash alone and unnamed, whenever they made it', async () => {
+    const theirs = (branch: string): string => {
+      git(target, 'checkout', '-q', '--ignore-other-worktrees', branch);
+      writeFileSync(join(target, 'code.txt'), `theirs on ${branch}\n`);
+      git(target, 'stash', '-q');
+      const sha = git(target, 'rev-parse', 'stash@{0}').trim();
+      git(target, 'checkout', '-q', '--ignore-other-worktrees', 'dev');
+      return sha;
+    };
+    // Before the run, and during it on another branch at the same commit: the answer is posted.
+    const before = theirs('ticket/20');
+    let during = '';
+    const t = setup(() => { during = theirs('dev'); return '1. [rejected] It is right as it stands: `570 passed`.'; });
+    assert.match((await t.pass()).result!, /answered at .* without a code change/);
+    // On the run's own branch it could be the run's, so the answer waits, and the stash is still not taken.
+    box.cleanup(); fixture();
+    const u = setup(() => { during = theirs('ticket/20'); return REPLY; });
+    const said = (await u.pass()).result!;
+    assert.match(said, /left work that could not all be read/);
+    assert.match(said, /may be its work too/);
+    assert.ok(!said.includes(during.slice(0, 7)));
+    assert.deepEqual(HEADS(target), []);
+    assert.equal(git(target, 'rev-parse', 'stash@{0}').trim(), during);
+    assert.ok(before);
+  });
+
+  it('counts neither a commit it pushed nor one a person had in the clone', async () => {
+    const t = setup((dir) => {
+      git(dir, 'checkout', '-qf', 'theirs');
+      git(dir, 'checkout', '-qf', 'ticket/20');
+      commit(dir, 'code.txt', 'pushed elsewhere\n');
+      git(dir, 'push', '-q', 'origin', 'HEAD:refs/heads/other');
+      git(dir, 'reset', '-q', '--hard', 'HEAD~1');
+      return '1. [rejected] It is right as it stands: `570 passed`.';
+    });
+    git(target, 'checkout', '-q', '-b', 'theirs');
+    commit(target, 'theirs.txt', 'a person\'s\n');
+    git(target, 'checkout', '-q', 'dev');
+    assert.match((await t.pass()).result!, /answered at .* without a code change/);
+    assert.deepEqual(HEADS(target), []);
+  });
+
+  it('starts no attempt over commits it cannot keep', async () => {
+    const t = setup((dir, attempt) => { if (attempt === 1) { commit(dir, 'code.txt', 'two\n'); git(dir, 'checkout', '-q', '--detach', 'HEAD~1'); } return REPLY; });
+    // A ref where the folder of refs belongs.
+    git(target, 'update-ref', 'refs/agentsys', 'dev');
+    assert.match((await t.pass()).result!, /could not be saved/);
+    assert.match((await t.pass()).result!, /holds work of an earlier run that could not be saved, so no attempt replaces it/);
+    assert.equal(t.prompts.length, 1);
+    assert.ok(existsSync([...worktrees][0]!));
+    git(target, 'update-ref', '-d', 'refs/agentsys');
+    await t.pass();
+    assert.equal(HEADS(target).length, 1);
+    assert.ok(t.prompts[1]!.includes(HEADS(target)[0]![0]!));
+  });
+});
+/** The commit the pull request was reviewed at, seen from a worktree. */
+const t0 = (dir: string): string => git(dir, 'rev-parse', 'origin/ticket/20').trim();
+
+describe('what is saved, and for whom', () => {
+  it('does not call a patch saved when git wrote only part of it and reported success', async () => {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const path = process.env['PATH'];
+    // What a full disk does, within bounds: git may write one block, and says nothing. Then a patch that ends
+    // cleanly after a file, so that it applies. Never /dev/full here: reading it back has no end.
+    for (const short of [`trap '' XFSZ; ulimit -f 1`,
+      `${real} "$@"; for a; do case $a in --output=*) f=\${a#--output=};; esac; done; n=$(grep -n '^diff --git' "$f" | tail -1 | cut -d: -f1); head -n $((n - 1)) "$f" > "$f.cut"; mv "$f.cut" "$f"; exit 0`]) {
+      box.cleanup(); fixture();
+      const bin = join(box.root, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" diff-tree "*) ${short};; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+      const t = setup((dir) => { edit(dir); writeFileSync(join(dir, 'long.txt'), 'a line\n'.repeat(2000)); return REPLY; });
+      process.env['PATH'] = `${bin}:${path}`;
+      let said: string;
+      try { said = (await t.pass()).result!; } finally { process.env['PATH'] = path; }
+      assert.match(said, /could not be saved/);
+      assert.deepEqual(readdirSync(listRuns()[0]!.evidenceDir!).filter((n) => n.startsWith('worktree')), []);
+      const dir = [...worktrees].at(-1)!;
+      assert.equal(readFileSync(join(dir, 'code.txt'), 'utf8'), 'one\n2\nthree\n');
+      // With room again, the next attempt saves it.
+      await t.pass();
+      assertEdited(applied(join(listRuns().sort((x, y) => x.startedAt.localeCompare(y.startedAt))[0]!.evidenceDir!, 'worktree.patch'), t.head));
+    }
+  });
+
+  it('writes the patch to a file of its own, not through a link left in its place', async () => {
+    const outside = join(box.root, 'outside.txt');
+    writeFileSync(outside, 'mine\n');
+    const t = setup((dir, _attempt, runId) => { edit(dir); symlinkSync(outside, join(getRun(runId)!.evidenceDir!, 'worktree.patch.partial')); return REPLY; });
+    assertEdited(applied(patchOf((await t.pass()).result!), t.head));
+    assert.equal(readFileSync(outside, 'utf8'), 'mine\n');
+  });
+
+  it('gives an attempt no work of another repository, nor of a run that names none', async () => {
+    const t = setup((dir) => { edit(dir); return 'A gate failed.'; }, 'sweep');
+    await t.pass();
+    const [run] = listRuns();
+    for (const [id, repo] of [['run_other', 'example-org/private'], ['run_none', undefined]] as const) {
+      const evidenceDir = join(box.root, 'evidence', id);
+      mkdirSync(evidenceDir);
+      writeFileSync(join(evidenceDir, 'worktree.patch'), 'private\n');
+      writeFileSync(join(evidenceDir, 'worktree.json'), JSON.stringify({ head: t.head, patch: true, refs: [] }));
+      const { repo: _own, ...rest } = run!;
+      saveRun({ ...rest, ...(repo ? { repo } : {}), id, evidenceDir, startedAt: new Date(Date.now() + 60_000).toISOString() });
+    }
+    assert.equal(earlierWork({ slug: 'example-org/larkspur' } as PassContext, 'loop-sweep-20')?.patch, join(run!.evidenceDir!, 'worktree.patch'));
+    assert.equal(earlierWork({ slug: 'example-org/elsewhere' } as PassContext, 'loop-sweep-20'), undefined);
+  });
+
+  it('tells the next sweep which commit the patch is for, and nothing once one delivered', async () => {
+    const t = setup((dir) => { edit(dir); return 'A gate failed.'; }, 'sweep');
+    await t.pass();
+    await t.pass();
+    assert.match(t.prompts[1]!, new RegExp(`worktree\\.patch, which \`git apply\` takes at commit ${t.head}`.replace(t.head, git(target, 'rev-parse', 'origin/dev').trim())));
+    const ctx = { slug: 'example-org/larkspur' } as PassContext;
+    assert.ok(earlierWork(ctx, 'loop-sweep-20'));
+    const last = listRuns().sort((a, b) => a.startedAt.localeCompare(b.startedAt)).at(-1)!;
+    saveRun({ ...last, delivery: { status: 'delivered', reason: 'fixture', evidence: ['PR #21'] } });
+    assert.equal(earlierWork(ctx, 'loop-sweep-20'), undefined);
+  });
+
+  it('stops git in a folder it moves aside, so nothing done there reaches the new worktree', async () => {
+    for (const cutBefore of [false, true]) {
+      box.cleanup(); fixture();
+      const t = setup(() => REPLY);
+      const { dir, patch } = await killedDuring(t, { status: 'checks-failed' });
+      const ctx = { slug: 'example-org/larkspur', stateDir: loopDir('example-org/larkspur'), repo: t.repo, commands: t.commands, log: () => {} } as unknown as PassContext;
+      mkdirSync(patch);
+      // A loop killed between the two steps: git is stopped, the folder not yet moved.
+      if (cutBefore) writeFileSync(join(dir, '.git'), 'gitdir: /set-aside-by-agentsys\n');
+      t.push();
+      await openWorktree(ctx, dir, 'origin/ticket/20', 'ticket/20');
+      const aside = join(dirname(dir), readdirSync(dirname(dir)).find((n) => n.startsWith(`${basename(dir)}-unsaved-`))!);
+      assert.equal(readFileSync(join(aside, 'later.txt'), 'utf8'), 'not committed\n');
+      for (const args of [['add', '-A'], ['commit', '-qam', 'late'], ['push', 'origin', 'HEAD:ticket/20']]) assert.throws(() => git(aside, ...args), /not a git repository/);
+      assert.equal(git(dir, 'status', '--porcelain'), '');
+      assert.ok(existsSync(join(dir, 'pushed.txt')));
+    }
   });
 });

@@ -962,15 +962,31 @@ be read stops the loop, with its path in the error. A dry run takes no lock.
 ### What a run leaves behind
 
 A fix, sweep or shape run works in a worktree the loop removes afterwards. Whatever the run came to, the
-loop first saves what it changed, committed or not, new files included and ignored ones left out, as
-`worktree.patch` in the run's evidence folder. The item's result names the file within the state
-directory, the pass log gives its full path, and the next attempt of a fix or sweep is told where it is.
-To use it yourself, check out the commit the result names and run `git apply` on it.
+loop first saves what it changed as `worktree.patch` in the run's evidence folder. The patch holds every
+changed file, committed or not, and also untracked files that git does not ignore, such as a scratch file
+or an unignored credential a check wrote. It stays on this machine; read it before you share it.
+
+Commits and stashes the run made that no remote has are kept in the clone under `refs/agentsys/<run id>/`.
+That covers a rebase it did not finish and a commit it moved away from. The loop never removes a stash.
+One made meanwhile that it cannot tell from yours is mentioned, and not kept or named.
+
+The item's result names the file within the state directory and the refs, and the pass log gives the full
+path. The next attempt of a fix or sweep is told both, unless the earlier one delivered. To use the patch
+yourself, check out the commit the result names and run `git apply` on it. `git show <ref>` shows a kept
+commit, and `git update-ref -d <ref>` drops it.
 
 If saving fails, the result says so and the worktree stays. The next attempt tries again, and so does the
-first attempt after a loop was killed during a run. If that fails too, or nobody has confirmed that the
-run stopped, the folder is moved aside, never deleted, and the pass log says where. Review, assess,
-merge-check and replay runs may only read, so nothing is saved for them.
+first attempt after a loop was killed during a run. If only the files cannot be saved, the folder is moved
+aside, where git no longer works, and the pass log says where. If the commits cannot be kept, no attempt
+starts until they can. While nobody has confirmed that a run stopped, nothing else starts on its pull
+request or ticket in that stage.
+
+These worktrees are under `/var/tmp`. The loop does not delete a folder it kept or moved aside, but the
+system may: systemd's own default removes files there after 30 days, and some distributions switch that
+off (`systemd-tmpfiles --cat-config` shows the `/var/tmp` line). Copy out what you still need. Saved
+patches and kept refs are not under `/var/tmp`.
+
+Review, assess, merge-check and replay runs may only read, so nothing is saved for them.
 
 ### Deploying a merged change
 

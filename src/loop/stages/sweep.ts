@@ -160,7 +160,7 @@ async function prepare(ctx: PassContext, chosen: Candidate): Promise<void> {
       // A one-time line every commit of this attempt carries: a pull request whose
       // commits all carry it is this run's work, not a concurrent actor's.
       const attemptTrailer = `Agent-System-Sweep-Attempt: ${randomUUID()}`;
-      const earlier = earlierWork(taskId);
+      const earlier = earlierWork(ctx, taskId);
       const result = await runModel(ctx, {
         loop: { stage: 'sweep', item: `#${issue.number}`, workType: chosen.item.stopLine!.workType, stopLine: chosen.item.stopLine!.rung,
           sweepNoPullAtDispatch: true, sweepBase: ctx.base },
