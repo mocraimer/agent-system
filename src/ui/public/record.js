@@ -140,6 +140,7 @@ export function draw() {
       h('h1', { tabindex: -1, dir: 'auto', 'data-key': 'title' }, item.title),
       h('p', { class: 'standing', 'data-key': 'standing' }, h('b', null, item.column), h('span', { dir: 'auto' }, ` · ${item.because}`)),
       item.waitsFor ? h('p', { class: 'dim', 'data-key': 'waits' }, `Waits for ${item.waitsFor}`) : null,
+      data.itemAge ? h('p', { class: 'dim', 'data-key': 'age' }, `Opened ${age(ctx.now() - Date.parse(data.itemAge))} ago${item.updatedAt ? `, updated ${age(ctx.now() - Date.parse(item.updatedAt))} ago` : ''}`) : null,
       h('p', { class: 'record-links', 'data-key': 'links' },
         item.action && item.station && item.action !== 'open' ? h('button', { type: 'button', class: 'primary', 'data-do': 'decide' }, 'Decide') : null,
         h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'GitHub ↗')),
