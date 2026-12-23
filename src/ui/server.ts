@@ -502,7 +502,7 @@ async function mutationRoute(ctx: RequestContext, options: HandlerOptions): Prom
     const subscription = decodeURIComponent(path.slice('/api/policies/'.length));
     if (!subscription || !/^[\w.-]{1,128}$/.test(subscription)) throw new HttpError(422, 'invalid-subscription', 'subscription is invalid.');
     const current = options.commands.policy(subscription).policy;
-    return sendMutation(ctx.res, () => options.commands.policySet(actor, policyInput(body, current)));
+    return sendMutation(ctx.res, () => options.commands.policySet(actor, policyInput(subscription, body, current)));
   }
   if (path === '/api/ledger/policy') {
     return sendMutation(ctx.res, () => options.commands.ledgerAllowanceSet(actor, boundedNumber(body.allowanceUsd, 'allowanceUsd', Number.MIN_VALUE, 1_000_000)));
@@ -725,13 +725,14 @@ function narrowInput(body: JsonObject): NarrowInput {
  * The policy to save: `current` with the values given. As in the CLI, a value left out or left blank
  * keeps what is set, and one this form does not show, such as the weekly ramp, is never dropped.
  */
-function policyInput(body: JsonObject, current: PolicyInput): PolicyInput {
+function policyInput(subscriptionId: string, body: JsonObject, current: PolicyInput): PolicyInput {
   const given = (key: string, min: number, max: number, now: number): number => {
     const value = body[key];
     return value === undefined || (typeof value === 'string' && value.trim() === '') ? now : boundedNumber(value, key, min, max);
   };
   return {
     ...current,
+    subscriptionId,
     fiveHourThresholdPercent: given('fiveHourThresholdPercent', 0, 100, current.fiveHourThresholdPercent),
     weeklyThresholdPercent: given('weeklyThresholdPercent', 0, 100, current.weeklyThresholdPercent),
     safetyMarginPercent: given('safetyMarginPercent', 0, 100, current.safetyMarginPercent),

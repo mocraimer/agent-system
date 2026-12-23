@@ -160,7 +160,7 @@ async function fillDispatch(page: Page, values: Record<string, string>): Promise
     'Trigger source (optional)': values.triggerSource ?? '',
     Prompt: 'run the isolated browser task',
     'Estimate: five-hour %': '1',
-    'Estimate: weekly %': '1',
+    'Estimate: weekly %': values.weeklyPercent ?? '1',
     'Uncertainty %': '1',
     'Estimate basis detail': 'bounded browser test estimate',
     'Estimate basis': 'operator-bound',
@@ -265,6 +265,11 @@ test('drives the control workflow with isolated fake adapters and survives resta
     await expect(page.locator('#operation-status')).toContainText('Adapter invoked: no');
     expect(fake.usageCalls).toBe(0);
     expect(fake.dispatchCalls).toBe(0);
+
+    // An estimate left blank is refused, not taken as a run that costs nothing.
+    await fillDispatch(page, { taskId: 'task-blank-estimate', weeklyPercent: '' });
+    await expect(page.getByText('estimate.weeklyPercent must be between 0 and 100.')).toBeVisible();
+    expect((await apiJson(page, '/api/status?taskId=task-blank-estimate')).runs).toEqual([]);
 
     const approvalId = await createApproval(page);
 

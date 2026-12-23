@@ -269,7 +269,8 @@ function dispatchForm(operationOutput) {
       actions: checked, model: fields.model.value || undefined, effort: fields.effort.value || undefined,
       prBase: fields.prBase.value || undefined, targetProject: fields.targetProject.value || undefined,
       settings: { model: fields.model.value || undefined, effort: fields.effort.value || undefined, acceptVendorDefault: form.querySelector('input[name=acceptVendorDefault]').checked },
-      estimate: { fiveHourPercent: Number(fields.fiveHourPercent.value), weeklyPercent: Number(fields.weeklyPercent.value), uncertaintyPercent: Number(fields.uncertaintyPercent.value), basis: fields.estimateBasis.value, detail: fields.estimateDetail.value },
+      // Sent as typed: the server refuses a blank, which Number() would turn into an estimate of 0.
+      estimate: { fiveHourPercent: fields.fiveHourPercent.value, weeklyPercent: fields.weeklyPercent.value, uncertaintyPercent: fields.uncertaintyPercent.value, basis: fields.estimateBasis.value, detail: fields.estimateDetail.value },
     };
     try { const result = await api('/api/dispatch', { method: 'POST', body: JSON.stringify(payload) }); showOperation(operationOutput, result); } catch (error) { showToast(error.message, true); }
   });
@@ -348,7 +349,7 @@ function policyForm(usage) {
 }
 
 function ledgerForm() {
-  return commandForm('Set paid-call allowance', [['allowanceUsd', 'Allowance USD']], async (values) => api('/api/ledger/policy', { method: 'POST', body: JSON.stringify({ allowanceUsd: Number(values.allowanceUsd) }) }));
+  return commandForm('Set paid-call allowance', [['allowanceUsd', 'Allowance USD']], async (values) => api('/api/ledger/policy', { method: 'POST', body: JSON.stringify(values) }));
 }
 
 function versionForm() {
@@ -1015,7 +1016,7 @@ async function renderSteer(current, mode) {
   state.fetched = steer.freshness?.revision;
   const stopLines = policyTable(steer.policy.stopLines, 'stop-line', ['New value'], (row) => {
     const input = el('input', { type: 'number', min: '0', max: '20', value: /^\d+$/.test(row.live) ? row.live : '', 'aria-label': `New stop-line for ${row.key}` });
-    return { cells: [el('td', {}, [input])], read: () => ({ label: row.key, value: Number(input.value) }) };
+    return { cells: [el('td', {}, [input])], read: () => ({ label: row.key, value: input.value }) };
   });
   const tiers = policyTable(steer.policy.tiers, 'tier', ['Runtime', 'Model', 'Effort', '5h %', 'Weekly %'], (row) => {
     const [runtime = '', model = '', effort = '', five = '', weekly = ''] = row.live.split(' · ');
@@ -1025,7 +1026,7 @@ async function renderSteer(current, mode) {
     f.runtime.readOnly = true;
     return {
       cells: Object.values(f).map((i) => el('td', {}, [i])),
-      read: () => ({ stage: row.stage, runtime, model: f.model.value, effort: f.effort.value, fiveHourPercent: Number(f.five.value), weeklyPercent: Number(f.weekly.value) }),
+      read: () => ({ stage: row.stage, runtime, model: f.model.value, effort: f.effort.value, fiveHourPercent: f.five.value, weeklyPercent: f.weekly.value }),
     };
   });
   const limits = el('table', { class: 'policy' }, [el('thead', {}, [el('tr', {}, ['Setting', 'Live', 'Proposed'].map((h) => el('th', { text: h })))]),
