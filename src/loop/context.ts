@@ -21,6 +21,8 @@ import type { ActResult, HeldBy, Item, PassContext, PassStage, StagePlan } from 
 import { causeKey, passedOver, refusalCauses, stageCause } from './causes.js';
 import type { BlockCause, MissingGrant } from './causes.js';
 import { beforeDispatch, CapacityWait, freeGrant, modelRan, untilFree, usingGrant } from './act-queue.js';
+import { beginWork, endWork } from './kept-work.js';
+import type { KeptWork } from './kept-work.js';
 
 // The whole label vocabulary is declared in one place; re-exported here so the
 // stages that already read HUMAN through this module keep their import.
@@ -201,7 +203,7 @@ export interface ModelRun {
 }
 
 /** What a dispatch came to, with why when it did not complete. */
-export type ModelResult = DispatchCommandResult & HeldBy & { causes?: BlockCause[] };
+export type ModelResult = DispatchCommandResult & HeldBy & { causes?: BlockCause[]; /** For a run that may change files. */ kept?: KeptWork };
 
 /**
  * Whether a dispatch ended without its option having worked on the task: no
@@ -241,7 +243,10 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
       causes: available.causes,
     };
   }
-  const result = await dispatchHolding(ctx, {
+  // A run that may change files has what it changed saved before its worktree goes, whatever it came to.
+  const writes = run.actions.includes('author-changes');
+  if (writes) await beginWork(ctx, run.cwd, run.taskId);
+  const ended = await dispatchHolding(ctx, {
     taskId: run.taskId,
     repo: ctx.slug,
     workClass: `loop-${run.stage}`,
@@ -266,7 +271,11 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
     timeoutMs: run.timeoutMs,
     entry: run.entry ?? 'prompt',
     promptVersion: { template: run.template, digest: promptDigest(run.template) },
+  }).catch(async (err: unknown) => {
+    if (writes) await endWork(ctx, run.cwd);
+    throw err;
   });
+  const result: ModelResult = writes ? { ...ended, kept: await endWork(ctx, run.cwd, ended) } : ended;
   const { kind, summary } = result.outcome;
   if (kind === 'completed') return result;
   // The claim counts runs afresh, so a slot another loop took since the preview is found there.
@@ -275,8 +284,8 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
   return {
     ...result,
     causes: neverStarted(result)
-      ? refusalCauses(run.stage, run.tier, { kind, summary, reason: whyNot(result), by: 'dispatch', actions: run.actions, ...(result.admission?.windows ? { windows: result.admission.windows } : {}) })
-      : [{ key: `the ${run.stage} run on ${run.tier.runtime} failed: ${causeKey(summary)}`, detail: `${tierLabel(run.tier)}: ${whyNot(result)}`, runtime: run.tier.runtime }],
+      ? refusalCauses(run.stage, run.tier, { kind, summary, reason: whyNot(ended), by: 'dispatch', actions: run.actions, ...(result.admission?.windows ? { windows: result.admission.windows } : {}) })
+      : [{ key: `the ${run.stage} run on ${run.tier.runtime} failed: ${causeKey(summary)}`, detail: `${tierLabel(run.tier)}: ${whyNot(ended)}`, runtime: run.tier.runtime }],
   };
 }
 
@@ -536,8 +545,9 @@ export function noResult(stage: PassStage, tier: Tier, result: ModelResult, choi
 }
 
 /** Why a dispatch did not produce a finished run, in one line for the pass log. */
-export function whyNot(result: DispatchCommandResult): string {
-  return `${result.outcome.kind}: ${result.outcome.summary}`;
+export function whyNot(result: Pick<ModelResult, 'outcome' | 'kept'>): string {
+  const why = `${result.outcome.kind}: ${result.outcome.summary}`;
+  return result.kept?.said ? `${why.replace(/\.$/, '')}.${result.kept.said}` : why;
 }
 
 export const short = (sha: string): string => sha.slice(0, 8);

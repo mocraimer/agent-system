@@ -97,7 +97,7 @@ export interface ActResult extends HeldBy {
   /** It never started: every option it could run on waits for a grant's free slot. */
   waiting?: boolean;
   faults?: Fault[];
-  /** A person decided the item while it waited, or while a run worked on it: nothing is left to do, so the pass reads it as skipped. */
+  /** Nothing is left for the pass to do, so it reads the item as skipped: a person decided it while it waited or while a run worked on it, or only a person can move it on. */
   decided?: true;
   /** With `decided`, the status the pull request has now. */
   owner?: StatusLabel;

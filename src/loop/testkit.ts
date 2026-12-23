@@ -10,7 +10,7 @@ import type { AuthorityDecision, DispatchRequest } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js';
-import type { Repo } from './git.js';
+import type { CommitMarks, Repo } from './git.js';
 import { NotWritten } from './github.js';
 import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun, WriteOptions } from './github.js';
 import type { TextHistory, TicketText } from './grant.js';
@@ -177,6 +177,12 @@ export class FakeRepo implements Repo {
   }
   addWorktree(dir: string): Promise<void> { this.worktrees.add(dir); this.added.push(dir); return Promise.resolve(); }
   removeWorktree(dir: string): Promise<void> { this.worktrees.delete(dir); return Promise.resolve(); }
+  /** No fixture run changes a file; `keep-work.test.ts` uses a real worktree. */
+  snapshot(): Promise<string> { return Promise.resolve(SHA('tree')); }
+  writePatch(): Promise<void> { return Promise.reject(new Error('no fixture run changes a file')); }
+  commitMarks(): Promise<CommitMarks> { return Promise.resolve({ head: SHA('head'), stashes: [], logged: 0, others: [] }); }
+  keepCommits(): Promise<{ refs: string[]; unsure: boolean }> { return Promise.resolve({ refs: [], unsure: false }); }
+  setAside(): Promise<void> { return Promise.reject(new Error('no fixture run changes a file')); }
 }
 
 export interface Write { kind: string; target: number; body?: string }

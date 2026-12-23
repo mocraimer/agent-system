@@ -1,5 +1,6 @@
 import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { Choice, ChoiceRequest } from '../context.js';
+import { closeWorktree, lostRunAt, openWorktree } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
 import { AT_ONCE, NotWritten } from '../github.js';
 import type { Comment, Issue } from '../github.js';
@@ -102,7 +103,8 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     const round = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).length;
     const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}${round ? `-r${round}` : ''}`;
     const running = next.kind === 'review' ? reviewTaskId(issue.number, fingerprint, round, state!) : taskId;
-    if (ctx.commands.lostRun(running)) { skip(waitsOnRun(running)); continue; }
+    const lost = ctx.commands.lostRun(running) ? running : lostRunAt(ctx, ['shape', 'shape-review'], ref);
+    if (lost) { skip(waitsOnRun(lost)); continue; }
     planned++;
     const header = [rules.SHAPE_MARKER, rules.renderShapeFingerprint(fingerprint)];
     const request: ChoiceRequest = {
@@ -181,7 +183,7 @@ async function draftProposal(
 ): Promise<{ draft: string } | ActResult> {
   const { tier } = choice;
   const dir = worktreeDir(ctx, `shape-${issue.number}`);
-  await ctx.repo.addWorktree(dir, ctx.policyRef);
+  await openWorktree(ctx, dir, ctx.policyRef);
   try {
     const out = outputPath(ctx, taskId);
     const result = await runModel(ctx, {
@@ -193,7 +195,7 @@ async function draftProposal(
     if (!draft) return { produced: false, summary: `no proposal: ${whyNot(result)}`, ...noResult('shape', tier, result, choice) };
     return { draft };
   } finally {
-    await ctx.repo.removeWorktree(dir);
+    await closeWorktree(ctx, dir);
   }
 }
 
@@ -237,7 +239,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   if (changed) return changed;
 
   const dir = worktreeDir(ctx, `shape-review-${r.issue.number}`);
-  await ctx.repo.addWorktree(dir, ctx.policyRef);
+  await openWorktree(ctx, dir, ctx.policyRef);
   let text: string | undefined;
   let unread: Pick<ActResult, 'causes' | 'heldBy'> = { causes: [...passedOver(picked.causes), stageCause('the shape review gave no usable verdict', tier)] };
   try {
@@ -253,7 +255,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
     if (text === undefined) unread = noResult('shape', tier, result, picked);
   } finally {
-    await ctx.repo.removeWorktree(dir);
+    await closeWorktree(ctx, dir);
   }
 
   const now = await readAgain(ctx, r.issue.number, r.grants);

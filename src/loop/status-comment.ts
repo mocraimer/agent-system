@@ -39,6 +39,7 @@ const SHORT: Record<string, string> = {
   'stop-line': 'stop-line ends before this stage',
   'no-progress': 'a fix round made no progress',
   'round-cap': 'fix rounds used up',
+  'fix-attempts': 'fix attempts used up',
   'no-opinion': 'no stage spoke for it',
   'review-attempts': 'review attempts used up',
   'review-uncertain': 'a review run is not confirmed stopped',
@@ -120,6 +121,10 @@ export function causeOf(s: Situation): Cause {
   }
   if (/^no progress/.test(reason)) {
     return { cause: 'no-progress', why: 'A fix round did not move the findings.', next: DECIDE };
+  }
+  if (/^fix attempts used up/.test(reason)) {
+    return { cause: 'fix-attempts', why: `The loop cannot go on without a person — ${reason}.`,
+      next: 'Needs you: push a fix, which the loop reviews afresh with new attempts, or add `accept-findings` to accept what stands.' };
   }
   if (/^round cap/.test(reason)) {
     return { cause: 'round-cap', why: 'The loop used all its fix rounds on this pull request.', next: DECIDE };

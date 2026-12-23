@@ -537,7 +537,8 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
           const { result } = item;
           plan.faults.push(...(result?.faults ?? []));
           if (item.decision.kind !== 'dispatch' || !(result?.decided || result?.unread)) continue;
-          item.decision = { kind: 'skip', reason: item.decision.detail, ...(result.owner ? { owner: result.owner } : {}) };
+          // The status comment gives the reason of a skip that says who moves next, so that is what came of it, not the plan.
+          item.decision = result.owner ? { kind: 'skip', reason: result.summary, owner: result.owner } : { kind: 'skip', reason: item.decision.detail };
           if (result.unread) (plan.unread ??= []).push(item.ref);
           // With no status to give it, the pull request keeps the label and the comment it has.
           const pull = /^PR #(\d+)/.exec(item.ref)?.[1];

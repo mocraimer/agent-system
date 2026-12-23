@@ -5,6 +5,7 @@ import { isClaimText, loopComment } from '../markers.js';
 import { randomUUID } from 'node:crypto';
 import { chooseOption, HUMAN_LABEL, modelTrailer, noOption, noResult, optionsLabel, previewDispatch, runModel, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { ChoiceRequest } from '../context.js';
+import { closeWorktree, earlierWork, openWorktree } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
 import { resolveStopLine, rung, shapeGrants, stageOptions, sweepRunsPerPass } from '../policy.js';
@@ -152,18 +153,20 @@ async function prepare(ctx: PassContext, chosen: Candidate): Promise<void> {
         ] }), AT_ONCE);
         wroteClaim = true;
       }
-      await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);
+      await openWorktree(ctx, dir, `origin/${ctx.base}`);
       const existing = await ctx.store.pullsFromHead(`ticket/${issue.number}`);
       if (existing.some((p) => p.state === 'OPEN')) return { produced: false, summary: 'A PR appeared before this sweep attempt began; no work was dispatched.', blocked: 'Inspect the PR and claim before retrying.',
         causes: [stageCause('a pull request for the ticket appeared before the sweep started', tier, 'Inspect the PR and claim before retrying.')] };
       // A one-time line every commit of this attempt carries: a pull request whose
       // commits all carry it is this run's work, not a concurrent actor's.
       const attemptTrailer = `Agent-System-Sweep-Attempt: ${randomUUID()}`;
+      const earlier = earlierWork(ctx, taskId);
       const result = await runModel(ctx, {
         loop: { stage: 'sweep', item: `#${issue.number}`, workType: chosen.item.stopLine!.workType, stopLine: chosen.item.stopLine!.rung,
           sweepNoPullAtDispatch: true, sweepBase: ctx.base },
         stage: 'sweep', template: 'sweep', tier, taskId, cwd: dir, actions: ['author-changes', 'push-branch', 'open-pr'], timeoutMs: 3_600_000,
-        prompt: sweepPrompt({ repo: ctx.slug, issue, base: ctx.base, claimCommentId: claimId, recovering: chosen.recovering, commitTrailer: `${modelTrailer(tier, 'sweep')}\n${attemptTrailer}`, ...(chosen.shape ? { shape: chosen.shape } : {}) }),
+        prompt: sweepPrompt({ repo: ctx.slug, issue, base: ctx.base, claimCommentId: claimId, recovering: chosen.recovering, commitTrailer: `${modelTrailer(tier, 'sweep')}\n${attemptTrailer}`, ...(chosen.shape ? { shape: chosen.shape } : {}),
+          ...(earlier !== undefined ? { earlier } : {}) }),
       });
       dispatched = result.runtimeDispatched;
       const after = await ctx.store.pullsFromHead(`ticket/${issue.number}`);
@@ -183,13 +186,13 @@ async function prepare(ctx: PassContext, chosen: Candidate): Promise<void> {
       const left = (key: string, next?: string): { causes: BlockCause[] } => ({ causes: [...passedOver(picked.causes), ...(result.causes ?? [stageCause(key, tier, next)])] });
       // The PR or escalation is a live observation, not proof that this runtime
       // created it. Another actor can act on the same ticket while it runs.
-      if (opened) return { produced: false, summary: `PR #${opened.number} is open from ticket/${issue.number}; ${result.outcome.kind}, but this run's ownership of it is unverified.`,
+      if (opened) return { produced: false, summary: `PR #${opened.number} is open from ticket/${issue.number}; ${result.outcome.kind}, but this run's ownership of it is unverified.${result.kept?.said ?? ''}`,
         blocked: 'Inspect the retained run and PR before crediting delivery.',
         ...left('the sweep run finished and an open pull request is not provably its own', 'Inspect the retained run and PR before crediting delivery.') };
-      if (escalated) return { produced: false, summary: `Ticket #${issue.number} is escalated; ${result.outcome.kind}, but this run's ownership of that change is unverified.`,
+      if (escalated) return { produced: false, summary: `Ticket #${issue.number} is escalated; ${result.outcome.kind}, but this run's ownership of that change is unverified.${result.kept?.said ?? ''}`,
         blocked: 'Inspect the retained run and ticket before crediting delivery.',
         ...left('the sweep run finished and the ticket is escalated, not provably by it', 'Inspect the retained run and ticket before crediting delivery.') };
-      return { produced: false, summary: `no pull request after the run; ${whyNot(result)}. The claim stays, so the next pass recovers it.`,
+      return { produced: false, summary: `no pull request after the run; ${whyNot(result).replace(/\.?$/, '.')} The claim stays, so the next pass recovers it.`,
         ...left('the sweep run finished without opening a pull request') };
     } finally {
       // A claim for work that never reached a runtime would hold the ticket with
@@ -199,7 +202,7 @@ async function prepare(ctx: PassContext, chosen: Candidate): Promise<void> {
           ctx.log(`sweep: could not release claim comment ${claimId} on #${issue.number}: ${err instanceof Error ? err.message : String(err)}`);
         });
       }
-      await ctx.repo.removeWorktree(dir);
+      await closeWorktree(ctx, dir);
     }
   };
 }
