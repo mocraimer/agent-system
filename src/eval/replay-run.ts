@@ -63,8 +63,8 @@ export interface ReplayDeps {
   /** The individual approval the runs are dispatched under, when not a grant. */
   approvalId?: string;
   triggerSource?: string;
-  /** The pull request's title and body, read when the case is run; the review quotes them. */
-  pull(number: number): Promise<{ title: string; body: string }>;
+  /** The pull request's title and body, read when the case is run; the review quotes them. None: the loop may not work on it. */
+  pull(number: number): Promise<{ title: string; body: string } | undefined>;
 }
 
 /**
@@ -91,12 +91,9 @@ export async function replaySuite(deps: ReplayDeps, suite: EvalSuite, config: Co
       continue;
     }
     const setupStartedAt = new Date().toISOString();
-    let pull: { title: string; body: string };
-    try {
-      pull = await deps.pull(pr);
-    } catch (err) {
-      // One case nobody could read is not run; the other trials stand.
-      runs.push({ caseId: c.id, outcome: 'not run', observed: `the pull request could not be read: ${err instanceof Error ? err.message : String(err)}` });
+    const pull = await deps.pull(pr);
+    if (!pull) {
+      runs.push({ caseId: c.id, outcome: 'not run', observed: 'this repository\'s loop does not work on the pull request it names' });
       continue;
     }
     const dir = isolatedWorktreeDir(deps.scratch, `replay-${c.id}`);

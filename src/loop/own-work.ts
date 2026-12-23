@@ -15,6 +15,9 @@ import type { Authored, LoopAccount } from './markers.js';
 type NoWords = 'repo' | 'viewerLogin' | 'issueState' | 'openedByCollaborator' | 'labelActor' | 'pullCommits' | 'replacedPullHeads'
   | 'commitsAbove' | 'branchHead' | 'runsForCommit' | 'runJobs';
 
+/** Thrown for a pull request the loop may not work on, so a caller can tell it from a read that failed. */
+export class NotOurWork extends Error {}
+
 /** Opened by the account, from a branch of this repository. An author GitHub does not name is nobody's, so not the account's. */
 export const openedByAccount = (item: { author?: string; sameRepo?: boolean }, account: LoopAccount | undefined): boolean =>
   wroteIt({ ...(item.author !== undefined ? { author: item.author } : {}) }, account) && (!('sameRepo' in item) || item.sameRepo === true);
@@ -51,7 +54,7 @@ export function ownWorkOnly<S extends StoreReader>(store: S, account: LoopAccoun
     listOpenPulls: async () => open('open pull request(s)', await store.listOpenPulls()),
     pull: async (n) => {
       const pr = await store.pull(n);
-      if (!ours(pr)) throw new Error(`Pull request #${n} was not opened by ${account} from a branch of this repository, and this loop works on no other.`);
+      if (!ours(pr)) throw new NotOurWork(`Pull request #${n} was not opened by ${account} from a branch of this repository, and this loop works on no other.`);
       return pr;
     },
     pullsFromHead: (branch) => pulls(store.pullsFromHead(branch)),

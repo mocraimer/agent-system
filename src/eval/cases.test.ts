@@ -125,15 +125,19 @@ describe('a frozen case replays against a configuration and records a trial', ()
     assert.equal(listTrials().length, 1, 'the trial is recorded');
   });
 
-  it('leaves a case whose pull request cannot be read as not run, and starts nothing for it', async () => {
+  it('leaves a case whose pull request the loop may not work on as not run, and starts nothing for it', async () => {
     const { suite } = freeze();
     const dispatched: DispatchTaskInput[] = [];
     const before = fakeRepo.worktrees.length;
-    const trial = await replaySuite({
-      repo: fakeRepo, scratch, pull: () => Promise.reject(new Error('not opened by operator')), dispatch: (input) => { dispatched.push(input); return reviewing('x')(input); },
+    const replay = (pull: () => Promise<undefined>) => replaySuite({
+      repo: fakeRepo, scratch, pull, dispatch: (input) => { dispatched.push(input); return reviewing('x')(input); },
     }, suite, parseConfiguration(`review:pi-local/model-x/high:${promptDigest('review').slice(0, 8)}`));
-    assert.deepEqual(trial.runs.map((r) => [r.outcome, r.observed]), [['not run', 'the pull request could not be read: not opened by operator']]);
+    const trial = await replay(() => Promise.resolve(undefined));
+    assert.deepEqual(trial.runs.map((r) => [r.outcome, r.observed]), [['not run', 'this repository\'s loop does not work on the pull request it names']]);
     assert.deepEqual([dispatched.length, fakeRepo.worktrees.length], [0, before]);
+    const recorded = listTrials().length;
+    await assert.rejects(replay(() => Promise.reject(new Error('GitHub did not answer'))), /did not answer/);
+    assert.equal(listTrials().length, recorded, 'a read that failed is no evidence about the prompt');
   });
 
   it('a review that misses the defect fails the case; a configuration that was never run is not run, not FAIL', async () => {
