@@ -64,9 +64,10 @@ the loop itself stops at 95% at the reset. At 12 hours out the ceiling is 85%. I
 
 **Bounds.** The admission bounds are operator-set. Claude rows keep their earlier bounds except shape
 at xhigh, which takes 6% five-hour and 2% weekly, because the page prices Opus 5.5 · xhigh at about
-1.9 times Opus 5.5 · high per task ($3.8649 against $2.0622, both estimated). `pi-local` rows have no
-five-hour bound, because Codex reports no five-hour window, and take the weekly bound of the Claude
-row beside them. The `gpt-6.1-sol` · max rows take 2% weekly for shape and 3% for the first review row.
+1.9 times Opus 5.5 · high per task ($3.8649 against $2.0622, both estimated). `pi-local` rows were
+set without a five-hour bound, because Codex reported no five-hour window then ([it does
+now](adr/20261223-codex-five-hour-window-is-optional.md)), and take the weekly bound of the Claude row
+beside them. The `gpt-6.1-sol` · max rows take 2% weekly for shape and 3% for the first review row.
 
 ## Superseded: current model choices — 2026-09-22
 

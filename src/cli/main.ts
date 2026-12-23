@@ -1366,7 +1366,7 @@ async function dispatchCommand(flags: Map<string, string | true>): Promise<numbe
         `  ${window.kind.padEnd(10)} used ${window.usedPercent}%  reserved ${window.reservedPercent.toFixed(1)}%  ` +
           `margin ${window.marginPercent}%  need ${window.estimatePercent.toFixed(1)}%  available ${window.availablePercent.toFixed(1)}%  ` +
           `${window.fits ? 'fits' : 'DOES NOT FIT'}` +
-          `${window.undeclared ? '  [UNDECLARED — this account reports it; widen --windows]' : ''}`,
+          `${window.undeclared ? '  [UNDECLARED — checked because this account reports it; add it to --windows only if a reading without it should block]' : ''}`,
       );
     }
     console.log(`  estimate basis: ${admission.estimate.basis} — ${admission.estimate.detail}`);

@@ -432,12 +432,9 @@ describe('the decision is shown, not just made', () => {
 });
 
 
-// Holds the decision in docs/adr/20261015-subscription-windows-are-declared.md.
+// Holds the decisions in docs/adr/20261015-subscription-windows-are-declared.md and
+// docs/adr/20261223-codex-five-hour-window-is-optional.md.
 describe('a subscription metered on one window', () => {
-  // The basis is the operator's ruling of 2026-09-09 — "its true codex does not
-  // have hourly and has only weekly usage" — not a vendor document and not the
-  // observed `secondary: null`, which alone cannot tell an absent limit from
-  // telemetry that failed to arrive.
   const CODEX = 'openai-codex';
 
   const weeklyOnly = (weekly: number): UsageReading => ({
@@ -540,7 +537,7 @@ describe('a subscription metered on one window', () => {
     assert.equal(decision.reading?.windows.length, 2, 'the unexpected window stays on the record');
   });
 
-  it('marks that window undeclared, so the operator widens the declaration', async () => {
+  it('marks that window undeclared', async () => {
     box = sandbox();
     const decision = await admit(req({
       subscriptionId: CODEX,
