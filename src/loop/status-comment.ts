@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { RUN_UNCONFIRMED } from './context.js';
 import { GRANT_AGAIN } from './grant.js';
+import { EVERY_PASS } from './github.js';
 import type { PullRequest, Store } from './github.js';
 import { situationsByPull, STATUS_BLOCKED, STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED, STATUS_WORKING } from './labels.js';
 import type { Situation } from './labels.js';
@@ -38,6 +39,7 @@ const SHORT: Record<string, string> = {
   'stop-line': 'stop-line ends before this stage',
   'no-progress': 'a fix round made no progress',
   'round-cap': 'fix rounds used up',
+  'fix-attempts': 'fix attempts used up',
   'no-opinion': 'no stage spoke for it',
   'review-attempts': 'review attempts used up',
   'review-uncertain': 'a review run is not confirmed stopped',
@@ -119,6 +121,10 @@ export function causeOf(s: Situation): Cause {
   }
   if (/^no progress/.test(reason)) {
     return { cause: 'no-progress', why: 'A fix round did not move the findings.', next: DECIDE };
+  }
+  if (/^fix attempts used up/.test(reason)) {
+    return { cause: 'fix-attempts', why: `The loop cannot go on without a person — ${reason}.`,
+      next: 'Needs you: push a fix, which the loop reviews afresh with new attempts, or add `accept-findings` to accept what stands.' };
   }
   if (/^round cap/.test(reason)) {
     return { cause: 'round-cap', why: 'The loop used all its fix rounds on this pull request.', next: DECIDE };
@@ -207,14 +213,14 @@ export async function syncStatusComments(
       if (!held) {
         if (!sit || !WRITTEN_FOR.includes(label)) continue;
         const change = { at: now, from: 'none', to: label, stage, cause: cause.cause };
-        await store.createComment(pr.number, renderStatusComment({ label, stage, cause, since: now, changes: [change] }, passId));
+        await store.createComment(pr.number, renderStatusComment({ label, stage, cause, since: now, changes: [change] }, passId), EVERY_PASS);
         lines.push(`status comment: PR #${pr.number} written (${label}, ${cause.cause})`);
         continue;
       }
       const { state, changes } = held;
       if (state.label === label && state.stage === stage && state.cause === cause.cause) continue;
       const change = { at: now, from: state.label, to: label, stage, cause: cause.cause };
-      await store.updateComment(existing!.id, renderStatusComment({ label, stage, cause, since: now, changes: [...changes, change].slice(-RECENT) }, passId));
+      await store.updateComment(existing!.id, renderStatusComment({ label, stage, cause, since: now, changes: [...changes, change].slice(-RECENT) }, passId), EVERY_PASS);
       lines.push(`status comment: PR #${pr.number} updated (${state.label} → ${label}, ${cause.cause})`);
     } catch (err) {
       lines.push(`status comment: PR #${pr.number} not written: ${err instanceof Error ? err.message : String(err)}`);

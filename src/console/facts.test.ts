@@ -704,7 +704,7 @@ describe('reading GitHub into facts', () => {
     };
     const snap = await new GhSnapshotSource('o/r', gql).read({ issues: [], pulls: [900, 901, 902] });
     assert.deepEqual(snap.referencedPulls.map((p) => p.number), [901]);
-    assert.equal(queries.filter((q) => q.includes('p901:')).length, 3, 'asked again until no missing number was left');
+    assert.equal(queries.filter((q) => q.includes('p901:')).length, 4, 'asked again until no missing number was left, then once for its full fields');
     await assert.rejects(new GhSnapshotSource('o/r', () => Promise.reject(new Error('HTTP 502'))).read({ issues: [], pulls: [] }), /HTTP 502/);
   });
 
@@ -749,12 +749,14 @@ describe('reading GitHub into facts', () => {
     assert.deepEqual(i.edits.map((e) => e.editor), ['ghost', 'e']);
     assert.deepEqual(i.comments, [{ id: 9, body: 'c', author: 'x', createdAt: 'T' }]);
     const p = toPullFact({
-      number: 8, title: 't', body: 'The exact current PR description.', headRefName: 'ticket/7', headRefOid: 'abc', baseRefName: 'dev', isDraft: false, state: 'MERGED',
+      number: 8, author: { __typename: 'User', login: 'x' }, title: 't', body: 'The exact current PR description.', headRefName: 'ticket/7', headRefOid: 'abc', baseRefName: 'dev', isDraft: false, state: 'MERGED',
       mergedAt: '2026-09-04T00:00:00Z', mergedBy: { login: 'm' }, mergeable: 'MERGEABLE',
       labels: { nodes: [{ name: 'HUMAN' }] },
       commits: { nodes: [{ commit: { message: 'm', statusCheckRollup: { state: 'FAILURE' } } }] }, comments: { nodes: [] },
     });
     assert.equal(p.checks, 'failure');
+    assert.equal(p.author, 'x');
+    assert.equal('author' in toPullFact({ number: 8, author: null }), false);
     assert.equal(p.body, 'The exact current PR description.');
     assert.equal(p.state, 'MERGED');
     assert.equal(p.mergedBy, 'm');

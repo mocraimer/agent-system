@@ -1,7 +1,9 @@
+import { AT_ONCE } from '../github.js';
 import { HUMAN_LABEL } from '../context.js';
 import { carries, CLOSE_WARNING_MARKER, DONE_MARKER, isClaimText, loopComment, loopText, loopWords, VERDICT_CLOSE_MARKER, wholeBody, writtenByLoop } from '../markers.js';
 import type { LoopWords } from '../markers.js';
 import { limit, optionalNumericLimit, resolveStopLine, rung } from '../policy.js';
+import { ticketChanged } from '../still-stands.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 
 /**
@@ -52,7 +54,7 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
             await ctx.store.createComment(issue.number, loopComment({ opening: [CLOSE_WARNING_MARKER], text: [
               `This ticket's work has merged (${merged}), but it does not carry \`${closeLabel.value}\`.`,
               `The coordinator's loop will close it in ${graceDays} day(s). If something past the code remains, say what here or label it \`${HUMAN_LABEL}\`, and it stays open.`,
-            ] }));
+            ] }), AT_ONCE);
             ctx.log(`close: ${ref} — grace-close warning posted (${graceDays}-day grace period)`);
             return { produced: true, summary: `grace-close warning posted (${graceDays}-day grace period)` };
           },
@@ -87,7 +89,7 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
           await ctx.store.createComment(issue.number, loopComment({
             opening: [CLOSE_WARNING_MARKER],
             text: `Grace period elapsed with no response. Closing — the work merged in #${pr.number} and no one indicated further work is needed.`,
-          }));
+          }), AT_ONCE);
           await ctx.store.closeIssue(issue.number, 'completed');
           ctx.log(`close: ${ref} grace-closed (${graceDays}-day grace elapsed)`);
           return { produced: true, summary: `grace-closed after ${graceDays}-day grace period` };
@@ -112,7 +114,7 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
           `This ticket carries \`${closeLabel.value}\`, so under the store's rule its definition of done ends at that pull request`,
           '(`tickets/store-config.md`, *When merged work closes its ticket*). GitHub does not close an issue from a merge into',
           `\`${ctx.base}\`, so the coordinator's loop closes it in pass ${ctx.passId}.`,
-        ] }));
+        ] }), AT_ONCE);
         const claims = comments.filter((c) => isClaimText(c, ctx.rules));
         for (const claim of claims) await ctx.store.deleteComment(claim.id);
         await ctx.store.closeIssue(issue.number);
@@ -130,6 +132,12 @@ export async function planClose(ctx: PassContext): Promise<StagePlan> {
     await planVerdictCloses(ctx, plan);
   }
 
+  // A close may wait behind other items' runs, and it is a ticket a person may have taken up since.
+  const tickets = new Map([...ctx.merged.map((m) => m.issue), ...ctx.issues].map((i) => [`#${i.number}`, i]));
+  for (const item of plan.items) {
+    const { act } = item;
+    if (act) item.act = async () => await ticketChanged(ctx, tickets.get(item.ref)!) ?? act();
+  }
   return plan;
 }
 
@@ -259,7 +267,7 @@ async function planVerdictCloses(ctx: PassContext, plan: StagePlan): Promise<voi
             }
             lines.push('');
             lines.push(`The coordinator's loop closed this ticket in pass ${ctx.passId} under \`close on assessment verdict: yes\` in the store configuration (\`tickets/store-config.md\`, *Loop limits*).`);
-            await ctx.store.createComment(issue.number, loopComment({ opening: [VERDICT_CLOSE_MARKER], text: lines }));
+            await ctx.store.createComment(issue.number, loopComment({ opening: [VERDICT_CLOSE_MARKER], text: lines }), AT_ONCE);
           }
           await ctx.store.closeIssue(issue.number, 'not planned');
           ctx.log(`close: ${ref} closed on verdict (${kindLabel}; assessment comment ${assessmentComment.id})`);

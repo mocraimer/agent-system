@@ -20,6 +20,7 @@ import {
   type EvaluationViewName,
 } from '../commands.js';
 import type { ConsoleCommands } from '../console/commands.js';
+import type { Refresh } from '../console/reader.js';
 import type { PolicyChange } from '../console/steer.js';
 import { isPassStage } from '../loop/types.js';
 
@@ -101,6 +102,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   const staticFiles = await loadStaticFiles(staticDir, options.staticFiles);
 
   const server = createServer((req, res) => {
+    // Closing: end the connection with the next answer. An open tab keeps asking, and would hold it and the process.
+    if (!server.listening) res.setHeader('Connection', 'close');
     void handleRequest({ req, res, url: parseRequestUrl(req, boundPort) }, {
       commands,
       ...(options.console ? { console: options.console } : {}),
@@ -132,6 +135,8 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('The UI server did not expose a TCP address.');
   boundPort = address.port;
+  // Read now, so the store is on its way before a browser asks for it.
+  options.console?.start();
 
   const url = `http://${HOST}:${boundPort}/#bootstrap=${bootstrapToken}`;
   return {
@@ -324,17 +329,25 @@ async function overview(ctx: RequestContext, options: HandlerOptions): Promise<v
 async function consoleRead(ctx: RequestContext, options: HandlerOptions): Promise<void> {
   const target = requireConsole(options);
   const path = ctx.url.pathname;
-  if (path === '/api/console/view') return sendJson(ctx.res, 200, await target.view());
-  if (path === '/api/console/steer') return sendJson(ctx.res, 200, await target.steer());
+  if (path === '/api/console/live') return sendJson(ctx.res, 200, target.freshness());
+  const how = readOptions(ctx.url.searchParams.get('refresh'));
+  if (path === '/api/console/view') return sendJson(ctx.res, 200, await target.view(how));
+  if (path === '/api/console/steer') return sendJson(ctx.res, 200, await target.steer(how));
   if (path === '/api/console/inspect') {
     const ref = itemRef(ctx.url.searchParams.get('ref'));
     try {
-      return sendJson(ctx.res, 200, await target.inspect(ref));
+      return sendJson(ctx.res, 200, await target.inspect(ref, how));
     } catch (err) {
       throw new HttpError(404, 'not-found', err instanceof Error ? err.message : String(err));
     }
   }
   throw new HttpError(404, 'not-found', 'No such console view.');
+}
+
+function readOptions(refresh: string | null): { refresh?: Refresh } {
+  if (refresh === null) return {};
+  if (refresh !== 'behind' && refresh !== 'wait' && refresh !== 'none') throw new HttpError(422, 'invalid-refresh', 'refresh must be behind, wait or none.');
+  return { refresh };
 }
 
 function requireConsole(options: HandlerOptions): ConsoleCommands {
@@ -708,14 +721,24 @@ function narrowInput(body: JsonObject): NarrowInput {
   return input;
 }
 
-function policyInput(subscriptionId: string, body: JsonObject, current?: PolicyInput): PolicyInput {
+/**
+ * The policy to save: `current` with the values given. As in the CLI, a value left out or left blank
+ * keeps what is set, and one this form does not show, such as the weekly ramp, is never dropped.
+ */
+function policyInput(subscriptionId: string, body: JsonObject, current: PolicyInput): PolicyInput {
+  const given = (key: string, min: number, max: number, now: number): number => {
+    const value = body[key];
+    return value === undefined || (typeof value === 'string' && value.trim() === '') ? now : boundedNumber(value, key, min, max);
+  };
   return {
+    ...current,
     subscriptionId,
-    fiveHourThresholdPercent: boundedNumber(body.fiveHourThresholdPercent, 'fiveHourThresholdPercent', 0, 100),
-    weeklyThresholdPercent: boundedNumber(body.weeklyThresholdPercent, 'weeklyThresholdPercent', 0, 100),
-    safetyMarginPercent: boundedNumber(body.safetyMarginPercent, 'safetyMarginPercent', 0, 100),
-    maxReadingAgeSeconds: boundedNumber(body.maxReadingAgeSeconds, 'maxReadingAgeSeconds', 0, 86_400),
-    applicableWindows: body.applicableWindows === undefined ? current?.applicableWindows ?? ['five-hour', 'weekly'] : windowList(body.applicableWindows),
+    fiveHourThresholdPercent: given('fiveHourThresholdPercent', 0, 100, current.fiveHourThresholdPercent),
+    weeklyThresholdPercent: given('weeklyThresholdPercent', 0, 100, current.weeklyThresholdPercent),
+    safetyMarginPercent: given('safetyMarginPercent', 0, 100, current.safetyMarginPercent),
+    // At 0 every reading is too old, and no run is ever admitted.
+    maxReadingAgeSeconds: given('maxReadingAgeSeconds', 1, 86_400, current.maxReadingAgeSeconds),
+    ...(body.applicableWindows === undefined ? {} : { applicableWindows: windowList(body.applicableWindows) }),
   };
 }
 

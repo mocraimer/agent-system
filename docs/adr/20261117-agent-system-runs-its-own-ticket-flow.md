@@ -1,7 +1,7 @@
 # ADR: agent-system runs its full ticket flow on its own repository, through the same three gates
 
 ## Status
-Accepted; amended by 20261221-the-loop-shapes-and-grants-tickets-itself for its `shaped` and `auto` gates, which the loop now applies itself; the merge stays the owner's
+Accepted; amended by 20261221-the-loop-shapes-and-grants-tickets-itself for its `shaped` and `auto` gates, which the loop now applies itself; the merge stays the owner's; narrowed by 20261223-a-public-repository-works-only-on-its-own-items to issues and pull requests the owner's own account opened
 
 ## Area
 Ticket loop

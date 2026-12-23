@@ -5,6 +5,8 @@ import { findingsAcceptedAt, loopTexts, markerAt, newestReview, reviewMatchesBod
 import { rung, stageOptions } from '../policy.js';
 import { checkPrompt } from '../prompts.js';
 import type { Tier } from '../policy.js';
+import { grantAtCapacity } from '../../core/authorize.js';
+import { pullNow } from '../still-stands.js';
 import type { Item, LoopCommands, PassContext, StagePlan } from '../types.js';
 import { STATUS_NEEDS_HUMAN, STATUS_READY, STATUS_SKIPPED } from '../labels.js';
 import type { StatusLabel } from '../labels.js';
@@ -64,9 +66,10 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
       triggerSource: ctx.triggerSource, taskId,
     });
     // Merging is a person's grant: with no option's runtime holding it, the check would run for nothing.
+    // A grant whose runs are all in flight still covers merging; its next check waits for a slot.
     const denials = options.flatMap((tier) => {
       const asked = mergeAuthority(tier.runtime);
-      return asked.allowed ? [] : [{ tier, outcome: asked.outcome }];
+      return asked.allowed || grantAtCapacity(asked.outcome) ? [] : [{ tier, outcome: asked.outcome }];
     });
     if (denials.length === options.length) {
       plan.items.push({ ref, stopLine, decision: {
@@ -85,6 +88,9 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
         const picked = await chooseOption(ctx, request);
         if (!picked.tier) return noOption(picked);
         const tier = picked.tier;
+        const before = await pullNow(ctx, pr, stageRung.number);
+        if ('left' in before) return before.left;
+        if (before.live.headRefOid !== head || before.live.body !== pr.body) return { produced: false, summary: 'the pull request changed before its check started; the next pass reads it again' };
         const dir = worktreeDir(ctx, `merge-${pr.number}`);
         await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);
         try {
@@ -103,17 +109,22 @@ export async function planMerge(ctx: PassContext): Promise<StagePlan> {
 
           // Re-read the PR and review after check-pr. A body-only edit cannot
           // keep the same head and borrow a digestless or older-body review.
-          const live = (await ctx.store.listOpenPulls()).find((p) => p.number === pr.number);
+          const after = await pullNow(ctx, pr, stageRung.number);
+          // The check was paid for, and each pass would pay again: a fault, not a quiet wait.
+          if ('left' in after && after.left.unread) throw new Error(after.left.summary.replace('not started', 'checked, not merged'));
+          if ('left' in after) return { ...after.left, summary: after.left.summary.replace('not started', 'checked, not merged') };
+          const { live } = after;
           const liveComments = loopTexts(await ctx.store.comments(pr.number), await ctx.viewerLogin());
           const liveReview = newestReview(liveComments);
           const liveAccepted = findingsAcceptedAt(liveComments, head);
-          if (!live || live.headRefOid !== head || live.body !== pr.body || !liveReview || !markerAt(liveReview, head)
+          if (live.headRefOid !== head || live.body !== pr.body || !liveReview || !markerAt(liveReview, head)
             || !reviewMatchesBody(liveReview, live.body, true)
             || (liveReview.findings !== 0 && !liveAccepted) || !liveReview.independent) {
             return { produced: false, summary: 'the pull request changed between the check and the merge; the next pass reads it again' };
           }
           const recheck = mergeAuthority(tier.runtime);
-          if (!recheck.allowed) return { produced: false, summary: 'merge-dev authority was withdrawn', blocked: recheck.outcome.summary, causes: refusalCauses('merge', tier, { ...recheck.outcome, by: 'authority', actions: ['merge-dev'] }) };
+          // Other checks in flight on the grant withdraw nothing: this run already had its slot.
+          if (!recheck.allowed && !grantAtCapacity(recheck.outcome)) return { produced: false, summary: 'merge-dev authority was withdrawn', blocked: recheck.outcome.summary, causes: refusalCauses('merge', tier, { ...recheck.outcome, by: 'authority', actions: ['merge-dev'] }) };
 
           await ctx.store.mergePull(pr.number, head, { into: ctx.base, never: releaseBranch });
           const at = new Date().toISOString();

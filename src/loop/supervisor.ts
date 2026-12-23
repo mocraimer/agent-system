@@ -3,7 +3,9 @@ import { GRANT_AGAIN } from './grant.js';
 import { createHash } from 'node:crypto';
 import { STATUS_MARKER, carries, fenced, loopComment, loopText, loopTexts, parseFaultMarker, renderFaultMarker } from './markers.js';
 import type { LoopAccount, LoopComment } from './markers.js';
+import { EVERY_PASS } from './github.js';
 import type { Store } from './github.js';
+import type { Unsent } from './unsent.js';
 import type { Fault, HeldBy, Item, PassStage, RuntimeProbe, Sighting, StageName, StagePlan } from './types.js';
 import { reasonKey, waitsOnly } from './causes.js';
 import type { BlockCause, MissingGrant } from './causes.js';
@@ -11,12 +13,12 @@ import type { BlockCause, MissingGrant } from './causes.js';
 export type Classification = 'idle-empty' | 'waiting' | 'blocked' | 'progress' | 'stalled' | 'breach';
 
 export interface StageCounts {
-  /** Items the stage could act on this pass: dispatched or blocked. */
+  /** Items the stage had work for this pass: dispatched, blocked, or left waiting for a grant's free slot. */
   queue: number;
   dispatched: number;
   produced: number;
   blocked: number;
-  /** Items skipped with a reason — waiting on a person, a rule, or the next pass. */
+  /** Items not started, with a reason — waiting on a person, a rule, a grant's free slot, or the next pass. */
   waiting: number;
 }
 
@@ -101,7 +103,9 @@ export function countStage(plan: StagePlan): StageCounts {
   for (const item of plan.items) {
     if (item.decision.kind === 'skip') { counts.waiting++; continue; }
     counts.queue++;
-    if (item.decision.kind === 'blocked' || item.result?.blocked) counts.blocked++;
+    // Still queued work, so a grant that never frees up shows as a stall rather than passing unseen.
+    if (item.result?.waiting) counts.waiting++;
+    else if (item.decision.kind === 'blocked' || item.result?.blocked) counts.blocked++;
     else counts.dispatched++;
     if (item.result?.produced) counts.produced++;
   }
@@ -433,7 +437,7 @@ export const grantsMet = (stages: StageReport[]): MissingGrant[] => stages.flatM
   .flatMap((c) => (c.wait?.on === 'grant' && !c.passedOver ? [c.wait.grant] : []))));
 
 /** The one status comment on the status-home tracking issue. */
-export function renderStatus(report: PassReport, state: LoopState, tracking: number, mention?: string): LoopComment {
+export function renderStatus(report: PassReport, state: LoopState, tracking: number, mention?: string, unsent: readonly Unsent[] = []): LoopComment {
   const waitingOn = (stage: StageName, match: RegExp): string[] => report.stages
     .filter((s) => s.stage === stage)
     .flatMap((s) => s.items.filter((i) => i.decision === 'skip' && match.test(i.reason)).map((i) => i.ref));
@@ -469,8 +473,18 @@ export function renderStatus(report: PassReport, state: LoopState, tracking: num
     '',
     ...(faults.length === 0 ? ['None recorded.'] : faults.map((f) => `- #${f.issue} ${f.title} — last seen ${f.lastSeen}, ${f.count} pass(es)`)),
     '',
+    ...(unsent.length === 0 ? [] : ['### Not posted', '', ...unsentLines(unsent).map((l) => `- ${l}`), '']),
     `This comment is updated in place each pass on #${tracking}. The full pass log is \`agentsys status --repo <path>\` on the operator's machine.`,
   ] });
+}
+
+/** What GitHub's rate limit kept the loop from posting, for the operator to find: a count, where, and the newest few. */
+export function unsentLines(unsent: readonly Unsent[]): string[] {
+  if (unsent.length === 0) return [];
+  return [
+    `${unsent.length} text(s) GitHub's rate limit turned away, kept under \`unsent/\` in the loop's state directory (docs/OPERATING.md says what to do with them)`,
+    ...unsent.slice(-3).reverse().map((u) => `${u.what}: \`${u.file}\``),
+  ];
 }
 
 const list = (refs: string[]): string => (refs.length === 0 ? 'none' : refs.join(', '));
@@ -480,10 +494,10 @@ export async function postStatus(store: Store, tracking: number, body: LoopComme
   const existing = loopTexts(await store.comments(tracking), account).filter((c) => carries(c, STATUS_MARKER));
   const current = existing[existing.length - 1];
   if (current) {
-    await store.updateComment(current.id, body);
+    await store.updateComment(current.id, body, EVERY_PASS);
     return current.id;
   }
-  return store.createComment(tracking, body);
+  return store.createComment(tracking, body, EVERY_PASS);
 }
 
 /** The pass log: what each stage saw, decided and did, and why it did nothing when it did nothing. */

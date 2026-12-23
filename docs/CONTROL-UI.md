@@ -41,6 +41,47 @@ The UI does not expose `init` or configuration writes. It derives the configured
 operator from trusted startup state; the browser cannot select an operator or pass
 `--as`.
 
+## How the console reads
+
+The server starts reading when it starts. A page or a request is answered at once
+from what was last read, while a new read runs behind it; the line under the
+navigation says how old the read is and whether another is running, and the page
+repaints when it ends. A repaint keeps the selection, focus, scroll position and
+what has been typed.
+
+- **Right after a start** the board comes from the saved snapshot, first without
+  the local runs and scorecards, then with them. It says it is saved and how old
+  it is, and derives no verdict from it, until a read of this process succeeds.
+- **Acting** does not rely on what the server holds. An action (inbox or board)
+  sends the decision token of what was on screen; the server reads again,
+  re-derives the token and refuses on any difference. A frozen case has no token:
+  it is pinned from a new read. A policy proposal has none either: it is written
+  on the base branch as fetched at that moment. Each is refused when what it
+  needs cannot be read.
+- **While the screen moves** a repaint nobody asked for never swaps the open
+  decision: one that leaves the queue stays, marked no longer waiting, without
+  buttons, until another is picked. A saved board offers no decision. When the
+  server cannot be reached the line reads "Not connected; this screen is not
+  updating", and recovers by itself.
+- **A failed read** keeps the last good board, marks it stale with the error and
+  disables decisions, as below.
+- **Records** are kept in memory and only changed files are read again. A quiet
+  check looks at the two record directories and the runs still running.
+- **GitHub** is asked for the open issues and pull requests in full, and for the
+  closed items the records name in full only when their `updatedAt` moved since
+  the last good snapshot. A query that meets a 502, 503, 504 or a dropped
+  connection is asked once more; a write never is.
+- **A call that does not answer** is stopped, after 60 s for `gh` and 30 s for
+  `git`, and counts as a failed read. Later reads wait for no hung call.
+- **An assessment** behind an `apply-auto` grant is still checked against GitHub
+  live, so that item's evidence arrives after the rest of the screen. Checks made
+  together share those reads.
+
+For a program, `/api/console/view`, `/steer` and `/inspect` carry `freshness`
+and take `refresh=wait` (answer from a read begun after the request) or
+`refresh=none` (read nothing). `/api/console/live` returns the freshness alone.
+`agentsys console --repo <path> --print` waits for a read before it prints.
+
 ## The workspace views
 
 The header separates the current operator state from loop activity, with the last
@@ -69,8 +110,8 @@ the number of decisions is unknown, not zero.
 Actions send the inspected decision token through the authenticated command
 boundary. A changed head, fingerprint or unreadable store can refuse the action.
 The refusal stays beside the selected evidence; refresh it before deciding again.
-The legacy Inbox also obtains a fresh token before each action and disables an
-auto grant when no assessment can be read. The browser does not decide whether
+The Inbox sends the token of the row that was clicked, reads a refused row again,
+and disables an auto grant when no assessment can be read. The browser does not decide whether
 the refreshed item remains eligible; the server does.
 
 ### Activity
@@ -142,7 +183,9 @@ case into a new `incidents-<n>` suite version, and freezes it.
 
 The coordinator's earlier views, unchanged: Overview, Work (dispatch, recovery,
 intake), Authority (approvals and grants), Safety (readiness, usage, policies,
-ledger, versions), and Evidence (checks, run evidence, feedback).
+ledger, versions), and Evidence (checks, run evidence, feedback). Safety has one policy form for each
+subscription, which shows the current values and changes only the fields you fill in. The metered
+windows and the weekly ramp are set with `agentsys policy`, and the form leaves them as they are.
 
 ## What it does not do
 
@@ -199,5 +242,5 @@ when the server's session lifetime ends or the process stops. Stopping the UI do
 not cancel a vendor run. After restarting it, reload the UI and use the recovery
 control before starting another attempt. Durable run, job, reservation, and evidence
 records remain authoritative if the browser or UI process restarts; the last store
-snapshot is kept too, so a restarted console shows it with its age while GitHub is
-unreachable.
+snapshot is kept too, so a restarted console shows it with its age while it reads
+again, and while GitHub is unreachable.

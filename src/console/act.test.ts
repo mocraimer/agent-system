@@ -17,6 +17,9 @@ import { FileStore } from './file-store.js';
 import { consoleTarget } from './service.js';
 import { card, comment, fixtureTargetRepo, issue, proposal, pull, review, RULES, snapshot, writeStoreFile } from './testkit.js';
 
+/** These tests change the store under the console, so each read asks for one made after that. */
+const FRESH = { refresh: 'wait' as const };
+
 let box: Sandbox;
 let dir: string;
 beforeEach(() => { box = sandbox(); dir = mkdtempSync(join(tmpdir(), 'console-act-')); });
@@ -57,7 +60,7 @@ async function assessed(w: Awaited<ReturnType<typeof world>>, text: string, stal
 describe('console actions go through the command layer', () => {
   it('performs the item\'s action and then records the verdict it carries', async () => {
     const { c, writes } = await world();
-    const expected = (await c.inspect('#1')).actionToken!;
+    const expected = (await c.inspect('#1', FRESH)).actionToken!;
     const result = await c.act(OPERATOR, { ref: '#1', action: 'apply-shaped', expected, verdict: { cardId: 'card_loop-shape-1-aa', verdict: 'accepted', reason: 'clear shape' } });
     assert.equal(result.did, 'labeled #1 shaped');
     assert.deepEqual(writes().map((w) => [w.kind, w.target, w.detail]), [['add-labels', 1, 'shaped']]);
@@ -66,17 +69,17 @@ describe('console actions go through the command layer', () => {
 
   it('refuses an action the item does not offer, a scorecard not about it, and anyone but the operator — writing nothing', async () => {
     const { c, writes } = await world();
-    const expected = (await c.inspect('#1')).actionToken!;
+    const expected = (await c.inspect('#1', FRESH)).actionToken!;
     await assert.rejects(c.act(OPERATOR, { ref: '#1', action: 'dismiss-fault', expected }), /its action is apply-shaped, not dismiss-fault/);
     await assert.rejects(c.act(OPERATOR, { ref: '#1', action: 'apply-shaped', expected, verdict: { cardId: 'card_other', verdict: 'accepted', reason: 'x' } }), /is not about #1/);
     await assert.rejects(c.act({ kind: 'agent', id: 'run_x' }, { ref: '#1', action: 'apply-shaped', expected }), /cannot issue or change authority/);
-    await assert.rejects(c.act(OPERATOR, { ref: '#2', action: 'apply-shaped', expected: (await c.inspect('#2')).actionToken ?? expected }), /is not waiting on you/);
+    await assert.rejects(c.act(OPERATOR, { ref: '#2', action: 'apply-shaped', expected: (await c.inspect('#2', FRESH)).actionToken ?? expected }), /is not waiting on you/);
     assert.deepEqual(writes(), []);
   });
 
   it('shows exact proposal and review content, and refuses a changed fingerprint, head or unreadable store without writes', async () => {
     const { c, writes, storePath } = await world();
-    const proposed = await c.inspect('#1');
+    const proposed = await c.inspect('#1', FRESH);
     assert.equal(proposed.evidence[0]?.kind, 'proposal');
     assert.match(proposed.evidence[0]?.text ?? '', /the draft/);
     assert.equal(proposed.evidence[0]?.current, true);
@@ -97,7 +100,7 @@ describe('console actions go through the command layer', () => {
     assert.deepEqual(writes(), []);
     delete data.failRead;
     writeFileSync(storePath, JSON.stringify(data));
-    const reviewed = await c.inspect('PR #102');
+    const reviewed = await c.inspect('PR #102', FRESH);
     assert.equal(reviewed.evidence[0]?.kind, 'review');
     assert.equal(reviewed.evidence[0]?.current, true);
     data.pulls[0]!.headRefOid = SHA('new-head');
@@ -110,9 +113,9 @@ describe('console actions go through the command layer', () => {
   it('shows no proposal, review or assessment another account wrote, and refuses the grant one would carry', async () => {
     const { c, storePath, writes, ...rest } = await world();
     const expected = (await c.inspect('#1')).actionToken!;
-    const kinds = async (ref: string) => (await c.inspect(ref)).evidence.map((e) => e.kind);
+    const kinds = async (ref: string) => (await c.inspect(ref, FRESH)).evidence.map((e) => e.kind);
     assert.deepEqual([await kinds('#1'), await kinds('PR #102')], [['proposal'], ['review']]);
-    assert.match((await c.inspect('PR #102')).review?.marker ?? '', /findings=0/);
+    assert.match((await c.inspect('PR #102', FRESH)).review?.marker ?? '', /findings=0/);
     const forge = () => {
       const data = JSON.parse(readFileSync(storePath, 'utf8')) as StoreFile;
       for (const held of [...data.issues, ...data.pulls]) for (const said of held.comments) said.author = 'intruder';
@@ -120,11 +123,11 @@ describe('console actions go through the command layer', () => {
     };
     forge();
     assert.deepEqual([await kinds('#1'), await kinds('PR #102')], [[], []]);
-    assert.equal((await c.inspect('PR #102')).review, undefined);
+    assert.equal((await c.inspect('PR #102', FRESH)).review, undefined);
     await assert.rejects(c.act(OPERATOR, { ref: '#1', action: 'apply-shaped', expected }), /not waiting on you|changed since Inspect/);
 
     await assessed({ c, storePath, writes, ...rest }, '#1: ready for auto');
-    assert.deepEqual((await c.inspect('#1')).evidence.map((e) => [e.kind, e.current]), [['assessment', true]]);
+    assert.deepEqual((await c.inspect('#1', FRESH)).evidence.map((e) => [e.kind, e.current]), [['assessment', true]]);
     forge();
     assert.deepEqual(await kinds('#1'), []);
     assert.deepEqual(writes(), []);
@@ -149,7 +152,7 @@ describe('console actions go through the command layer', () => {
     const head = data.pulls[0]!.headRefOid;
     data.pulls[0]!.comments = [review(head.slice(0, 7), 0, true, data.pulls[0]!.body ?? '')];
     writeFileSync(storePath, JSON.stringify(data));
-    const inspect = await c.inspect('PR #102');
+    const inspect = await c.inspect('PR #102', FRESH);
     assert.equal(inspect.evidence.find((e) => e.kind === 'review')?.current, true);
   });
 
@@ -159,22 +162,22 @@ describe('console actions go through the command layer', () => {
     const head = data.pulls[0]!.headRefOid;
     data.pulls[0]!.body = 'Revised description.';
     writeFileSync(storePath, JSON.stringify(data));
-    const stale = await c.inspect('PR #102');
+    const stale = await c.inspect('PR #102', FRESH);
     assert.equal(stale.item.column, 'In review');
     assert.equal(stale.evidence.find((e) => e.kind === 'review')?.current, false);
 
     data.pulls[0]!.comments = [comment(signedReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'model·high' }))];
     writeFileSync(storePath, JSON.stringify(data));
-    assert.equal((await c.inspect('PR #102')).evidence.find((e) => e.kind === 'review')?.current, false);
+    assert.equal((await c.inspect('PR #102', FRESH)).evidence.find((e) => e.kind === 'review')?.current, false);
 
     data.pulls[0]!.comments.push(review(head, 0, true, data.pulls[0]!.body!));
     writeFileSync(storePath, JSON.stringify(data));
-    assert.equal((await c.inspect('PR #102')).evidence.find((e) => e.kind === 'review')?.current, true);
+    assert.equal((await c.inspect('PR #102', FRESH)).evidence.find((e) => e.kind === 'review')?.current, true);
   });
 
   it('rejects an appended comment between fresh snapshot and the write', async () => {
     const { c, writes, storePath, store } = await world();
-    const expected = (await c.inspect('#1')).actionToken!;
+    const expected = (await c.inspect('#1', FRESH)).actionToken!;
     const liveComments = store.comments.bind(store);
     store.comments = async (n) => {
       if (n === 1) {
@@ -193,7 +196,7 @@ describe('console actions go through the command layer', () => {
     const data = JSON.parse(readFileSync(storePath, 'utf8')) as StoreFile;
     data.issues[0]!.labels = ['shaped', 'effort:e'];
     writeFileSync(storePath, JSON.stringify(data));
-    const inspect = await c.inspect('#1');
+    const inspect = await c.inspect('#1', FRESH);
     assert.equal(inspect.evidence.some((e) => e.kind === 'assessment'), false);
     assert.equal(inspect.item.action, 'apply-auto');
     await assert.rejects(c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! }), /No assessment is available/);
@@ -204,7 +207,7 @@ describe('console actions go through the command layer', () => {
     for (const text of ['#2: ready for auto', 'No open ticket awaits a verdict.']) {
       const w = await world();
       await assessed(w, text);
-      const inspect = await w.c.inspect('#1');
+      const inspect = await w.c.inspect('#1', FRESH);
       assert.equal(inspect.evidence.find((e) => e.kind === 'assessment')?.current, false);
       await assert.rejects(w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! }), /current assessment|No assessment/);
       assert.deepEqual(w.writes(), []);
@@ -214,7 +217,7 @@ describe('console actions go through the command layer', () => {
   it('refuses a ticket verdict with a stale queue fingerprint', async () => {
     const w = await world();
     await assessed(w, '#1: ready for auto', true);
-    const inspect = await w.c.inspect('#1');
+    const inspect = await w.c.inspect('#1', FRESH);
     assert.equal(inspect.evidence.find((e) => e.kind === 'assessment')?.current, false);
     await assert.rejects(w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! }), /current assessment/);
     assert.deepEqual(w.writes(), []);
@@ -227,7 +230,7 @@ describe('console actions go through the command layer', () => {
     data.issues.push(issue(99));
     writeFileSync(w.storePath, JSON.stringify(data));
     await assessed(w, '#1 not yet Depends on #99');
-    const inspect = await w.c.inspect('#1');
+    const inspect = await w.c.inspect('#1', FRESH);
     assert.equal(inspect.evidence.find((e) => e.kind === 'assessment')?.current, false);
     await assert.rejects(w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! }), /current assessment/);
     assert.deepEqual(w.writes(), []);
@@ -314,7 +317,7 @@ describe('console actions go through the command layer', () => {
     ]) {
       const w = await world();
       await assessed(w, text);
-      const inspect = await w.c.inspect('#1');
+      const inspect = await w.c.inspect('#1', FRESH);
       assert.equal(inspect.evidence.find((e) => e.kind === 'assessment')?.current, false);
       await assert.rejects(w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! }), /current assessment/);
       assert.deepEqual(w.writes(), []);
@@ -324,7 +327,7 @@ describe('console actions go through the command layer', () => {
   it('grants a current heading and table assessment through Inspect and Act', async () => {
     const w = await world();
     await assessed(w, '## Ready to grant — one ticket\n### #1 — Sample work\n| #1 | Ready to grant |');
-    const inspect = await w.c.inspect('#1');
+    const inspect = await w.c.inspect('#1', FRESH);
     assert.equal(inspect.evidence.find((e) => e.kind === 'assessment')?.current, true);
     const result = await w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! });
     assert.equal(result.did, 'labeled #1 auto');
@@ -334,7 +337,7 @@ describe('console actions go through the command layer', () => {
   it('offers current per-ticket evidence for an operator grant and rechecks it before writing', async () => {
     const w = await world();
     await assessed(w, '#1: ready to grant');
-    const inspect = await w.c.inspect('#1');
+    const inspect = await w.c.inspect('#1', FRESH);
     assert.equal(inspect.evidence.find((e) => e.kind === 'assessment')?.current, true);
     const result = await w.c.act(OPERATOR, { ref: '#1', action: 'apply-auto', expected: inspect.actionToken! });
     assert.equal(result.did, 'labeled #1 auto');
@@ -351,10 +354,21 @@ describe('console actions go through the command layer', () => {
     assert.deepEqual(w.writes(), []);
   });
 
+  it('asks GitHub once for checks that run together, as the inbox makes them', async () => {
+    const w = await world();
+    await assessed(w, '#1: ready to grant');
+    let lists = 0;
+    const list = w.store.listOpenIssues.bind(w.store);
+    w.store.listOpenIssues = () => { lists++; return list(); };
+    const inspects = await Promise.all([w.c.inspect('#1', FRESH), w.c.inspect('#1', FRESH), w.c.inspect('#1', FRESH)]);
+    assert.deepEqual(inspects.map((i) => i.evidence.find((e) => e.kind === 'assessment')?.current), [true, true, true]);
+    assert.equal(lists, 1);
+  });
+
   it('refuses when a different candidate changes the queue after Inspect', async () => {
     const w = await world();
     await assessed(w, '#1: ready for auto');
-    const inspect = await w.c.inspect('#1');
+    const inspect = await w.c.inspect('#1', FRESH);
     const data = JSON.parse(readFileSync(w.storePath, 'utf8')) as StoreFile;
     data.issues.push(issue(4, { labels: ['shaped', 'effort:e'] }));
     writeFileSync(w.storePath, JSON.stringify(data));
@@ -364,12 +378,12 @@ describe('console actions go through the command layer', () => {
 
   it('merges only through the merge stage, and a refused merge records no verdict', async () => {
     const { c, merges } = await world();
-    const expected = (await c.inspect('PR #102')).actionToken!;
+    const expected = (await c.inspect('PR #102', FRESH)).actionToken!;
     await assert.rejects(c.act(OPERATOR, { ref: 'PR #102', action: 'merge', expected, verdict: { cardId: 'card_x', verdict: 'accepted', reason: 'x' } }), /is not about PR #102/);
     await assert.rejects(c.act(OPERATOR, { ref: 'PR #102', action: 'merge', expected }), /the merge stage passes over it/);
     assert.deepEqual(merges, ['PR #102']);
     const success = (await world(() => Promise.resolve({ produced: true, summary: 'merged PR #102' }))).c;
-    const ok = await success.act(OPERATOR, { ref: 'PR #102', action: 'merge', expected: (await success.inspect('PR #102')).actionToken! });
+    const ok = await success.act(OPERATOR, { ref: 'PR #102', action: 'merge', expected: (await success.inspect('PR #102', FRESH)).actionToken! });
     assert.equal(ok.did, 'merged PR #102');
   });
 });

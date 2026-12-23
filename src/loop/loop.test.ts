@@ -13,7 +13,7 @@ import { FIXTURE_FLOOR, LOOP_ACCOUNT, loopBody, ownTexts } from './testkit.js';
 import { admit, savePolicy } from '../core/admission.js';
 import type { UsageEstimate } from '../core/admission.js';
 import { createGrant } from '../core/authority.js';
-import { authorizeDispatch } from '../core/authorize.js';
+import { authorizeDispatch, GRANT_AT_CAPACITY } from '../core/authorize.js';
 import { thisMachine } from '../core/proc.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
@@ -645,7 +645,7 @@ describe('the fix stage', () => {
       pulls: [{ ...store.pulls[0]! }], triggerSource: `agentsys-loop:${store.repo}`, stateDir: join(box.root, 'loop'),
       viewerLogin: () => store.viewerLogin(), comments: (n) => store.comments(n), loopComments: async (n) => loopTexts(await store.comments(n), store.account),
       commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
-      forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
+      forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), outsiderCommented: () => Promise.resolve(false), readinessAnswers: [],
     };
     const plan = await planFix(ctx);
     assert.equal(plan.items[0]!.decision.kind, 'dispatch', 'the digest matches when planned');
@@ -768,6 +768,17 @@ describe('the merge stage', () => {
     assert.deepEqual(store.merges, [{ number: 40, head }]);
     assert.equal(store.issues.find((i) => i.number === 40)?.state, 'OPEN', 'the loop does not close the ticket');
     assert.ok(d.commands.loops.some((l) => l.record.merged?.into === 'dev'));
+  });
+
+  it('merges though other checks have taken every slot of the grant since', async () => {
+    const { store, head, d } = mergeSetup({});
+    const allow = d.commands.authorize.bind(d.commands);
+    d.commands.authorize = (req) => (d.commands.ran.length === 0 ? allow(req) : {
+      allowed: false,
+      outcome: { kind: 'refused', summary: 'Grant grant_fixture already has 1 concurrent run(s); its limit is 1.', nextAction: 'wait', details: { [GRANT_AT_CAPACITY]: 'grant_fixture' } },
+    });
+    await runPass(d, { dryRun: false, stages: ['merge'] });
+    assert.deepEqual(store.merges, [{ number: 40, head }]);
   });
 
   for (const [label, opts] of [
@@ -946,16 +957,17 @@ describe('the sweep stage', () => {
     return { store, d: deps(store, new FakeCommands(), new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 4 |'] }))) };
   }
 
-  it('writes the claim before dispatching, then runs one ticket, oldest first', async () => {
+  it('writes each claim before its ticket\'s run starts, oldest first', async () => {
     const { store, d } = sweepSetup();
     const order: string[] = [];
     d.commands.onDispatch = (input) => {
       order.push(`dispatch ${input.taskId}`);
-      assert.ok((store.commentsBy.get(50) ?? []).some((c) => c.body.includes('<!-- fixture-claim -->')), 'the claim exists when the run starts');
+      const ticket = Number(input.taskId.split('-').pop());
+      assert.ok((store.commentsBy.get(ticket) ?? []).some((c) => c.body.includes('<!-- fixture-claim -->')), 'the claim exists when the run starts');
       return completed(input);
     };
     await runPass(d, { dryRun: false, stages: ['sweep'] });
-    assert.deepEqual(order, ['dispatch loop-sweep-50']);
+    assert.deepEqual(order, ['dispatch loop-sweep-50', 'dispatch loop-sweep-51']);
     assert.equal(d.commands.dispatched[0]?.prBase, 'dev');
   });
 
@@ -1950,6 +1962,19 @@ describe('apply-comment', () => {
     assert.deepEqual(store.pulls[0]!.labels, [], 'a one-shot instruction, not a standing one');
   });
 
+  it('keeps the finished fix when the label cannot be taken back, and does not carry it out again', async () => {
+    const { store, d } = applySetup({ comment: 'Do it this way.' });
+    store.branchHeads.set('ticket/60', SHA('after'));
+    store.removeLabel = () => Promise.reject(new Error('HTTP 429'));
+    const lines: string[] = [];
+    const report = await runPass({ ...d, log: (l) => lines.push(l) }, { dryRun: false, stages: ['fix'] });
+    assert.deepEqual([report.stages[0]!.items[0]!.produced, report.faults], [true, []]);
+    assert.ok(lines.some((l) => /apply-comment not taken back: HTTP 429/.test(l)));
+    store.pulls[0]!.headRefOid = SHA('after');
+    await runPass(d, { dryRun: false, stages: ['fix'] });
+    assert.equal(d.commands.dispatched.length, 1);
+  });
+
   it('does not act twice on one comment if the label comes back', async () => {
     const { store, d } = applySetup({ comment: 'Do it this way.' });
     store.branchHeads.set('ticket/60', SHA('after'));
@@ -2907,6 +2932,20 @@ describe('a fix round that answers without code', () => {
     assert.equal(report.stages[0]!.counts.produced, 0);
     assert.match(report.stages[0]!.items.find((i) => i.ref === 'PR #30')?.result ?? '', /its reply does not judge the findings/);
     assert.equal((store.commentsBy.get(30) ?? []).length, before);
+  });
+
+  it('goes on with one option while another has used its attempts, and asks for a person when all have', async () => {
+    const { store, repo, head } = noCodeSetup();
+    repo.storeConfig = repo.storeConfig.replace(/(\| fix \| claude-local \|.*)/, '$1\n| fix | pi-local | model-fix-2 | low | 0 | 1 |');
+    const commands = answering(repo, head, reply);
+    const spent = new Set(['claude-local']);
+    commands.attempts = (req) => ({ used: spent.has(req.runtime) ? 2 : 0, permitted: 2, unconfirmed: false });
+    const plan = async () => (await runPass(deps(store, commands, repo), { dryRun: true, stages: ['fix'] })).stages[0]!.items[0]!;
+    assert.equal((await plan()).decision, 'dispatch');
+    spent.add('pi-local');
+    const item = await plan();
+    assert.equal(item.decision, 'skip');
+    assert.match(item.reason, /^fix attempts used up at \w{8} \(2 of 2\)$/);
   });
 
   it('does not take a local commit it never pushed as an answer', async () => {

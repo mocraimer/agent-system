@@ -120,7 +120,7 @@ test('out-of-order Inspect results cannot replace a later decision or Steer', as
   try {
     await page.goto(url);
     await expect(page.locator('.decision-detail h2')).toBeVisible();
-    const oldDetail = await deferResponse(page, '**/api/console/inspect?ref=%23300');
+    const oldDetail = await deferResponse(page, '**/api/console/inspect?ref=%23300*');
     await page.locator('.decision-row[data-ref="#300"]').click();
     await oldDetail.requested;
     // The pending detail leaves the queue accessible on the newly rendered board.
@@ -214,14 +214,18 @@ test('the selected proposal acts through the command layer, then advances to ano
     writeFileSync(fixture.storeFile, JSON.stringify(changed));
     await page.locator('.decision-action button[data-action="apply-shaped"]').click();
     await expect(page.locator('.decision-action .refusal[role="alert"]')).toContainText('Action refused');
-    await expect(page.locator('.decision-row[data-ref="#300"]')).toHaveCount(1);
+    // The open decision stays, whether or not the repaint that follows still lists it.
+    await expect(page.locator('.decision-detail h2')).toContainText('Sync: when two devices');
     await page.screenshot({ path: join(shots, 'changed-fingerprint-refusal.png'), fullPage: true });
     writeFileSync(fixture.storeFile, before);
     await page.getByRole('button', { name: 'Refresh evidence' }).click();
     await expect(page.locator('.decision-detail h2')).toContainText('Sync: when two devices');
     await page.locator('.decision-action button[data-action="apply-shaped"]').click();
     await expect(page.locator('#toast')).toContainText('#300:');
-    await expect(page.locator('.decision-row[data-ref="#300"]')).toHaveCount(0);
+    // The queue is painted again, and nothing in it asks for `shaped` on this ticket.
+    await expect(page.locator('.decision-row[data-ref="#301"]')).toBeVisible();
+    await expect(page.locator('.decision-row[data-ref="#300"]', { hasText: '`shaped`, or closing' })).toHaveCount(0);
+    expect(JSON.parse(readFileSync(fixture.storeFile, 'utf8')).writes).toContainEqual(expect.objectContaining({ kind: 'add-labels', target: 300 }));
     await page.locator('.decision-row[data-ref="#301"]').click();
     await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
     await page.screenshot({ path: join(shots, 'action-next.png'), fullPage: true });
@@ -338,11 +342,10 @@ test('loading, stale refusal, recovery, keyboard and reduced motion retain the d
     await page.emulateMedia({ reducedMotion: 'reduce' });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/console/view', async (route) => { await gate; await route.continue(); });
+    await page.route('**/api/console/view', async (route) => { await gate; await route.continue(); }, { times: 1 });
     await page.goto(url);
     await expect(page.locator('.loading')).toContainText('Loading');
     release();
-    await page.unroute('**/api/console/view');
     await page.getByRole('searchbox', { name: 'Find a decision' }).fill('300');
     await page.locator('.decision-row[data-ref="#300"]').focus();
     await page.keyboard.press('Enter');
