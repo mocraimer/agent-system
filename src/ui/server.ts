@@ -502,7 +502,7 @@ async function mutationRoute(ctx: RequestContext, options: HandlerOptions): Prom
     const subscription = decodeURIComponent(path.slice('/api/policies/'.length));
     if (!subscription || !/^[\w.-]{1,128}$/.test(subscription)) throw new HttpError(422, 'invalid-subscription', 'subscription is invalid.');
     const current = options.commands.policy(subscription).policy;
-    return sendMutation(ctx.res, () => options.commands.policySet(actor, policyInput(subscription, body, current)));
+    return sendMutation(ctx.res, () => options.commands.policySet(actor, policyInput(body, current)));
   }
   if (path === '/api/ledger/policy') {
     return sendMutation(ctx.res, () => options.commands.ledgerAllowanceSet(actor, boundedNumber(body.allowanceUsd, 'allowanceUsd', Number.MIN_VALUE, 1_000_000)));
@@ -721,14 +721,23 @@ function narrowInput(body: JsonObject): NarrowInput {
   return input;
 }
 
-function policyInput(subscriptionId: string, body: JsonObject, current?: PolicyInput): PolicyInput {
+/**
+ * The policy to save: `current` with the values given. As in the CLI, a value left out or left blank
+ * keeps what is set, and one this form does not show, such as the weekly ramp, is never dropped.
+ */
+function policyInput(body: JsonObject, current: PolicyInput): PolicyInput {
+  const given = (key: string, min: number, max: number, now: number): number => {
+    const value = body[key];
+    return value === undefined || (typeof value === 'string' && value.trim() === '') ? now : boundedNumber(value, key, min, max);
+  };
   return {
-    subscriptionId,
-    fiveHourThresholdPercent: boundedNumber(body.fiveHourThresholdPercent, 'fiveHourThresholdPercent', 0, 100),
-    weeklyThresholdPercent: boundedNumber(body.weeklyThresholdPercent, 'weeklyThresholdPercent', 0, 100),
-    safetyMarginPercent: boundedNumber(body.safetyMarginPercent, 'safetyMarginPercent', 0, 100),
-    maxReadingAgeSeconds: boundedNumber(body.maxReadingAgeSeconds, 'maxReadingAgeSeconds', 0, 86_400),
-    applicableWindows: body.applicableWindows === undefined ? current?.applicableWindows ?? ['five-hour', 'weekly'] : windowList(body.applicableWindows),
+    ...current,
+    fiveHourThresholdPercent: given('fiveHourThresholdPercent', 0, 100, current.fiveHourThresholdPercent),
+    weeklyThresholdPercent: given('weeklyThresholdPercent', 0, 100, current.weeklyThresholdPercent),
+    safetyMarginPercent: given('safetyMarginPercent', 0, 100, current.safetyMarginPercent),
+    // At 0 every reading is too old, and no run is ever admitted.
+    maxReadingAgeSeconds: given('maxReadingAgeSeconds', 1, 86_400, current.maxReadingAgeSeconds),
+    ...(body.applicableWindows === undefined ? {} : { applicableWindows: windowList(body.applicableWindows) }),
   };
 }
 

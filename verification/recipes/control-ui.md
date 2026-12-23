@@ -17,7 +17,7 @@ available with or without a repository.
 ### advanced-views
 Run: `npm run --silent build && npx playwright test ui-tests/control-ui.spec.ts`
 Proves: the real `agentsys ui` serves every Advanced view, and the full control workflow with a
-fake adapter survives a server restart.
+fake adapter survives a server restart; a policy saved with blank fields keeps their values and the weekly ramp.
 
 ## Gotchas
 

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createCoordinatorCommands } from '../dist/commands.js';
+import { savePolicy } from '../dist/core/admission.js';
 import { startUiServer } from '../dist/ui/server.js';
 import { stopConsole } from './console-fixture.js';
 import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../src/adapters/types.js';
@@ -15,6 +16,10 @@ import type { UsageResult } from '../src/core/usage.js';
 const run = promisify(execFile);
 const root = process.cwd();
 const operator = 'ui-e2e@example.test';
+const POLICY = {
+  subscriptionId: 'ui-test-subscription', fiveHourThresholdPercent: 60, weeklyThresholdPercent: 70, safetyMarginPercent: 5, maxReadingAgeSeconds: 300,
+  applicableWindows: ['five-hour', 'weekly'] as ('five-hour' | 'weekly')[], weeklyRampHours: 24,
+};
 
 type ApiPayload = {
   approvals?: { id: string }[];
@@ -247,6 +252,7 @@ test('drives the control workflow with isolated fake adapters and survives resta
   const fake = new BrowserFakeAdapter();
   const commands = createCoordinatorCommands(() => fake);
   await initState(state);
+  savePolicy(POLICY);
   let server = await startUiServer({ repoRoots: [root], commands });
   try {
     await page.goto(server.url);
@@ -300,6 +306,14 @@ test('drives the control workflow with isolated fake adapters and survives resta
     await page.getByRole('button', { name: 'Safety' }).click();
     await expect(page.getByRole('heading', { name: 'Runtime readiness' })).toBeVisible();
     expect(fake.readinessCalls).toBeGreaterThan(0);
+    const policy = page.locator('form').filter({ hasText: 'Set policy for ui-test-subscription' });
+    await expect(policy.getByLabel('Weekly threshold %, now 70 (blank keeps it)')).toHaveValue('');
+    await policy.getByLabel('Five-hour threshold %').fill('45');
+    await policy.getByRole('button', { name: 'Set policy for ui-test-subscription', exact: true }).click();
+    await expect(policy.locator('pre')).toContainText('"fiveHourThresholdPercent": 45');
+    // Only the field that was filled in changed: the blank ones and the ramp the form does not show are as they were.
+    expect(JSON.parse((await policy.locator('pre').textContent())!)).toEqual({ ok: true, data: { ...POLICY, fiveHourThresholdPercent: 45 } });
+    savePolicy(POLICY);
     const ledger = page.locator('form').filter({ hasText: 'Set paid-call allowance' });
     await ledger.getByLabel('Allowance USD').fill('25');
     await ledger.getByRole('button', { name: 'Set paid-call allowance', exact: true }).click();

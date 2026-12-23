@@ -183,7 +183,9 @@ case into a new `incidents-<n>` suite version, and freezes it.
 
 The coordinator's earlier views, unchanged: Overview, Work (dispatch, recovery,
 intake), Authority (approvals and grants), Safety (readiness, usage, policies,
-ledger, versions), and Evidence (checks, run evidence, feedback).
+ledger, versions), and Evidence (checks, run evidence, feedback). Safety has one policy form for each
+subscription, which shows the current values and changes only the fields you fill in. The metered
+windows and the weekly ramp are set with `agentsys policy`, and the form leaves them as they are.
 
 ## What it does not do
 

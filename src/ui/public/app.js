@@ -334,17 +334,17 @@ async function renderSafety(current) {
   );
 }
 
+/** One form for each subscription. A blank field is sent blank, and the server keeps what is set for it. */
 function policyForm(usage) {
-  const first = usage.runtimes[0];
-  if (!first) return empty('No subscription policy is available until a runtime is configured.');
-  return commandForm('Set subscription policy', [['subscriptionId', 'Subscription ID'], ['fiveHourThresholdPercent', 'Five-hour threshold %'], ['weeklyThresholdPercent', 'Weekly threshold %'], ['safetyMarginPercent', 'Safety margin %'], ['maxReadingAgeSeconds', 'Maximum reading age (seconds)']], async (values) => {
-    values.subscriptionId = first.subscriptionId;
-    values.fiveHourThresholdPercent = Number(values.fiveHourThresholdPercent);
-    values.weeklyThresholdPercent = Number(values.weeklyThresholdPercent);
-    values.safetyMarginPercent = Number(values.safetyMarginPercent);
-    values.maxReadingAgeSeconds = Number(values.maxReadingAgeSeconds);
-    return api(`/api/policies/${encodeURIComponent(values.subscriptionId)}`, { method: 'POST', body: JSON.stringify(values) });
-  });
+  const policies = new Map(usage.runtimes.map((runtime) => [runtime.subscriptionId, runtime.policy]));
+  if (policies.size === 0) return empty('No subscription policy is available until a runtime is configured.');
+  const now = (label, value) => `${label}, now ${value} (blank keeps it)`;
+  return el('div', {}, [...policies].map(([id, policy]) => commandForm(`Set policy for ${id}`, [
+    ['fiveHourThresholdPercent', now('Five-hour threshold %', policy.fiveHourThresholdPercent)],
+    ['weeklyThresholdPercent', now('Weekly threshold %', policy.weeklyThresholdPercent)],
+    ['safetyMarginPercent', now('Safety margin %', policy.safetyMarginPercent)],
+    ['maxReadingAgeSeconds', now('Maximum reading age (seconds)', policy.maxReadingAgeSeconds)],
+  ], async (values) => api(`/api/policies/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(values) }))));
 }
 
 function ledgerForm() {
