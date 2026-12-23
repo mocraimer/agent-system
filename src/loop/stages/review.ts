@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import type { RuntimeId } from '../../core/authority.js';
 import type { ReviewerRelationship } from '../../eval/scorecard.js';
 import {
-  authorFamily, eachPull, heldBy, howToSettle, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
+  authorFamily, eachPull, heldBy, holdSlot, howToSettle, HUMAN_LABEL, outputPath, readOutput, runModel, short, stopLineOfPull, ticketOf, tierAvailability, tierRequest, whyNot, neverStarted, noResult,
   worktreeDir,
 } from '../context.js';
 import type { Unavailable } from '../context.js';
+import { EVERY_PASS } from '../github.js';
 import type { Comment, PullCommit, PullRequest, PullReview, StoreReader } from '../github.js';
 import {
   isReviewFinding, LOOP_SIGNATURE, loopTexts, markerAt, newestReview, newestReviewRestart, parseFixMarkers, parseReviewMarkers, renderReviewMarker, reviewMatchesBody, wroteIt,
@@ -17,6 +18,7 @@ import { reviewPrompt } from '../prompts.js';
 import { renderReviewComment, reviewNext, reviewSummary } from '../review-comment.js';
 import { newResultToken, parseReviewResult } from '../review-result.js';
 import type { ReviewResult } from '../review-result.js';
+import { pullNow } from '../still-stands.js';
 import type { ActResult, Fault, HeldBy, Item, PassContext, RetainedReview, StagePlan } from '../types.js';
 import { causeKey, passedOver, stageCause } from '../causes.js';
 import type { BlockCause } from '../causes.js';
@@ -180,6 +182,10 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
   const outside = outsideReviewRules(ctx.policy);
   const recovering = new Set<string>();
   const tiersOf = new Map<string, ReviewTier[]>();
+  const toSize = pulls.filter((p) => !p.isDraft);
+  let fetched: Promise<void> | undefined;
+  /** One fetch for every pull request, made when the first needs its size; where that fails, each is fetched alone, so one bad ref costs only its own size. */
+  const fetchFor = (pr: PullRequest): Promise<void> => (fetched ??= ctx.repo.fetch(toSize.map(headRef))).catch(() => ctx.repo.fetch([headRef(pr)]));
   await eachPull(plan, pulls, async (pr) => {
     const ref = `PR #${pr.number}`;
     const stopLine = await stopLineOfPull(ctx, pr);
@@ -222,7 +228,7 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
     if (reviewed?.independent) { skip(`reviewed at head (findings=${reviewed.findings})`); return; }
 
     const { family, basis } = await authorFamily(ctx, pr);
-    const { tiers, sizing } = await tiersFor(ctx, pr, family);
+    const { tiers, sizing } = await tiersFor(ctx, pr, family, fetchFor);
     tiersOf.set(ref, tiers);
     const taskBase = `loop-review-pr${pr.number}-${short(head)}`;
 
@@ -334,15 +340,18 @@ export async function planReview(ctx: PassContext): Promise<StagePlan> {
   return plan;
 }
 
+/** What to fetch for a pull request's head; it works for a fork's too. */
+const headRef = (pr: PullRequest): string => `+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`;
+
 /**
  * The tiers that may review this pull request, independent ones first, each at the effort its size
  * calls for. When the size cannot be read, the ladder's own rows stand.
  */
-async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family): Promise<{ tiers: ReviewTier[]; sizing: string }> {
+async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family, fetchFor: (pr: PullRequest) => Promise<void>): Promise<{ tiers: ReviewTier[]; sizing: string }> {
   const tiers = independentFirst(reviewTiersFor(ctx.policy, family), family);
   if (!sizeMatters(ctx.policy, tiers)) return { tiers, sizing: '' };
   try {
-    await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`]);
+    await fetchFor(pr);
     const size = await ctx.repo.changeSize(`origin/${ctx.base}`, pr.headRefOid, sizeLeavesOut(ctx.policy));
     return { tiers: atSize(ctx.policy, tiers, size), sizing: `; changes ${size.lines === Infinity ? 'a binary file and so an unknown number of' : size.lines} lines in ${size.files} files` };
   } catch (err) {
@@ -352,13 +361,15 @@ async function tiersFor(ctx: PassContext, pr: PullRequest, family: Family): Prom
   }
 }
 
-async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; reasons: string[]; causes: BlockCause[]; held: HeldBy }> {
+async function firstReachable(ctx: PassContext, tiers: ReviewTier[], taskBase: string): Promise<{ tier?: ReviewTier; grant?: string; reasons: string[]; causes: BlockCause[]; held: HeldBy }> {
   const reasons: string[] = [];
   const refused: Unavailable[] = [];
   const causes: BlockCause[] = [];
   for (const tier of tiers) {
     const available = await tierAvailability(ctx, 'review', tier, `${taskBase}-t${tier.order}`, [...REVIEW_ACTIONS], 'review-pr');
-    if (available.ok) return { tier, reasons, causes, held: {} };
+    if (available.ok) return { tier, reasons, causes, held: {}, ...(available.grant ? { grant: available.grant } : {}) };
+    // A grant at its concurrency limit still covers the tier; the review waits for a slot on it.
+    if (available.capacity) return { tier, reasons, causes, held: {} };
     refused.push(available);
     reasons.push(`${tierLabel(tier)}: ${available.reason}`);
     causes.push(...available.causes);
@@ -452,7 +463,9 @@ async function adoptReview(
   ctx: PassContext, pr: PullRequest, planned: { head: string; body: string }, family: Family, run: RetainedReview, review: ReviewResult,
   workType: string, stopLine: number,
 ): Promise<ActResult> {
-  if (!await stillAsReviewed(ctx, pr, planned)) {
+  const now = await pullNow(ctx, pr, rung(ctx.policy, 'reviewed').number);
+  if ('left' in now) return now.left;
+  if (now.live.headRefOid !== planned.head || now.live.body !== planned.body) {
     return { produced: false, summary: 'PR changed before the retained review was recorded', blocked: 'description or head changed; review the current PR in a new pass',
       causes: [stageCause('the pull request changed before its retained review was recorded', run)] };
   }
@@ -530,7 +543,8 @@ async function recordResult(ctx: PassContext, pr: PullRequest, r: Recording): Pr
     marker: renderReviewMarker({ sha: head, findings, independent: r.independent, reviewer, bodyDigest: digestOf(r.body) }),
     signature: `${reviewer} on ${r.runtime}, ${LOOP_SIGNATURE} in pass ${ctx.passId}`,
   });
-  const commentId = await ctx.store.createComment(pr.number, body);
+  // Not kept for a person when GitHub turns it away: the next pass records the finished run again.
+  const commentId = await ctx.store.createComment(pr.number, body, EVERY_PASS);
 
   // Whatever the table says, what ran is what the scorecard reports; a run whose
   // observed model is not the tier's is a dispatch the table does not carry.
@@ -564,11 +578,14 @@ async function reviewOne(
   const head = pr.headRefOid;
   const body = pr.body;
   const bodyDigest = digestOf(body);
-  const unchanged = async (): Promise<boolean> => {
-    return stillAsReviewed(ctx, pr, { head, body });
-  };
+  // Hold a reviewer's slot before any git or GitHub work: a review waiting on a busy grant
+  // comes back here each time a run of that grant ends, and that must cost nothing.
+  const spent = new Set(tiers.filter((t) => heldTier(ctx, t, taskBase) !== undefined));
+  const mayRun = tiers.filter((t) => !spent.has(t) && (independentOf(t, family) || ![...spent].some((s) => independentOf(s, family))));
+  const first = await firstReachable(ctx, mayRun, taskBase);
+  if (first.tier) holdSlot(ctx, 'review', first.tier, `${taskBase}-t${first.tier.order}`, [...REVIEW_ACTIONS], first.grant);
   const dir = worktreeDir(ctx, `review-${pr.number}`);
-  await ctx.repo.fetch([`+refs/pull/${pr.number}/head:refs/remotes/origin/pr/${pr.number}`, ctx.base]);
+  await ctx.repo.fetch([headRef(pr), ctx.base]);
   await ctx.repo.addWorktree(dir, head);
   const faults: Fault[] = [];
   try {
@@ -579,7 +596,9 @@ async function reviewOne(
     /** The tiers that cannot run this review again by themselves: evidence, since the plan says who moves them. */
     const aside: BlockCause[] = [];
     for (const tier of tiers) {
-      if (!await unchanged()) {
+      const now = await pullNow(ctx, pr, rung(ctx.policy, 'reviewed').number);
+      if ('left' in now) return { ...now.left, faults };
+      if (now.live.headRefOid !== head || now.live.body !== body) {
         return { produced: false, summary: 'PR changed before review dispatch', blocked: 'description or head changed; review the current PR in a new pass',
           causes: [...passedOver([...aside, ...causes]), stageCause('the pull request changed before its review started', tier)], faults };
       }

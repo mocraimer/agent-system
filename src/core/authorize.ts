@@ -1,9 +1,11 @@
 import type {
-  Approval, AuthorityDecision, DispatchRequest, Grant, PerTaskLimits,
+  Approval, AuthorityDecision, DispatchRequest, Grant, PerTaskLimits, RuntimeId,
 } from './authority.js';
 import { getApproval, listGrants } from './authority.js';
 import type { Outcome } from './outcome.js';
-import { activeRuns, dispatchesUnderAuthority, holdsRunCapacity, spentAttempts } from './run.js';
+import { activeRuns, dispatchesUnderAuthority, dispatchOwnerSeen, getRun, holdsRunCapacity, spentAttempts } from './run.js';
+import type { RunRecord } from './run.js';
+import { thisMachine } from './proc.js';
 import { archivedTarget } from './interactive-archive.js';
 import { readFloor } from './floor.js';
 
@@ -119,7 +121,20 @@ function pending(req: DispatchRequest, summary: string, details?: Record<string,
  * allowed is refused outright rather than reported as merely unapproved, which
  * would invite an operator to "fix" it by approving harder.
  */
-export function authorizeDispatch(req: DispatchRequest, options: { checkCapacity?: boolean } = {}): AuthorityDecision {
+export interface AuthorizeOptions {
+  /** False to check scope only, without the attempt and concurrency limits. */
+  checkCapacity?: boolean;
+  /**
+   * The run history to count attempts, dispatches and runs in flight from, when the caller
+   * already read it. A preview may pass a copy; a claim never does, so it always counts
+   * from the history as it stands inside the dispatch lock.
+   */
+  runs?: readonly RunRecord[];
+  /** For a preview: runs about to be claimed on a grant that no run record counts yet. */
+  starting?: (grantId: string) => number;
+}
+
+export function authorizeDispatch(req: DispatchRequest, options: AuthorizeOptions = {}): AuthorityDecision {
   const violations = checkFloor(req);
   if (violations.length > 0) {
     return refuse(
@@ -155,7 +170,7 @@ export function authorizeDispatch(req: DispatchRequest, options: { checkCapacity
         'Dispatch within the approved scope, or issue an approval that covers it.',
       );
     }
-    const attemptCheck = options.checkCapacity === false ? undefined : attemptsRemaining(req.taskId, approval.limits);
+    const attemptCheck = options.checkCapacity === false ? undefined : attemptsRemaining(req.taskId, approval.limits, options.runs);
     if (attemptCheck) return attemptCheck;
     const tier = approvedTier(approval);
     return {
@@ -174,9 +189,9 @@ export function authorizeDispatch(req: DispatchRequest, options: { checkCapacity
       reasons.push(`${grant.id}: ${why}`);
       continue;
     }
-    const aggregate = options.checkCapacity === false ? undefined : aggregateCheck(grant, req);
+    const aggregate = options.checkCapacity === false ? undefined : aggregateCheck(grant, req, options.runs, options.starting?.(grant.id));
     if (aggregate) return aggregate;
-    const attemptCheck = options.checkCapacity === false ? undefined : attemptsRemaining(req.taskId, grant.perTask);
+    const attemptCheck = options.checkCapacity === false ? undefined : attemptsRemaining(req.taskId, grant.perTask, options.runs);
     if (attemptCheck) return attemptCheck;
     return {
       allowed: true,
@@ -256,8 +271,8 @@ function approvalMismatch(approval: Approval, req: DispatchRequest): string | un
 }
 
 /** Refuse when the task has already spent its attempts. */
-function attemptsRemaining(taskId: string, limits: PerTaskLimits): AuthorityDecision | undefined {
-  const prior = spentAttempts(taskId);
+function attemptsRemaining(taskId: string, limits: PerTaskLimits, runs?: readonly RunRecord[]): AuthorityDecision | undefined {
+  const prior = spentAttempts(taskId, runs);
   if (prior.length >= limits.maxAttempts) {
     const outcome: Outcome = {
       kind: 'attempts-exhausted',
@@ -287,9 +302,34 @@ function attemptsRemaining(taskId: string, limits: PerTaskLimits): AuthorityDeci
   return undefined;
 }
 
+/** The outcome detail naming a grant that refused only because its concurrent runs are at its limit, and will have room when they end. */
+export const GRANT_AT_CAPACITY = 'grantAtCapacity';
+
+/** The grant a refusal names as at its concurrency limit, if that was the only reason. */
+export function grantAtCapacity(outcome: Outcome): string | undefined {
+  const id = outcome.details?.[GRANT_AT_CAPACITY];
+  return typeof id === 'string' ? id : undefined;
+}
+
+/** What settles a run nothing is watching, on each runtime: only what that runtime can answer for. */
+const HOW_TO_SETTLE: Record<RuntimeId, string> = {
+  'claude-local': 'On claude-local, `agentsys recover` settles a run once its process has ended.',
+  'pi-local': 'On pi-local, `agentsys recover` settles a run only if its log shows it stopped; otherwise stop what is left of it and use `agentsys resolve-pi`.',
+  'claude-web': 'On claude-web, no command settles a cloud session; open it at claude.ai/code.',
+  'codex-cloud': 'On codex-cloud, no command settles a task; open it in the Codex web UI.',
+};
+
+/** What settles this one. `recover` leaves a run to the machine that started it, which it knows by its host name. */
+const howToSettle = (run: RunRecord): string => {
+  const host = run.status === 'running' ? run.dispatchOwner?.host : undefined;
+  if (host === undefined || host === thisMachine().host) return HOW_TO_SETTLE[run.runtime];
+  return `${run.id} was started on the host ${host}, and this one cannot see whether it still runs: `
+    + `run \`agentsys recover\` there or, if this machine was renamed, here under that name.${run.runtime === 'pi-local' ? ` ${HOW_TO_SETTLE['pi-local']}` : ''}`;
+};
+
 /** Refuse when a grant has spent its aggregate budget. */
-function aggregateCheck(grant: Grant, req: DispatchRequest): AuthorityDecision | undefined {
-  const spent = dispatchesUnderAuthority(grant.id, grant.aggregate.windowHours);
+function aggregateCheck(grant: Grant, req: DispatchRequest, runs?: readonly RunRecord[], starting = 0): AuthorityDecision | undefined {
+  const spent = dispatchesUnderAuthority(grant.id, grant.aggregate.windowHours, runs);
   if (spent.length >= grant.aggregate.maxDispatchesPerWindow) {
     const outcome: Outcome = {
       kind: 'refused',
@@ -300,13 +340,26 @@ function aggregateCheck(grant: Grant, req: DispatchRequest): AuthorityDecision |
     return { allowed: false, outcome };
   }
   // Concurrency does not expire when a dispatch rolls out of the budget window.
-  const inFlight = activeRuns().filter((r) => r.authority.id === grant.id).length;
-  if (inFlight >= grant.aggregate.maxConcurrentRuns) {
+  const counted = activeRuns(runs).filter((r) => r.authority.id === grant.id);
+  const limit = grant.aggregate.maxConcurrentRuns;
+  if (counted.length + starting < limit) return undefined;
+  // `runs` was read earlier than now. A run whose dispatcher is gone may have ended in between, and would
+  // read as one that never settles, so its record is read again after its dispatcher was seen gone.
+  const live = counted.filter((r) => r.status === 'running' && dispatchOwnerSeen(r));
+  const unsettled = counted.filter((r) => !live.includes(r)).map((r) => getRun(r.id) ?? r).filter(holdsRunCapacity);
+  const inFlight = live.length + unsettled.length + starting;
+  if (inFlight >= limit) {
+    // "Busy" means a run of the grant will end and free it. A run nothing is watching any more, because its
+    // dispatcher died or its outcome is unknown, holds its slot until someone settles it: waiting on it would never end.
+    const stuck = unsettled.length >= limit;
     const outcome: Outcome = {
       kind: 'refused',
       taskId: req.taskId,
-      summary: `Grant ${grant.id} already has ${inFlight} concurrent run(s); its limit is ${grant.aggregate.maxConcurrentRuns}.`,
-      nextAction: 'Wait for a run to finish, or approve this task individually.',
+      summary: `Grant ${grant.id} already has ${inFlight} concurrent run(s); its limit is ${limit}.`
+        + (stuck ? ` ${unsettled.length} of them never settled and will not free it: ${unsettled.map((r) => `${r.id} (${r.runtime}, ${r.status})`).join(', ')}. `
+          + [...new Set(unsettled.map(howToSettle))].join(' ') : ''),
+      nextAction: stuck ? 'Settle those runs, or approve this task individually.' : 'Wait for a run to finish, or approve this task individually.',
+      ...(stuck ? {} : { details: { [GRANT_AT_CAPACITY]: grant.id } }),
     };
     return { allowed: false, outcome };
   }

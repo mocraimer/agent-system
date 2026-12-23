@@ -43,9 +43,11 @@ import { GH_READ_LIMIT_MS } from '../console/snapshot.js';
 import { widenIoPool } from '../console/threads.js';
 import { GitRepo } from '../loop/git.js';
 import { GhStore, runGh } from '../loop/github.js';
+import { listUnsent } from '../loop/unsent.js';
+import { unsentLines } from '../loop/supervisor.js';
 import { attestDelivery } from '../loop/attest.js';
 import { useMarkerPrefix } from '../loop/markers.js';
-import { actOnStageItem, coordinatorCommands, lastPass, LoopBusyError, loopDir, passLogTail } from '../loop/pass.js';
+import { actOnStageItem, coordinatorCommands, lastPass, LoopBusyError, loopDir, passLogTail, unsentDir } from '../loop/pass.js';
 import { parseStoreConfig, PolicyError, STORE_CONFIG_PATH } from '../loop/policy.js';
 import { ArmingError, arm, armedPathFor, armedStatus, disarm, legacyArmedPath, listArmed, readArmed, runLoop } from '../loop/runner.js';
 import { renderTrust, trustReport } from '../loop/trust.js';
@@ -530,6 +532,7 @@ async function main(argv: string[]): Promise<number> {
           const c = s.counts;
           console.log(`${s.stage.padEnd(9)} ${s.rung.padEnd(13)} ${String(c.queue).padStart(5)} ${String(c.dispatched).padStart(11)} ${String(c.produced).padStart(9)} ${String(c.blocked).padStart(8)} ${String(c.waiting).padStart(8)}`);
         }
+        for (const line of unsentLines(listUnsent(unsentDir(slug)))) console.log(`not posted: ${line}`);
         const tail = passLogTail(slug, 80);
         if (tail) console.log(`\nPass log (last lines of ${join(loopDir(slug), 'passes.log')}):\n${tail}`);
         return 0;
@@ -1006,7 +1009,7 @@ async function consoleFor(repoPath: string, storeFile: string | undefined): Prom
   // The console's own reads are time-limited: one that hung would hold every later read behind it.
   // The merge stage and a policy proposal run as the loop's do.
   const target = await consoleTarget(new GitRepo(repo.path, GIT_READ_LIMIT_MS), fileStore);
-  const store = fileStore ?? new GhStore(target.slug, GH_READ_LIMIT_MS);
+  const store = fileStore ?? new GhStore(target.slug, undefined, GH_READ_LIMIT_MS);
   const loopStore = fileStore ?? new GhStore(target.slug);
   return createConsoleCommands({
     target, store, git: repo, coordinator: commands,

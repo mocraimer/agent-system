@@ -397,6 +397,23 @@ export function optionalNumericLimit(policy: LoopPolicy, name: string, defaultVa
   return n;
 }
 
+/**
+ * The Loop limits rows that bound how much one loop runs at once
+ * (docs/adr/20261221-runs-dispatch-concurrently.md). A grant's own aggregate
+ * `maxConcurrentRuns` bounds its runs as well, whatever these say.
+ */
+export const CONCURRENT_RUNS_ROW = 'concurrent runs';
+export const SWEEP_RUNS_ROW = 'sweep runs per pass';
+/** Absent, one run at a time: the order a pass always had. */
+export const DEFAULT_CONCURRENT_RUNS = 1;
+/** Absent, the sweep works three tickets a pass, the owner's default. */
+export const DEFAULT_SWEEP_RUNS = 3;
+
+/** How many model runs one loop may have in flight at once. */
+export const concurrentRuns = (policy: LoopPolicy): number => optionalNumericLimit(policy, CONCURRENT_RUNS_ROW, DEFAULT_CONCURRENT_RUNS);
+/** How many tickets the sweep stage works in one pass. */
+export const sweepRunsPerPass = (policy: LoopPolicy): number => optionalNumericLimit(policy, SWEEP_RUNS_ROW, DEFAULT_SWEEP_RUNS);
+
 export interface ResolvedStopLine {
   rung: number;
   /** The store-config line that decided it. */

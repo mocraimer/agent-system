@@ -267,11 +267,12 @@ export async function reconcileUnsettled(
   reconcilers: Reconciler[],
   /** Reconcile only this runtime's runs. Absent means every unsettled run. */
   onlyRuntime?: RuntimeId,
+  runs: readonly RunRecord[] = listRuns(),
 ): Promise<ReconcileReport[]> {
   const byRuntime = new Map(reconcilers.map((r) => [r.runtime, r]));
   const reports: ReconcileReport[] = [];
 
-  for (const run of listRuns()) {
+  for (const run of runs) {
     if (run.status !== 'running' && run.status !== 'remote-uncertain') continue;
     // A run the caller deliberately scoped out was never asked about, so it gets no
     // report at all. Saying its remote state is unknown would read as the answer to

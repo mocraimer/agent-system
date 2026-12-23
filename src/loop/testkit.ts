@@ -2,13 +2,17 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities } from '../adapters/types.js';
+import type { RuntimeId } from '../core/authority.js';
+import type { UsageResult } from '../core/usage.js';
 import type { UsageEstimate, WindowVerdict } from '../core/admission.js';
 import type { AuthorityDecision, DispatchRequest } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
 import type { LoopRecord, RepairInput, ReviewInput } from '../eval/scorecard.js';
 import type { Repo } from './git.js';
-import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun } from './github.js';
+import { NotWritten } from './github.js';
+import type { Comment, Issue, PullCommit, PullRequest, PullReview, ReviewThread, Store, WorkflowRun, WriteOptions } from './github.js';
 import type { TextHistory, TicketText } from './grant.js';
 import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL } from './labels.js';
 import type { LabelSubject } from './labels.js';
@@ -143,7 +147,13 @@ export class FakeRepo implements Repo {
   constructor(public storeConfig = fixtureStoreConfig(), public heads: Record<string, string> = {}) {}
   slugName = 'example-org/larkspur';
   slug(): Promise<string> { return Promise.resolve(this.slugName); }
-  fetch(): Promise<void> { return Promise.resolve(); }
+  /** What was fetched, one entry a call; a ref in `unfetchable` fails its call, as git does. */
+  fetched: string[][] = [];
+  unfetchable = new Set<string>();
+  fetch(refs: string[]): Promise<void> {
+    this.fetched.push(refs);
+    return refs.some((r) => this.unfetchable.has(r)) ? Promise.reject(new Error('fatal: could not find remote ref')) : Promise.resolve();
+  }
   /** Further files at every ref, by path; the store configuration is always present. */
   files = new Map<string, string>();
   show(_ref: string, file: string): Promise<string> {
@@ -156,12 +166,14 @@ export class FakeRepo implements Repo {
   }
   revParse(ref: string, dir?: string): Promise<string> { return Promise.resolve(this.heads[dir ? `${dir}:${ref}` : ref] ?? SHA(ref)); }
   log(): Promise<Array<{ sha: string; message: string }>> { return Promise.resolve([]); }
-  /** What `changeSize` answers; without one it fails, as an unreadable diff does. */
+  /** What `changeSize` answers, for one head or for all; without an answer it fails, as an unreadable diff does. */
   size?: { lines: number; files: number };
+  sizes = new Map<string, { lines: number; files: number }>();
   sized: Array<{ base: string; head: string; leaveOut: readonly string[] }> = [];
   changeSize(base: string, head: string, leaveOut: readonly string[]): Promise<{ lines: number; files: number }> {
     this.sized.push({ base, head, leaveOut });
-    return this.size ? Promise.resolve(this.size) : Promise.reject(new Error('fatal: bad revision'));
+    const size = this.sizes.get(head) ?? this.size;
+    return size ? Promise.resolve(size) : Promise.reject(new Error('fatal: bad revision'));
   }
   addWorktree(dir: string): Promise<void> { this.worktrees.add(dir); this.added.push(dir); return Promise.resolve(); }
   removeWorktree(dir: string): Promise<void> { this.worktrees.delete(dir); return Promise.resolve(); }
@@ -228,13 +240,14 @@ export class FakeStore implements Store {
   }
 
   viewerLogin(): Promise<LoopAccount> { return this.accountError ? Promise.reject(new Error(this.accountError)) : Promise.resolve(this.account); }
-  listOpenIssues(): Promise<Issue[]> { return Promise.resolve(this.issues.filter((i) => i.state === 'OPEN')); }
-  issue(n: number): Promise<Issue | undefined> { return Promise.resolve(this.issues.find((i) => i.number === n)); }
+  // Copies, as GitHub's answers are: what a test changes later is not what a stage read before.
+  listOpenIssues(): Promise<Issue[]> { return Promise.resolve(this.issues.filter((i) => i.state === 'OPEN').map((i) => structuredClone(i))); }
+  issue(n: number): Promise<Issue | undefined> { return Promise.resolve(structuredClone(this.issues.find((i) => i.number === n))); }
   issueState(n: number): Promise<'OPEN' | 'CLOSED' | 'UNKNOWN'> {
     const found = this.issues.find((i) => i.number === n);
     return Promise.resolve(found ? (found.state === 'OPEN' ? 'OPEN' : 'CLOSED') : 'UNKNOWN');
   }
-  comments(n: number): Promise<Comment[]> { return Promise.resolve([...(this.commentsBy.get(n) ?? [])]); }
+  comments(n: number): Promise<Comment[]> { return Promise.resolve(structuredClone(this.commentsBy.get(n) ?? [])); }
   /** Issues opened by someone outside the repository; every other issue counts as a collaborator's. */
   outsiders = new Set<number>();
   openedByCollaborator(n: number): Promise<boolean> { return Promise.resolve(!this.outsiders.has(n)); }
@@ -276,10 +289,10 @@ export class FakeStore implements Store {
   pullReviews(n: number): Promise<PullReview[]> {
     return this.reviewsError ? Promise.reject(new Error(this.reviewsError)) : Promise.resolve([...(this.pullReviewsBy.get(n) ?? [])]);
   }
-  listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN')); }
+  listOpenPulls(): Promise<PullRequest[]> { return Promise.resolve(this.pulls.filter((p) => p.state === 'OPEN').map((p) => structuredClone(p))); }
   pull(n: number): Promise<PullRequest> {
     const found = [...this.pulls, ...this.closedPulls].find((p) => p.number === n);
-    return found ? Promise.resolve(found) : Promise.reject(new Error(`no fixture pull request #${n}`));
+    return found ? Promise.resolve(structuredClone(found)) : Promise.reject(new Error(`no fixture pull request #${n}`));
   }
   pullsFromHead(branch: string): Promise<PullRequest[]> { return Promise.resolve([...this.pulls, ...this.closedPulls].filter((p) => p.sameRepo && p.headRefName === branch)); }
   mergedPulls(base: string, head?: string, since?: string): Promise<PullRequest[]> {
@@ -301,11 +314,13 @@ export class FakeStore implements Store {
   runsForCommit(b: string, sha: string): Promise<Array<WorkflowRun & { workflow: string }>> { return Promise.resolve(this.runs.filter((r) => r.branch === b && r.headSha === sha)); }
   runJobs(): Promise<Array<{ name: string; conclusion: string | null }>> { return Promise.resolve([]); }
 
-  createComment(n: number, body: string): Promise<number> {
+  async createComment(n: number, body: string, how?: WriteOptions): Promise<number> {
+    if (how?.still && !await how.still()) throw new NotWritten('not written');
     this.writes.push({ kind: 'comment', target: n, body });
     return Promise.resolve(this.addComment(n, body, this.account).id);
   }
-  updateComment(id: number, body: string): Promise<void> {
+  async updateComment(id: number, body: string, how?: WriteOptions): Promise<void> {
+    if (how?.still && !await how.still()) throw new NotWritten('not written');
     this.writes.push({ kind: 'update-comment', target: id, body });
     for (const list of this.commentsBy.values()) for (const c of list) if (c.id === id) Object.assign(c, { body, editedAt: new Date().toISOString() });
     return Promise.resolve();
@@ -607,3 +622,76 @@ export const signedFixMarker = signed(renderFixMarker);
 export const signedAppliedMarker = signed(renderAppliedMarker);
 export const signedAcceptedMarker = signed(renderAcceptedMarker);
 export const signedReviewAgainMarker = signed(renderReviewAgainMarker);
+/** The runs in flight across every fake runtime that shares it, held until a test lets them end. */
+export class Gate {
+  peak = 0;
+  /** Off, a run ends as soon as it starts. */
+  hold = true;
+  private held = new Map<string, () => void>();
+  /** Task ids of the runs in flight, in the order they started. */
+  get active(): string[] { return [...this.held.keys()]; }
+  async pass(taskId: string): Promise<void> {
+    if (!this.hold) return;
+    await new Promise<void>((done) => {
+      this.held.set(taskId, done);
+      this.peak = Math.max(this.peak, this.held.size);
+    });
+  }
+  /** End one held run, or all of them. */
+  release(taskId?: string): void {
+    for (const id of taskId ? [taskId] : this.active) {
+      const done = this.held.get(id);
+      this.held.delete(id);
+      done?.();
+    }
+  }
+  /** End every run from now on as soon as it starts, and those held. */
+  open(): void { this.hold = false; this.release(); }
+  /** Resolves once exactly these runs are in flight and nothing further starts; fails when none starts at all. */
+  async settled(): Promise<string[]> {
+    let before: string | undefined;
+    const giveUp = Date.now() + 10_000;
+    for (let quiet = 0; quiet < 4;) {
+      if (Date.now() > giveUp && this.held.size === 0) throw new Error('no run is in flight');
+      await new Promise((r) => setTimeout(r, 10));
+      const now = this.active.join();
+      quiet = now === before && now !== '' ? quiet + 1 : 0;
+      before = now;
+    }
+    return this.active;
+  }
+}
+
+/**
+ * A runtime the real coordinator dispatches to, for tests that go through
+ * `dispatchTask`: it reads a fixed usage, is always ready, and finishes each run with
+ * what `answer` returns for its prompt.
+ */
+export class FakeRuntime implements RuntimeAdapter {
+  readonly capabilities: RuntimeCapabilities;
+  started: string[] = [];
+  constructor(runtime: RuntimeId, public answer: (input: DispatchInput) => string | undefined = () => undefined, readonly gate?: Gate, subscriptionId = `${runtime}-fixture`) {
+    this.capabilities = {
+      runtime, subscriptionId, supportsModelSelection: true, supportsEffortSelection: true,
+      effortLevels: ['low', 'high'], reportsEffectiveSettings: false, acceptsCallerSessionId: false, skillInvocationForm: '/skill:auto <task>',
+    };
+  }
+  readUsage(): Promise<UsageResult> {
+    return Promise.resolve({ ok: true, reading: { subscriptionId: this.capabilities.subscriptionId, observedAt: new Date().toISOString(), source: 'fixture',
+      windows: [{ kind: 'five-hour', usedPercent: 1, vendorLabel: 'five-hour' }, { kind: 'weekly', usedPercent: 1, vendorLabel: 'weekly' }] } });
+  }
+  checkReadiness(): Promise<Outcome | undefined> { return Promise.resolve(undefined); }
+  async dispatch(input: DispatchInput): Promise<DispatchResult> {
+    this.started.push(input.taskId);
+    await this.gate?.pass(input.taskId);
+    const text = this.answer(input);
+    // The coordinator reads a run's text from a file in that attempt's own evidence directory.
+    if (text !== undefined) writeFileSync(join(input.evidenceDir, 'output.md'), text, 'utf8');
+    const settings = { model: input.settings.model ?? 'vendor-default', effort: input.settings.effort ?? 'vendor-default' };
+    return {
+      outcome: { kind: 'completed', taskId: input.taskId, runId: input.runId, summary: 'fixture run completed', nextAction: 'none' },
+      settings: { requested: settings, resolved: settings, observed: { model: 'unknown', effort: 'unknown' } },
+    };
+  }
+  reconcile(): Promise<Outcome> { return Promise.resolve({ kind: 'remote-uncertain', summary: 'fixture cannot reconcile', nextAction: 'none' }); }
+}

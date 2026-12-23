@@ -34,7 +34,7 @@ while that comment exists.
 
 - **Runner**: the coordinator's loop (`agentsys loop`) on the operator's machine, every 15 minutes.
 - **Identity**: the operator's `gh` login. Every write carries a hidden `<!-- larkspur-… -->` marker.
-- **Single-flight**: one loop per repository; it starts at most one ticket per pass.
+- **Single-flight**: one loop per repository. `sweep runs per pass` bounds the tickets it starts in a pass, and `concurrent runs` the model runs it has in flight at once.
 - **Priority**: oldest ready ticket first. An interrupted claim is resumed before a new ticket starts.
 - **Effort filter**: every label starting `effort:`.
 - **Pull requests the loop reviews**: every open, non-draft pull request against `dev`. It fixes and

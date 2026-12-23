@@ -929,10 +929,46 @@ export async function runRedispatch(actor: Actor, runId: string, adapterFactory:
   return dispatchTask(retryRequest, adapterFactory, run.authority);
 }
 
+/** A caller's own copy of the run history, which it keeps current with each run it is told of. */
+export interface RunHistory {
+  list(): RunRecord[];
+  record(run: RunRecord): void;
+}
+
+/**
+ * Whether authority covers a dispatch, from the caller's copy of the history when it has one.
+ *
+ * A run of another process may have ended since the copy was taken, and counting it as in
+ * flight would refuse work there is room for. So a refusal is never final on the copy alone:
+ * the runs it holds as unfinished are read again, and the question is asked once more.
+ */
+export function authorizeFrom(history: RunHistory | undefined, req: DispatchRequest, options: Parameters<typeof authorizeDispatch>[1] = {}): AuthorityDecision {
+  if (!history) return authorizeDispatch(req, options);
+  const decision = authorizeDispatch(req, { ...options, runs: history.list() });
+  if (decision.allowed) return decision;
+  for (const run of activeRuns(history.list())) {
+    const now = getRun(run.id);
+    if (now) history.record(now);
+  }
+  return authorizeDispatch(req, { ...options, runs: history.list() });
+}
+
+/** What a caller that starts many runs adds to a dispatch. */
+export interface DispatchHooks {
+  /** Read for everything before the claim, so a pass of many runs reads the history once. The claim itself reads it afresh. */
+  history?: RunHistory;
+  /** Called inside the claim before it writes anything. What it throws ends the dispatch with no record and no reservation. */
+  beforeClaim?: () => void;
+  /** Called once the claim has recorded the run, before the runtime starts. */
+  onClaimed?: () => void;
+}
+
 /** Reconcile only the selected runtime, or every runtime for the public recovery command. */
 export async function recoverUnsettled(
   runtimeFilter?: RuntimeId,
   adapterFactory: AdapterFactory = adapterFor,
+  /** What the caller already read of the run history; absent, it is read here. */
+  history?: RunHistory,
 ): Promise<ReconcileReport[]> {
   // Build every reconciler so a missing adapter is never reported for a runtime the
   // caller deliberately filtered out. `onlyRuntime` scopes which stored runs are
@@ -941,7 +977,12 @@ export async function recoverUnsettled(
     const adapter = adapterFactory(runtime);
     return { runtime, reconcile: (sessionId: string, evidenceDir?: string) => adapter.reconcile(sessionId, evidenceDir) };
   });
-  const reports = await reconcileUnsettled(reconcilers, runtimeFilter);
+  const reports = await reconcileUnsettled(reconcilers, runtimeFilter, history?.list());
+  // Settling a run rewrites its record, so the caller's copy takes the record as it is now.
+  for (const report of reports) {
+    const run = history && getRun(report.runId);
+    if (run) history.record(run);
+  }
   // A prior recovery may have saved the terminal run but died before saving its
   // card. Recheck unresolved latest cards even when this pass has no new report.
   for (const unresolved of listScorecards()) {
@@ -957,7 +998,7 @@ export async function recoverUnsettled(
   // reservation stranded by a run that already stopped would never be reached.
   // Sweeping here gives it the one supported way out.
   sweepStrandedReservations(
-    listRuns().map((run) => ({ id: run.id, status: run.status, reservationId: run.admissionId,
+    (history?.list() ?? listRuns()).map((run) => ({ id: run.id, status: run.status, reservationId: run.admissionId,
       ...(run.promptNotSent === true ? { promptNotSent: true as const } : {}),
       ...(run.runtimeDispatched !== undefined ? { runtimeDispatched: run.runtimeDispatched } : {}),
       ...(endedBlocked(run) ? { stopped: true as const } : {}),
@@ -975,7 +1016,7 @@ function archiveDispatchRefusal(input: DispatchTaskInput, recovered: ReconcileRe
 /** Called only under the shared dispatch lock; no external reads or awaits. */
 function claimDispatch(
   input: DispatchTaskInput, adapter: RuntimeAdapter, recovered: ReconcileReport[],
-  usage: UsageResult | undefined, expectedAuthority?: AuthorityRef,
+  usage: UsageResult | undefined, expectedAuthority?: AuthorityRef, beforeClaim?: () => void,
 ): DispatchCommandResult | DispatchClaim {
   const archiveRefusal = archiveDispatchRefusal(input, recovered);
   if (archiveRefusal) return archiveRefusal;
@@ -1081,6 +1122,7 @@ function claimDispatch(
       timing: { setupStartedAt: input.setupStartedAt ?? new Date().toISOString() },
     };
 
+    beforeClaim?.();
     // Publish before the reservation: a crash between these writes leaves a
     // recoverable never-dispatched claim, not headroom with no owning run.
     pendingRun = inFlight;
@@ -1210,6 +1252,7 @@ export async function dispatchTask(
   input: DispatchTaskInput,
   adapterFactory: AdapterFactory = adapterFor,
   expectedAuthority?: AuthorityRef,
+  hooks: DispatchHooks = {},
 ): Promise<DispatchCommandResult> {
   assertDispatchInput(input);
   const archiveRefusal = archiveDispatchRefusal(input);
@@ -1218,19 +1261,22 @@ export async function dispatchTask(
     return { outcome: { kind: 'refused', taskId: input.taskId, summary: 'Interactive capabilities require a durable guarded interactive submission; legacy CLI/MCP/UI dispatch entries cannot execute them.', nextAction: 'Submit through the guarded interactive API, or use existing coding actions under their original authority.' }, recovered: [], runtimeDispatched: false };
   }
   const authorityRequest = toAuthorityRequest(input);
-  const initial = authorizeDispatch(authorityRequest, { checkCapacity: false });
+  const { history } = hooks;
+  const initial = authorizeFrom(history, authorityRequest, { checkCapacity: false });
   if (!initial.allowed) return { outcome: initial.outcome, recovered: [], runtimeDispatched: false };
 
   const adapter = adapterFactory(input.runtime);
   if (input.entry === 'interactive' && adapter.guardedInteractive !== true) return { outcome: { kind: 'setup-blocked', taskId: input.taskId, summary: 'This adapter has no guarded interactive tool boundary.', nextAction: 'Configure an explicitly guarded Pi-local or Claude-local adapter.' }, recovered: [], runtimeDispatched: false };
   // Task concurrency spans runtimes. Reconcile every adapter before claiming.
-  const recovered = await recoverUnsettled(undefined, adapterFactory);
-  const preflight = authorizeDispatch(authorityRequest);
+  const recovered = await recoverUnsettled(undefined, adapterFactory, history);
+  const preflight = authorizeFrom(history, authorityRequest);
   if (!preflight.allowed) return { outcome: preflight.outcome, recovered, runtimeDispatched: false };
   const usage = input.estimate.basis === 'none' ? undefined : await adapter.readUsage();
-  const claim = withLock('dispatch', () => claimDispatch(input, adapter, recovered, usage, expectedAuthority));
+  const claim = withLock('dispatch', () => claimDispatch(input, adapter, recovered, usage, expectedAuthority, hooks.beforeClaim));
   if ('outcome' in claim) return claim;
   const { decision, admission, recordedInFlight, attemptInput, sessionId, runId, evidenceDir } = claim;
+  history?.record(recordedInFlight);
+  hooks.onClaimed?.();
 
   let result: DispatchResult;
   try {

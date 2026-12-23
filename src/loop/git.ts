@@ -1,9 +1,16 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
+
+/** The last change queued on each clone, by path. Shared by every GitRepo in the process that names the clone. */
+const changes = new Map<string, Promise<unknown>>();
+
+/** Another process can hold one of git's own lock files for a moment: a model's run in its worktree, or a person. */
+const LOCKED = /cannot lock ref|unable to create '.*\.lock'|could not lock|unable to lock/i;
+const LOCK_RETRIES_MS = [250, 1000, 3000];
 
 /**
  * The target repository's git, as the loop needs it.
@@ -62,8 +69,33 @@ export class GitRepo implements Repo {
     return m[1]!;
   }
 
-  async fetch(refs: string[]): Promise<void> {
-    await this.git(['fetch', '--quiet', 'origin', ...refs]);
+  /**
+   * Run one change to the clone's refs or worktree list at a time. Runs in flight share
+   * the clone, and git refuses or loses such changes when two overlap.
+   */
+  private change<T>(fn: () => Promise<T>): Promise<T> {
+    const key = resolve(this.path);
+    const mine = (changes.get(key) ?? Promise.resolve()).then(fn, fn);
+    // A failure is the caller's; the next change starts either way.
+    changes.set(key, mine.catch(() => {}));
+    return mine;
+  }
+
+  /** Git, tried again when another process held one of its lock files. */
+  private async locking(args: string[]): Promise<void> {
+    for (const wait of [...LOCK_RETRIES_MS, undefined]) {
+      try {
+        await this.git(args);
+        return;
+      } catch (err) {
+        if (wait === undefined || !LOCKED.test(err instanceof Error ? err.message : String(err))) throw err;
+        await new Promise((done) => setTimeout(done, wait));
+      }
+    }
+  }
+
+  fetch(refs: string[]): Promise<void> {
+    return this.change(() => this.locking(['fetch', '--quiet', 'origin', ...refs]));
   }
 
   show(ref: string, file: string): Promise<string> {
@@ -100,12 +132,13 @@ export class GitRepo implements Repo {
     return { lines: files.reduce((sum, [, added, removed]) => sum + count(added) + count(removed), 0), files: files.length };
   }
 
-  async addWorktree(dir: string, ref: string, branch?: string): Promise<void> {
-    // A worktree left by a pass that died is removed first; its contents were never pushed work.
-    await this.removeWorktree(dir);
-    mkdirSync(dirname(dir), { recursive: true });
-    if (branch) await this.git(['worktree', 'add', '--force', '-B', branch, dir, ref]);
-    else await this.git(['worktree', 'add', '--force', '--detach', dir, ref]);
+  addWorktree(dir: string, ref: string, branch?: string): Promise<void> {
+    return this.change(async () => {
+      // A worktree left by a pass that died is removed first; its contents were never pushed work.
+      await this.dropWorktree(dir);
+      mkdirSync(dirname(dir), { recursive: true });
+      await this.locking(['worktree', 'add', '--force', ...(branch ? ['-B', branch] : ['--detach']), dir, ref]);
+    });
   }
 
   async remoteBranchExists(branch: string): Promise<boolean> {
@@ -122,14 +155,18 @@ export class GitRepo implements Repo {
 
   /** Push a worktree's head to a branch. Never forced: a push that is not a fast-forward fails. */
   async push(dir: string, branch: string): Promise<void> {
-    await run('git', ['-C', dir, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]);
+    await this.change(() => run('git', ['-C', dir, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`]));
   }
 
-  async deleteRemoteBranch(branch: string): Promise<void> {
-    await this.git(['push', '--quiet', 'origin', '--delete', branch]);
+  deleteRemoteBranch(branch: string): Promise<void> {
+    return this.change(() => this.locking(['push', '--quiet', 'origin', '--delete', branch]));
   }
 
-  async removeWorktree(dir: string): Promise<void> {
+  removeWorktree(dir: string): Promise<void> {
+    return this.change(() => this.dropWorktree(dir));
+  }
+
+  private async dropWorktree(dir: string): Promise<void> {
     if (existsSync(dir)) {
       try {
         await this.git(['worktree', 'remove', '--force', dir]);
@@ -137,6 +174,6 @@ export class GitRepo implements Repo {
         rmSync(dir, { recursive: true, force: true });
       }
     }
-    await this.git(['worktree', 'prune']);
+    await this.locking(['worktree', 'prune']);
   }
 }

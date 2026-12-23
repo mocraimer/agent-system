@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL, labelDefinition } from './labels.js';
+import { keepUnsent } from './unsent.js';
+import { assertApplicable, assertRemovable, assertSubject, AUTO_LABEL, labelDefinition, STATUS_LABELS } from './labels.js';
 import type { LabelSubject } from './labels.js';
 import { loopAccountNamed } from './markers.js';
 import { actorLogin, isCollaborator } from './actor.js';
@@ -161,18 +163,36 @@ export interface StoreReader {
   runJobs(runId: number): Promise<Array<{ name: string; conclusion: string | null }>>;
 }
 
+/**
+ * How a write meets GitHub's rate limit. By default the loop tries it again for as long as
+ * the limit can last, which is right for what a run produced: that stays true. A write that
+ * acts on what was just read, such as claiming an open ticket, is made `AT_ONCE` or not at
+ * all: an hour later the ticket may be someone else's, and the next pass reads it again.
+ * What every pass writes anew, such as a status, is tried again but not kept on disk.
+ * `still` is asked before every try, for what a run produced but must not land once things changed.
+ * `false` ends the tries. An answer it could not get is not a no: it waits, as a refused write does.
+ */
+export interface WriteOptions { retry?: boolean; keep?: boolean; still?: () => Promise<boolean> }
+/** A write the store gave up on, and the file that holds what it was to say, where there is one. */
+export class NotWritten extends Error {
+  override readonly name = 'NotWritten';
+  constructor(message: string, readonly kept?: string) { super(message); }
+}
+export const AT_ONCE: WriteOptions = { retry: false };
+export const EVERY_PASS: WriteOptions = { keep: false };
+
 export interface StoreWriter {
   /**
    * Comment and issue bodies are put together by `loopComment`, which makes any marker copied into
    * their text harmless. A pull request body is a plain string: the loop reads no marker from one.
    */
-  createComment(number: number, body: LoopComment): Promise<number>;
-  updateComment(id: number, body: LoopComment): Promise<void>;
+  createComment(number: number, body: LoopComment, how?: WriteOptions): Promise<number>;
+  updateComment(id: number, body: LoopComment, how?: WriteOptions): Promise<void>;
   deleteComment(id: number): Promise<void>;
   createIssue(input: { title: string; body: LoopComment; labels: string[] }): Promise<number>;
   updateIssueBody(number: number, body: LoopComment): Promise<void>;
-  createPull(input: { base: string; head: string; title: string; body: string }): Promise<number>;
-  updatePullBody(number: number, body: string): Promise<void>;
+  createPull(input: { base: string; head: string; title: string; body: string }, how?: WriteOptions): Promise<number>;
+  updatePullBody(number: number, body: string, how?: WriteOptions): Promise<void>;
   /**
    * A merge commit into the pull request's base, which must be `into` and must not
    * be `never` (the release branch). Never squash, never rebase, never admin.
@@ -230,6 +250,35 @@ export function runGh(args: string[], input?: string, limitMs?: number): Promise
     proc.stdin.end(input ?? '');
   });
 }
+
+/**
+ * How long the loop waits between tries of a write GitHub turned away for its rate
+ * limit: soon at first, then every five minutes for a little over the hour a primary
+ * limit takes to reset. The result of a model run is what a lost write would cost.
+ */
+export const LOOP_WRITE_RETRIES_MS = [2_000, 10_000, 30_000, 60_000, 120_000, ...Array<number>(12).fill(300_000)];
+
+export interface RateLimitWaits {
+  /** The waits between tries. */
+  waitsMs: readonly number[];
+  /** Aborted when the loop is asked to stop: a wait ends early, and the write is tried once more. */
+  signal?: AbortSignal;
+  log?: (line: string) => void;
+  /** Where what a write given up on was to say is kept. */
+  keepIn?: string;
+}
+
+/** Sleep, or until the signal aborts. */
+const pause = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((done) => {
+  // A signal already aborted never fires the event again.
+  if (signal?.aborted) { done(); return; }
+  const end = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', end); done(); };
+  const timer = setTimeout(end, ms);
+  signal?.addEventListener('abort', end, { once: true });
+});
+
+/** GitHub's own words for a request it did not act on because too many came. */
+const RATE_LIMITED = /rate limit|HTTP 429|submitted too quickly/i;
 
 const labelNames = (labels: unknown): string[] => (Array.isArray(labels) ? labels : [])
   .map((l: unknown) => (typeof l === 'string' ? l : (l as { name?: string }).name ?? ''))
@@ -295,11 +344,65 @@ const PULL_FIELDS = 'number,title,headRefName,isCrossRepository,headRefOid,baseR
 const jsonLines = (text: string): unknown[] => text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l) as unknown);
 
 export class GhStore implements Store {
-  /** `readLimitMs` bounds the reads the console makes; writes, and the loop, which passes none, are unbounded. */
-  constructor(readonly repo: string, private readonly readLimitMs?: number) {}
+  /**
+   * Without `limited`, a write GitHub turns away for its rate limit fails at once, as a person waiting on it needs.
+   * `readLimitMs` bounds the reads the console makes; writes, and the loop, which passes none, are unbounded.
+   */
+  constructor(readonly repo: string, private readonly limited?: RateLimitWaits, private readonly readLimitMs?: number) {}
 
   private read(args: string[]): Promise<string> {
     return runGh(args, undefined, this.readLimitMs);
+  }
+
+  /**
+   * A write, tried again while GitHub turns it away for its rate limit. GitHub acted on none
+   * of those, so none repeats. What it was to say is on disk before the first wait, so a
+   * process killed at any point after leaves it there, and goes once GitHub takes it. Once the
+   * loop is asked to stop the wait ends and there is one more try; a write given up on fails,
+   * and the error names the file.
+   */
+  private async write(what: string, args: string[], input?: string, how: WriteOptions = {}): Promise<string> {
+    const { waitsMs, signal, log, keepIn } = this.limited ?? { waitsMs: [] };
+    let kept: string | undefined;
+    const givenUp = (why: string, tries: number): NotWritten => {
+      log?.(`github: gave up on ${what} after ${tries} tries${kept ? `; what it was to say is kept in ${kept}` : ''}`);
+      return new NotWritten(`${why}${kept ? `; what it was to say is kept in ${kept}` : ''}`, kept);
+    };
+    for (let tries = 0; ; tries++) {
+      const last = how.retry === false || tries >= waitsMs.length || signal?.aborted === true;
+      let failed: unknown;
+      let limited: boolean;
+      const stands = how.still ? await how.still().catch((err: unknown) => { failed = err; return undefined; }) : true;
+      if (stands === false) throw givenUp(`${what} was not written: what it was for changed`, tries);
+      if (stands === undefined) {
+        // The limit covers reads too, so a question that got no answer waits as a refused write does.
+        limited = true;
+      } else {
+        try {
+          const out = await runGh(args, input);
+          if (kept) rmSync(kept, { force: true });
+          return out;
+        } catch (err) {
+          failed = err;
+          limited = RATE_LIMITED.test(err instanceof Error ? err.message : String(err));
+        }
+      }
+      const message = failed instanceof Error ? failed.message : String(failed);
+      if (limited && input !== undefined && keepIn !== undefined && how.retry !== false && how.keep !== false) {
+        try {
+          kept ??= keepUnsent(keepIn, { what, request: args, input });
+        } catch (e) {
+          log?.(`github: could not keep ${what} on disk while it waits: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (!limited || last) {
+        if (!kept) throw failed;
+        throw givenUp(message, tries + 1);
+      }
+      const wait = waitsMs[tries]!;
+      log?.(`github: ${stands === undefined ? `could not read whether ${what} is still wanted (${message})` : `rate limited on ${what}`}; trying again at ${new Date(Date.now() + wait).toISOString()} (try ${tries + 2} of ${waitsMs.length + 1})`);
+      await pause(wait, signal);
+    }
   }
 
   async listOpenIssues(): Promise<Issue[]> {
@@ -564,38 +667,38 @@ export class GhStore implements Store {
     return jsonLines(out) as Array<{ name: string; conclusion: string | null }>;
   }
 
-  async createComment(number: number, body: LoopComment): Promise<number> {
-    const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/issues/${number}/comments`, '--input', '-', '--jq', '.id'],
-      JSON.stringify({ body: publishable(body) }));
+  async createComment(number: number, body: LoopComment, how?: WriteOptions): Promise<number> {
+    const out = await this.write(`a comment on #${number}`, ['api', '-X', 'POST', `repos/${this.repo}/issues/${number}/comments`, '--input', '-', '--jq', '.id'],
+      JSON.stringify({ body: publishable(body) }), how);
     return Number(out.trim());
   }
 
-  async updateComment(id: number, body: LoopComment): Promise<void> {
-    await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/issues/comments/${id}`, '--input', '-', '--jq', '.id'], JSON.stringify({ body: publishable(body) }));
+  async updateComment(id: number, body: LoopComment, how?: WriteOptions): Promise<void> {
+    await this.write(`the edit of comment ${id}`, ['api', '-X', 'PATCH', `repos/${this.repo}/issues/comments/${id}`, '--input', '-', '--jq', '.id'], JSON.stringify({ body: publishable(body) }), how);
   }
 
   async deleteComment(id: number): Promise<void> {
-    await runGh(['api', '-X', 'DELETE', `repos/${this.repo}/issues/comments/${id}`]);
+    await this.write(`the deletion of comment ${id}`, ['api', '-X', 'DELETE', `repos/${this.repo}/issues/comments/${id}`]);
   }
 
   async createIssue(input: { title: string; body: LoopComment; labels: string[] }): Promise<number> {
-    const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/issues`, '--input', '-', '--jq', '.number'],
+    const out = await this.write(`the issue "${publishable(input.title)}"`, ['api', '-X', 'POST', `repos/${this.repo}/issues`, '--input', '-', '--jq', '.number'],
       JSON.stringify({ ...input, title: publishable(input.title), body: publishable(input.body) }));
     return Number(out.trim());
   }
 
   async updateIssueBody(number: number, body: LoopComment): Promise<void> {
-    await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/issues/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }));
+    await this.write(`the body of #${number}`, ['api', '-X', 'PATCH', `repos/${this.repo}/issues/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }));
   }
 
-  async createPull(input: { base: string; head: string; title: string; body: string }): Promise<number> {
-    const out = await runGh(['api', '-X', 'POST', `repos/${this.repo}/pulls`, '--input', '-', '--jq', '.number'],
-      JSON.stringify({ ...input, title: publishable(input.title), body: publishable(input.body) }));
+  async createPull(input: { base: string; head: string; title: string; body: string }, how?: WriteOptions): Promise<number> {
+    const out = await this.write(`the pull request from ${input.head}`, ['api', '-X', 'POST', `repos/${this.repo}/pulls`, '--input', '-', '--jq', '.number'],
+      JSON.stringify({ ...input, title: publishable(input.title), body: publishable(input.body) }), how);
     return Number(out.trim());
   }
 
-  async updatePullBody(number: number, body: string): Promise<void> {
-    await runGh(['api', '-X', 'PATCH', `repos/${this.repo}/pulls/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }));
+  async updatePullBody(number: number, body: string, how?: WriteOptions): Promise<void> {
+    await this.write(`the description of PR #${number}`, ['api', '-X', 'PATCH', `repos/${this.repo}/pulls/${number}`, '--input', '-', '--jq', '.number'], JSON.stringify({ body: publishable(body) }), how);
   }
 
   /** GitHub, not the caller, says which kind a number is: each kind has its own rules for the same label. */
@@ -608,9 +711,13 @@ export class GhStore implements Store {
   async addLabel(on: LabelSubject, label: string): Promise<void> {
     assertApplicable(label, on.kind);
     await this.confirmSubject(on);
-    const apply = (): Promise<string> => runGh(
+    // A ticket's label, a grant above all, answers for the ticket as just read; a pull request's status is written anew each pass.
+    const how = on.kind === 'ticket' ? AT_ONCE : EVERY_PASS;
+    const apply = (): Promise<string> => this.write(
+      `label ${label} on #${on.number}`,
       ['api', '-X', 'POST', `repos/${this.repo}/issues/${on.number}/labels`, '--input', '-'],
       JSON.stringify({ labels: [label] }),
+      how,
     );
     try {
       await apply();
@@ -621,16 +728,16 @@ export class GhStore implements Store {
       // Matched on 422 alone: a 404 here means the pull request is gone, which
       // is a real failure and not something creating a label would mend.
       if (!/\b422\b/.test(String(e))) throw e;
-      await this.createLabel(label);
+      await this.createLabel(label, how);
       await apply();
     }
   }
 
-  private async createLabel(label: string): Promise<void> {
+  private async createLabel(label: string, how: WriteOptions): Promise<void> {
     const { color, description } = labelDefinition(label);
     try {
-      await runGh(['api', '-X', 'POST', `repos/${this.repo}/labels`, '--input', '-'],
-        JSON.stringify({ name: label, color, description }));
+      await this.write(`the new label ${label}`, ['api', '-X', 'POST', `repos/${this.repo}/labels`, '--input', '-'],
+        JSON.stringify({ name: label, color, description }), how);
     } catch (e) {
       // Two passes can reach a missing label together; whichever loses the race
       // wanted it to exist, and it does.
@@ -642,7 +749,9 @@ export class GhStore implements Store {
     assertRemovable(label, on.kind);
     await this.confirmSubject(on);
     try {
-      await runGh(['api', '-X', 'DELETE', `repos/${this.repo}/issues/${on.number}/labels/${encodeURIComponent(label)}`]);
+      // An operator's label taken back late could take back what they asked for since.
+      await this.write(`the removal of label ${label} from #${on.number}`, ['api', '-X', 'DELETE', `repos/${this.repo}/issues/${on.number}/labels/${encodeURIComponent(label)}`],
+        undefined, { retry: (STATUS_LABELS as readonly string[]).includes(label) });
     } catch (e) {
       // GitHub says exactly this when the label is not on the item: the caller
       // asked for it gone and it is gone. A bare 404 is not enough to go on —
@@ -660,7 +769,8 @@ export class GhStore implements Store {
     if (base === bases.never) throw new Error(`Refusing to merge PR #${number}: its base is ${base}, the release branch, which only a person merges into.`);
     if (base !== bases.into) throw new Error(`Refusing to merge PR #${number}: its base is ${base}, not ${bases.into}.`);
     // `--match-head-commit` makes GitHub refuse if anything was pushed after the
-    // loop read the head its conditions were checked against.
+    // loop read the head its conditions were checked against. It covers nothing else they
+    // were checked against, so a merge GitHub turns away is never tried again from here.
     await runGh(['pr', 'merge', String(number), '--repo', this.repo, '--merge', '--match-head-commit', expectedHead]);
   }
 

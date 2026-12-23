@@ -13,7 +13,7 @@ import { FIXTURE_FLOOR, LOOP_ACCOUNT, loopBody, ownTexts } from './testkit.js';
 import { admit, savePolicy } from '../core/admission.js';
 import type { UsageEstimate } from '../core/admission.js';
 import { createGrant } from '../core/authority.js';
-import { authorizeDispatch } from '../core/authorize.js';
+import { authorizeDispatch, GRANT_AT_CAPACITY } from '../core/authorize.js';
 import { thisMachine } from '../core/proc.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
@@ -770,6 +770,17 @@ describe('the merge stage', () => {
     assert.ok(d.commands.loops.some((l) => l.record.merged?.into === 'dev'));
   });
 
+  it('merges though other checks have taken every slot of the grant since', async () => {
+    const { store, head, d } = mergeSetup({});
+    const allow = d.commands.authorize.bind(d.commands);
+    d.commands.authorize = (req) => (d.commands.ran.length === 0 ? allow(req) : {
+      allowed: false,
+      outcome: { kind: 'refused', summary: 'Grant grant_fixture already has 1 concurrent run(s); its limit is 1.', nextAction: 'wait', details: { [GRANT_AT_CAPACITY]: 'grant_fixture' } },
+    });
+    await runPass(d, { dryRun: false, stages: ['merge'] });
+    assert.deepEqual(store.merges, [{ number: 40, head }]);
+  });
+
   for (const [label, opts] of [
     ['the stop-line is below 5', { chore: 4 }],
     ['the newest review is not independent', { independent: false }],
@@ -946,16 +957,17 @@ describe('the sweep stage', () => {
     return { store, d: deps(store, new FakeCommands(), new FakeRepo(fixtureStoreConfig({ typeRows: ['| `type:bug` | 4 |'] }))) };
   }
 
-  it('writes the claim before dispatching, then runs one ticket, oldest first', async () => {
+  it('writes each claim before its ticket\'s run starts, oldest first', async () => {
     const { store, d } = sweepSetup();
     const order: string[] = [];
     d.commands.onDispatch = (input) => {
       order.push(`dispatch ${input.taskId}`);
-      assert.ok((store.commentsBy.get(50) ?? []).some((c) => c.body.includes('<!-- fixture-claim -->')), 'the claim exists when the run starts');
+      const ticket = Number(input.taskId.split('-').pop());
+      assert.ok((store.commentsBy.get(ticket) ?? []).some((c) => c.body.includes('<!-- fixture-claim -->')), 'the claim exists when the run starts');
       return completed(input);
     };
     await runPass(d, { dryRun: false, stages: ['sweep'] });
-    assert.deepEqual(order, ['dispatch loop-sweep-50']);
+    assert.deepEqual(order, ['dispatch loop-sweep-50', 'dispatch loop-sweep-51']);
     assert.equal(d.commands.dispatched[0]?.prBase, 'dev');
   });
 
@@ -1948,6 +1960,19 @@ describe('apply-comment', () => {
     const reply = store.commentsBy.get(60)!.at(-1)!.body;
     assert.match(reply, new RegExp(`larkspur-loop-applied comment=${instruction.id}`));
     assert.deepEqual(store.pulls[0]!.labels, [], 'a one-shot instruction, not a standing one');
+  });
+
+  it('keeps the finished fix when the label cannot be taken back, and does not carry it out again', async () => {
+    const { store, d } = applySetup({ comment: 'Do it this way.' });
+    store.branchHeads.set('ticket/60', SHA('after'));
+    store.removeLabel = () => Promise.reject(new Error('HTTP 429'));
+    const lines: string[] = [];
+    const report = await runPass({ ...d, log: (l) => lines.push(l) }, { dryRun: false, stages: ['fix'] });
+    assert.deepEqual([report.stages[0]!.items[0]!.produced, report.faults], [true, []]);
+    assert.ok(lines.some((l) => /apply-comment not taken back: HTTP 429/.test(l)));
+    store.pulls[0]!.headRefOid = SHA('after');
+    await runPass(d, { dryRun: false, stages: ['fix'] });
+    assert.equal(d.commands.dispatched.length, 1);
   });
 
   it('does not act twice on one comment if the label comes back', async () => {

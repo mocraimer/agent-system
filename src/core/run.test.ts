@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { bootId, thisMachine } from './proc.js';
-import { dispatchOwnerPresent } from './run.js';
+import { dispatchOwnerPresent, dispatchOwnerSeen } from './run.js';
 import type { RunRecord } from './run.js';
 import { sandbox } from './testkit.js';
 
@@ -31,6 +31,10 @@ describe('whether a run\'s dispatcher is still there', () => {
   for (const [what, owner, here, present] of cases) {
     it(`${what}: ${present ? 'present' : 'gone'}`, () => assert.equal(dispatchOwnerPresent(ownedBy(owner), here), present));
   }
+
+  it('is only seen there by the host that started it', () => {
+    for (const [what, owner, here, present] of cases) assert.equal(dispatchOwnerSeen(ownedBy(owner), here), present && owner!.host === here.host, what);
+  });
 
   it('asks this machine when nobody says which it is', () => {
     assert.equal(dispatchOwnerPresent(ownedBy({ ...thisMachine(), pid: process.pid })), true);

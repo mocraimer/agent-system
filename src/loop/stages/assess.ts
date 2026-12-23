@@ -4,6 +4,7 @@ import type { ChoiceRequest } from '../context.js';
 import { passedOver, stageCause } from '../causes.js';
 import { rung, stageOptions } from '../policy.js';
 import { assessPrompt } from '../prompts.js';
+import { ticketChanged } from '../still-stands.js';
 import type { Item, PassContext, StagePlan } from '../types.js';
 
 /** A heading that declines, for a run that puts its refusal where the assessment's title goes. */
@@ -89,6 +90,8 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
         ref,
         decision: { kind: 'dispatch', detail: 'no ticket awaits a verdict; post that without a model run' },
         act: async () => {
+          const left = await ticketChanged(ctx, tracking);
+          if (left) return left;
           const id = await post(`No open ticket in \`${effort}\` awaits a verdict (read at ${ctx.base} ${short(ctx.baseSha)}).`);
           return { produced: true, summary: `assessment comment ${id} says the queue is clear` };
         },
@@ -106,6 +109,10 @@ export async function planAssess(ctx: PassContext): Promise<StagePlan> {
         const picked = await chooseOption(ctx, request);
         if (!picked.tier) return noOption(picked);
         const tier = picked.tier;
+        // The assessed tickets are not read again: the loop's own shape stage has just labelled some of
+        // them, in every pass that shapes one. The fingerprint marks the comment stale, as on any change.
+        const left = await ticketChanged(ctx, tracking);
+        if (left) return left;
         const dir = worktreeDir(ctx, `assess-${tracking.number}`);
         await ctx.repo.addWorktree(dir, `origin/${ctx.base}`);
         try {
