@@ -58,7 +58,7 @@ function ending(run, { state, error, result }) {
 
 /** The server has only accepted the dispatch; what became of it is heard later. */
 function asked(at, operation) {
-  again.set(runKey(at), { words: 'Asked to dispatch this run again. What became of it is not known yet.' });
+  again.set(runKey(at), { open: true, words: 'Asked to dispatch this run again. A run it starts is on the map; how that ends is said here.' });
   notices.done(`Asked to dispatch ${at.run} again`);
   follow(operation, (now) => {
     const end = ending(at.run, now);
@@ -237,11 +237,14 @@ export function draw() {
     run.ref ? h('div', { class: 'more-about', 'data-key': 'about' },
       h('details', null, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project, { ref: run.ref }, run.id)))) : null);
 
+  const told = again.get(runKey(open));
+  // One that was asked for is not asked for twice.
+  const canRedispatch = Boolean(run.canRedispatch) && !told?.open;
   // What can be done is offered only on a run that has just been read; the row arms afresh whenever its buttons change.
   const unsure = open.back && !open.back.known;
   const offered = !old && !ctx.offline() && !unsure;
   const asking = open.confirm && offered && run.canStop;
-  const row = `run ${open.shown} ${asking ? 'ask' : 'row'} ${Boolean(run.canStop)} ${Boolean(run.canRedispatch)}`;
+  const row = `run ${open.shown} ${asking ? 'ask' : 'row'} ${Boolean(run.canStop)} ${canRedispatch}`;
   const shut = Boolean(open.busy) || !armed(row);
   const act = (cls, what, label, off = shut) => h('button', { class: cls, type: 'button', 'data-key': what, 'data-do': what, 'data-once': true, disabled: off }, label);
   const buttons = [];
@@ -252,12 +255,11 @@ export function draw() {
         // It changes nothing, so it is not armed: the keyboard goes to it at once.
         act('secondary', 'keep', 'Keep running', Boolean(open.busy)),
         act('danger', 'stop', open.busy === 'stop' ? 'Stopping…' : 'Yes, stop it')));
-  } else if (offered && (run.canStop || run.canRedispatch)) {
+  } else if (offered && (run.canStop || canRedispatch)) {
     buttons.push(h('div', { class: 'action-row', 'data-key': 'buttons', 'data-arm': row },
       run.canStop ? act('secondary danger-text', 'ask-stop', 'Stop run') : null,
-      run.canRedispatch ? act('secondary', 'redispatch', open.busy === 'redispatch' ? 'Dispatching…' : 'Re-dispatch') : null));
+      canRedispatch ? act('secondary', 'redispatch', open.busy === 'redispatch' ? 'Dispatching…' : 'Re-dispatch') : null));
   }
-  const told = again.get(runKey(open));
   const footer = [
     told ? h('p', { class: told.bad ? 'refusal' : 'action-note', 'data-key': 'again', role: told.bad ? 'alert' : 'status', dir: 'auto' }, told.words) : null,
     open.back?.known ? h('p', { class: 'refusal', 'data-key': 'refused', role: 'alert' }, `Refused, nothing changed: ${open.back.message}`) : null,

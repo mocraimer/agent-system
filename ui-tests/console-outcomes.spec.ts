@@ -137,6 +137,9 @@ test('a poll that fails is not a failed dispatch: it is asked again until the en
     let dropped = 0;
     await page.route('**/api/operations/*', (route) => (dropped++ < 2 ? route.abort() : route.continue()));
     await page.locator('#panel [data-do="redispatch"]').click();
+    // While its end is not known it is not asked for a second time.
+    await expect(page.locator('#panel [data-key="again"]')).toContainText('Asked to dispatch this run again');
+    await expect(page.locator('#panel [data-do="redispatch"]')).toHaveCount(0);
     // The panel is closed: the page goes on asking.
     await page.keyboard.press('Escape');
     await expect(page.locator('#notices')).toContainText(`Dispatched ${run} again`, { timeout: 30_000 });

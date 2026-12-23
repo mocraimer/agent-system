@@ -128,7 +128,8 @@ first one did, so it is not done twice.
 A re-dispatch the server accepts is only asked for. The page says so, follows it
 until its end is known, with the run panel open or closed, and then says what
 became of it: dispatched, or why not (refused, waiting for approval or allowance,
-and so on), which stays until dismissed. A dispatch lasts as long as its run. A
+and so on), which stays until dismissed. Until then **Re-dispatch** is not offered
+for that run again. A dispatch lasts as long as its run. A
 poll that fails is asked again; after a restart of the console what became of it
 is not known.
 
