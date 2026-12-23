@@ -496,6 +496,10 @@ Percentages are of the whole account allowance, and include work done outside th
 system. A per-model bucket—Claude reports one for the weekly window—is
 recorded separately and is not the account figure.
 
+When `claude -p /usage` exits 0 but prints nothing, agentsys asks once more; a second empty answer leaves
+the usage unknown, so nothing starts on it. The sign-in check before a local run does the same, and a
+second empty answer there ends the run `setup-blocked`.
+
 Claude's `/usage` window lines may carry any number of `·`-separated segments after the
 percentage (`20% used · 43m of 5h · resets …`); only the `resets …` segment is read. A line that
 opens `Current ` but has no readable percentage or reset time is kept on the stored reading (cut at
