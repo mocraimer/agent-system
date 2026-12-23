@@ -256,7 +256,7 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
     actions: run.actions,
     triggerSource: ctx.triggerSource,
     ...(run.actions.includes('open-pr') ? { prBase: ctx.base } : {}),
-    prompt: ctx.onlyWorkOf === undefined ? run.prompt : `${run.prompt}\n\n${ownWorkRule(ctx.slug, ctx.onlyWorkOf)}`,
+    prompt: run.prompt,
     repoPath: run.cwd,
     ...(run.outputPath ? { outputPath: run.outputPath } : {}),
     loop: run.loop ?? { stage: run.stage, item: run.taskId, workType: 'unknown' },
@@ -323,7 +323,8 @@ export function missingGrants(ctx: PassContext, met: readonly MissingGrant[], re
 /** Dispatch under the grant the queue was told of, and free its slot once the run gave what the item needed. */
 async function dispatchHolding(ctx: PassContext, input: DispatchTaskInput): Promise<DispatchCommandResult> {
   beforeDispatch();
-  const result = await ctx.commands.dispatch(input);
+  // Every model run of a pass goes through here, a replay trial's included, so none can miss the rule.
+  const result = await ctx.commands.dispatch(ctx.onlyWorkOf === undefined ? input : { ...input, prompt: `${input.prompt}\n\n${ownWorkRule(ctx.slug, ctx.onlyWorkOf)}` });
   if (result.runtimeDispatched) modelRan(`${input.taskId} already ran on ${input.settings.model ?? input.runtime}: ${whyNot(result)}`, result.run !== undefined && holdsRunCapacity(result.run));
   if (result.outcome.kind === 'completed') freeGrant();
   return result;

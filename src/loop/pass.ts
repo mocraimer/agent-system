@@ -22,6 +22,7 @@ import {
   findingsAcceptedAt, LOOP_SIGNATURE, loopComment, loopText, loopTexts, newestReviewRestart, parseFaultMarker, renderAcceptedMarker, renderReviewAgainMarker,
   ticketsNamedBy, useMarkerPrefix,
 } from './markers.js';
+import { wroteIt } from './markers.js';
 import type { LoopAccount } from './markers.js';
 import type { Repo } from './git.js';
 import { AT_ONCE } from './github.js';
@@ -764,7 +765,8 @@ async function buildContext(
     stateDir: loopDir(slug),
     comments: (n) => memo(comments, n, () => store.comments(n)),
     loopComments: async (n) => loopTexts(await memo(comments, n, () => store.comments(n)), meta.account),
-    outsiderCommented: async (n) => (await deps.store.comments(n)).some((c) => c.trusted !== true),
+    // Read past the filter: where other accounts are left out, this is the one question about their comments.
+    outsiderCommented: async (n) => (await deps.store.comments(n)).some((c) => c.trusted !== true || (onlyWorkOf !== undefined && !wroteIt(c, onlyWorkOf))),
     commits: (n) => memo(commits, n, () => store.pullCommits(n)),
     issue: (n) => memo(issueCache, n, () => store.issue(n)),
     viewerLogin: () => Promise.resolve(meta.account),

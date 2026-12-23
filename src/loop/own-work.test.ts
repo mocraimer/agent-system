@@ -208,6 +208,18 @@ describe('what someone else does to a loop that works only on its own account\'s
     assert.deepEqual(await did(true), quiet);
   });
 
+  it('a ticket waits on an outsider\'s issue only while that issue is open', async () => {
+    for (const [state, dispatched] of [['OPEN', 0], ['CLOSED', 1]] as const) {
+      const d = world([ONLY_OURS], (s, who) => {
+        issueBy(s, who, 12, []);
+        s.issues.find((i) => i.number === 12)!.state = state;
+        s.addIssue({ number: 60, labels: ['type:bug', 'auto', 'shaped', 'effort:home'], body: 'Depends on: #12' });
+      }, outside);
+      await pass(d, 'sweep');
+      assert.equal(d.commands.dispatched.length, dispatched, state);
+    }
+  });
+
   it('every run is told whose words count, and none is where the loop works on anyone\'s', async () => {
     for (const [rows, told] of [[[ONLY_OURS], true], [[], false]] as const) {
       const d = world([...rows], (s) => { s.addIssue({ number: 60, labels: [] }); s.addPull({ number: 40, headRefName: 'topic', headRefOid: HEAD, author: LOOP_ACCOUNT }); }, OURS);
@@ -250,7 +262,7 @@ describe('the store with other accounts left out', () => {
     pullBy(store, { author: 'intruder', sameRepo: true }, 40);
     const only = ownWorkOnly(store, LOOP_ACCOUNT);
     assert.equal(await only.issue(60), undefined);
-    assert.equal(await only.issueState(60), 'UNKNOWN');
+    assert.equal(await only.issueState(60), 'OPEN', 'whether an issue is open is nobody\'s words, and a dependency needs it');
     assert.equal(await only.ticketText(60), undefined);
     assert.deepEqual(await only.grantedTickets(), []);
     assert.deepEqual([...await only.listOpenIssues(), ...await only.listOpenPulls(), ...await only.pullsFromHead('ticket/20'), ...await only.openPulls('dev', 'ticket/20')], []);

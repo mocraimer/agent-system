@@ -1504,7 +1504,9 @@ Any other value is a policy error, and the pass runs no stage. With `loop accoun
   no label and no comment. A label on it changes nothing, whoever applied it. An author GitHub does not
   name counts as someone else, and so do a fork's pull request and an app's.
 - **Other people's comments and reviews on your items are left out too.** They reach no prompt the loop writes and
-  decide nothing, with one exception: the loop does not put `auto` on a ticket somebody else has commented on.
+  decide nothing, with one exception: the loop does not put `auto` on a ticket another account has commented on.
+- **What you link still counts.** A ticket of yours that says `Depends on: #12` waits until issue #12 is closed,
+  whoever opened it. A pull request somebody else opened closes no ticket through the loop, even once you merge it.
 - **The pass log names what was left out**, by number: `left out 1 open issue(s) not opened by <account> in this
   repository: #12`. The console shows those items as **not in play**.
 

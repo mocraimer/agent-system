@@ -27,9 +27,10 @@ stage sees one. An author GitHub does not name is another account, and so is one
 fork. The filter covers each read the store offers, and a read added later does not compile until someone says whether it
 hands on anybody's words. An unknown value is a policy error.
 
-Two rules cover what a run can read by itself. Each prompt names the one account whose words count and gives commands that
-filter the others out. The loop puts no `auto` on a ticket another account has commented on, because the run that
-drafted it could have met that comment.
+Two rules cover what a run can read by itself. Each prompt names the one account whose words count and gives commands
+that filter the others out; it is added where the pass hands a run over, so no stage or replay trial can miss it. And
+the loop puts no `auto` on a ticket another account has commented on, because the run that drafted it could have met
+that comment.
 
 ## Alternatives Considered
 - **A check in each stage.** Rejected: every stage, label and later read would have to remember it, and one that
@@ -47,6 +48,8 @@ drafted it could have met that comment.
 
 ### Negative
 - A real report from someone else is not worked on until the owner opens an issue for it.
+- A pull request another account opened no longer counts as a ticket's merged work, so after the owner merges one, GitHub or
+  the owner has to close the ticket it finishes.
 - A run that ignores its prompt can still read other people's text on GitHub. Only the repository's own interaction limits,
   a GitHub setting, stop that.
 - The open issues and pull requests are read before they are filtered, and a read that hits its limit stops the pass, so

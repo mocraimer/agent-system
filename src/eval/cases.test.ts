@@ -125,6 +125,17 @@ describe('a frozen case replays against a configuration and records a trial', ()
     assert.equal(listTrials().length, 1, 'the trial is recorded');
   });
 
+  it('leaves a case whose pull request cannot be read as not run, and starts nothing for it', async () => {
+    const { suite } = freeze();
+    const dispatched: DispatchTaskInput[] = [];
+    const before = fakeRepo.worktrees.length;
+    const trial = await replaySuite({
+      repo: fakeRepo, scratch, pull: () => Promise.reject(new Error('not opened by operator')), dispatch: (input) => { dispatched.push(input); return reviewing('x')(input); },
+    }, suite, parseConfiguration(`review:pi-local/model-x/high:${promptDigest('review').slice(0, 8)}`));
+    assert.deepEqual(trial.runs.map((r) => [r.outcome, r.observed]), [['not run', 'the pull request could not be read: not opened by operator']]);
+    assert.deepEqual([dispatched.length, fakeRepo.worktrees.length], [0, before]);
+  });
+
   it('a review that misses the defect fails the case; a configuration that was never run is not run, not FAIL', async () => {
     const { suite } = freeze();
     const digest = promptDigest('review').slice(0, 8);

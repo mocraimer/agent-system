@@ -91,13 +91,21 @@ export async function replaySuite(deps: ReplayDeps, suite: EvalSuite, config: Co
       continue;
     }
     const setupStartedAt = new Date().toISOString();
+    let pull: { title: string; body: string };
+    try {
+      pull = await deps.pull(pr);
+    } catch (err) {
+      // One case nobody could read is not run; the other trials stand.
+      runs.push({ caseId: c.id, outcome: 'not run', observed: `the pull request could not be read: ${err instanceof Error ? err.message : String(err)}` });
+      continue;
+    }
     const dir = isolatedWorktreeDir(deps.scratch, `replay-${c.id}`);
     await deps.repo.fetch([`+refs/pull/${pr}/head:refs/remotes/origin/pr/${pr}`]);
     await deps.repo.addWorktree(dir, head);
     try {
       mkdirSync(join(deps.scratch, 'out'), { recursive: true });
       const out = join(deps.scratch, 'out', `${c.id}-${newId('review')}.md`);
-      const { title, body } = await deps.pull(pr);
+      const { title, body } = pull;
       const result = await deps.dispatch({
         taskId: `replay-${c.id}-${newId('t')}`,
         repo: slug,

@@ -11,8 +11,8 @@ import type { Authored, LoopAccount } from './markers.js';
  * shape, review, answer or quote what it was never given, whatever label it carries.
  */
 
-/** Reads that hand on nobody's words: commits, branches, workflow runs and who applied a label. */
-type NoWords = 'repo' | 'viewerLogin' | 'openedByCollaborator' | 'labelActor' | 'pullCommits' | 'replacedPullHeads'
+/** Reads that hand on nobody's words: commits, branches, workflow runs, who applied a label, and whether an issue is open. */
+type NoWords = 'repo' | 'viewerLogin' | 'issueState' | 'openedByCollaborator' | 'labelActor' | 'pullCommits' | 'replacedPullHeads'
   | 'commitsAbove' | 'branchHead' | 'runsForCommit' | 'runJobs';
 
 /** Opened by the account, from a branch of this repository. An author GitHub does not name is nobody's, so not the account's. */
@@ -39,7 +39,6 @@ export function ownWorkOnly<S extends StoreReader>(store: S, account: LoopAccoun
   const reads: Omit<StoreReader, NoWords> = {
     issue,
     listOpenIssues: async () => open('open issue(s)', await store.listOpenIssues()),
-    issueState: async (n) => (await issue(n) ? store.issueState(n) : 'UNKNOWN'),
     grantedTickets: async () => (await store.grantedTickets()).filter((t) => wroteIt({ ...(t.openedBy ? { author: t.openedBy } : {}) }, account)),
     ticketText: async (n) => {
       const text = await store.ticketText(n);

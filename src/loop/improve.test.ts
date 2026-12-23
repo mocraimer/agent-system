@@ -15,7 +15,8 @@ import type { Scorecard } from '../eval/scorecard.js';
 import { saveScorecard } from '../eval/scorecard.js';
 import { writeFloor } from '../core/floor.js';
 import { GitRepo } from './git.js';
-import { runPass } from './pass.js';
+import { loopDir, runPass } from './pass.js';
+import { ownWorkRule } from './own-work.js';
 import { improveDeps } from './runner.js';
 import { parseStoreConfig } from './policy.js';
 import { promptDigest, promptDigestOf, promptTemplate } from './prompts.js';
@@ -167,6 +168,30 @@ describe('a real pass opens exactly one pull request with its evidence, and edit
     await pass();
     assert.equal(coordinatorStore.pulls.length, 1, 'a second pass updates the same pull request');
     assert.ok(coordinatorStore.writes.some((w) => w.kind === 'update-pull' && w.target === pr.number));
+  });
+
+  it('replays no pull request another account opened where the loop works only on its own, keeps the draft, and tells the other trials whose words count', async () => {
+    for (const c of reviewCards(10, promptDigest('review'), 3)) saveScorecard(c);
+    freezeIncidentCase({
+      kind: 'reviewer-detects-bad-candidate', expected: 'defect-reported', words: 'the review flags the unbounded retry', subject: 'PR #659',
+      pins: { pr: '659', head: SHA('659'), base: SHA('base'), defectPattern: 'sync.ts' }, by: 'octocat',
+    });
+    const drafted = promptTemplate('review').replace('What to judge, in order:', 'What to judge, in order (retry loops need a bound):');
+    for (const [author, trials] of [['stranger', 0], ['operator', 2]] as const) {
+      rmSync(loopDir('example-org/larkspur'), { recursive: true, force: true });
+      const commands = new FakeCommands((input: DispatchTaskInput) => replied(input, input.workClass === 'loop-improve'
+        ? JSON.stringify({ kind: 'prompt', template: drafted, rationale: 'Three reviews were rejected for missing unbounded retries.' }) : '1. [low] a typo\n'));
+      const store = new FakeStore();
+      store.addPull({ number: 659, headRefOid: SHA('659'), title: 'feat(sync): retry a failed upload', author });
+      const report = await runPass({
+        repo: new FakeRepo(config().replace('| improve interval hours |', '| work opened by | loop account |\n| improve interval hours |')), store, commands, rules: fixtureRules(),
+        improve: { targetGit: new GitRepo(dir), command: 'x', pull: () => Promise.reject(new Error('read past the setting')) },
+      }, { dryRun: false, stages: ['improve'] });
+      assert.match(report.stages.find((s) => s.stage === 'improve')!.items[0]!.result ?? '', /saved the draft to/, author);
+      const replays = commands.dispatched.filter((d) => d.workClass === 'replay-review');
+      assert.equal(replays.length, trials, author);
+      for (const d of commands.dispatched) assert.ok(d.prompt.endsWith(ownWorkRule('example-org/larkspur', 'operator')), d.workClass);
+    }
   });
 
   // Holds the decision in docs/adr/20261014-prompt-proposals-need-a-named-repository.md.
