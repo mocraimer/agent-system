@@ -3,7 +3,7 @@ import type { RunRecord } from '../core/run.js';
 import type { Scorecard } from '../eval/scorecard.js';
 import { grantStanding, TAKEN_OFF, takenOff } from '../loop/grant.js';
 import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopTexts, markerAt, newestReview, parseFaultMarker, parseReviewMarkers, parseShapeState, reviewMatchesBody, SHAPE_QUESTIONS_MARKER, shapeFingerprint, ticketOf, unconsumedInstruction } from '../loop/markers.js';
-import type { LoopWords } from '../loop/markers.js';
+import type { LoopAccount, LoopWords } from '../loop/markers.js';
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { openedByAccount } from '../loop/own-work.js';
@@ -61,6 +61,8 @@ export interface BoardItem {
   since?: string;
   /** The operator's HUMAN hold is on it. */
   held?: true;
+  /** Another account's, where the loop works only on its own: shown, and nothing is asked of it or offered for it. */
+  leftOut?: true;
   /** A pull request's review, fix rounds and checks. */
   marks?: ItemMarks;
   /** The furthest stage the loop takes this item to by itself. */
@@ -394,6 +396,12 @@ function systemState(input: BoardInput, counts: Record<Column, number>): SystemS
   return { name, because: last.because, ...details };
 }
 
+/** Where the loop works only on its own account's items, the board shows the others and asks nothing about them. */
+export function leftOut(item: { author?: string; sameRepo?: boolean }, account: LoopAccount | undefined, policy: LoopPolicy): Placement | undefined {
+  if (!onlyOwnWork(policy) || openedByAccount(item, account)) return undefined;
+  return { column: 'not in play', leftOut: true, because: `not opened by ${account ?? 'the account the loop posts as, which this read does not name'} in this repository, and this loop works on nothing else` };
+}
+
 /** Build the board. With no snapshot at all the columns are empty and `stale` says why; nothing is invented. */
 export function buildBoard(input: BoardInput): Board {
   const { read, coordinator, policy } = input;
@@ -401,14 +409,11 @@ export function buildBoard(input: BoardInput): Board {
   const fixCapRow = policy.limits.get('fix rounds per pull request');
   const fixCap = fixCapRow ? Number(fixCapRow.value) : undefined;
   const items: BoardItem[] = [];
-  /** Where the loop works only on its own account's items, the board shows the others and asks nothing about them. */
-  const leftOut = (item: { author?: string; sameRepo?: boolean }): Placement | undefined => (onlyOwnWork(policy) && !openedByAccount(item, snapshot?.account)
-    ? { column: 'not in play', because: `not opened by ${snapshot?.account ?? 'the account the loop posts as, which this read does not name'} in this repository, and this loop works on nothing else` } : undefined);
   if (snapshot) {
     const base = `https://github.com/${snapshot.repo}`;
     for (const issue of [...snapshot.issues].sort((a, b) => a.number - b.number)) {
       const ref = `#${issue.number}`;
-      const left = leftOut({ ...(issue.author !== undefined ? { author: issue.author } : {}) });
+      const left = leftOut({ ...(issue.author !== undefined ? { author: issue.author } : {}) }, snapshot.account, policy);
       const placed = left ?? withLostRun(input, 'issue', issue.number, placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls));
       const stopAfter = placed.station ? stopStage(policy, issue.labels) : undefined;
       items.push({ ref, kind: 'issue', number: issue.number, title: issue.title, ...(issue.createdAt ? { createdAt: issue.createdAt } : {}), ...(issue.updatedAt ? { updatedAt: issue.updatedAt } : {}), ...placed, ...(stopAfter ? { stopAfter } : {}), cards: cardsFor(coordinator.scorecards, ref), url: `${base}/issues/${issue.number}` });
@@ -418,9 +423,9 @@ export function buildBoard(input: BoardInput): Board {
       const ticket = ticketOf(pr);
       const cards = [...cardsFor(coordinator.scorecards, ref), ...(ticket !== undefined ? cardsFor(coordinator.scorecards, `#${ticket}`).filter((id) => id.startsWith('card_loop-sweep-')) : [])];
       const cap = Number.isInteger(fixCap) ? fixCap : undefined;
-      const left = leftOut({ ...(pr.author !== undefined ? { author: pr.author } : {}), sameRepo: pr.sameRepo === true });
+      const left = leftOut({ ...(pr.author !== undefined ? { author: pr.author } : {}), sameRepo: pr.sameRepo === true }, snapshot.account, policy);
       const placed = left ?? withLostRun(input, 'pull', pr.number, placePull(pr, input, cap));
-      items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...placed, ...pullExtras(pr, input, cap, placed.station), cards, url: `${base}/pull/${pr.number}` });
+      items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...placed, ...(left ? {} : pullExtras(pr, input, cap, placed.station)), cards, url: `${base}/pull/${pr.number}` });
     }
   }
   const counts = { Working: 0, 'Needs you': 0, 'In review': 0, 'Ready to merge': 0, 'not in play': 0 } as Record<Column, number>;

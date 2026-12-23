@@ -166,7 +166,7 @@ export function draw() {
         h('button', { type: 'button', class: 'link', 'data-do': 'raw', 'aria-expanded': open.raw ? 'true' : 'false' }, open.raw ? 'Hide raw' : 'Show raw'),
         open.raw ? h('pre', { class: 'output', tabindex: 0 }, JSON.stringify(data.buildIdentity || {}, null, 2)) : null),
       section('trust', `What ${data.trust.workType} has earned`, trust(data)),
-      h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'),
+      item.leftOut ? null : h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'),
         h('p', { class: 'dim' }, 'Pins this item’s inputs with the outcome you expect into a new frozen suite version, to replay against another prompt or tier.'),
         h('div', { 'data-keep': true }, freezeForm(project, item))))))];
 }

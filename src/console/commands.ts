@@ -25,6 +25,7 @@ import type { TrustRow } from '../loop/trust.js';
 import { trustReport } from '../loop/trust.js';
 import { isPassStage, PASS_STAGES } from '../loop/types.js';
 import type { ActResult } from '../loop/types.js';
+import { leftOut } from './facts.js';
 import type { ActionKind, Board, BoardItem } from './facts.js';
 import { setPaused } from './pauses.js';
 import type { Pauses } from './pauses.js';
@@ -385,7 +386,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     if (!closed) return undefined;
     const because = 'mergedAt' in closed && closed.mergedAt ? `merged ${closed.mergedAt}${closed.mergedBy ? ` by ${closed.mergedBy}` : ''}` : 'closed';
     const cards = cardsOfRepo(r.records, deps.target.slug).filter((c) => c.loop?.item === ref).map((c) => c.id);
-    return { ref, kind: pull ? 'pull' : 'issue', number: n, title: closed.title, column: 'not in play', because, cards, url: `https://github.com/${deps.target.slug}/${pull ? 'pull' : 'issues'}/${n}` };
+    const by = { ...(closed.author !== undefined ? { author: closed.author } : {}), ...('headRefName' in closed ? { sameRepo: closed.sameRepo === true } : {}) };
+    return { ref, kind: pull ? 'pull' : 'issue', number: n, title: closed.title, column: 'not in play', because, ...(leftOut(by, r.snapshot?.account, r.policy) ? { leftOut: true } : {}), cards, url: `https://github.com/${deps.target.slug}/${pull ? 'pull' : 'issues'}/${n}` };
   };
   const ask = (ref: string): void => {
     const n = numberOf(ref);
@@ -592,6 +594,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       }
       const { item, read: r } = selected;
       if (r.board.stale || !r.snapshot) throw new ConsoleRefusal('The store could not be read. Refresh Inspect before freezing this case.');
+      if (item.leftOut) throw new ConsoleRefusal(`${item.ref} was not opened by the loop's account, and this loop works on nothing else. No case was frozen.`);
       const pins = pinsFor(item, r, deps.target.slug, input.defectPattern, input.runId);
       const { suite, caseId } = freezeIncidentCase({ kind: input.kind, expected: input.expected, words: input.words, subject: item.ref, pins, by: actor.id });
       return { version: suite.version, caseId, oracleDigest: suite.oracleDigest, cases: suite.cases.length, pins };

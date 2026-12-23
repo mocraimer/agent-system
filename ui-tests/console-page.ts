@@ -62,6 +62,8 @@ export interface Setup {
   store?: StoreSnapshot;
   pass?: ReturnType<typeof lastPass>;
   cards?: Scorecard[];
+  /** The store configuration, where the usual one will not do. */
+  config?: string;
   /** What the coordinator's state needs before the console starts. */
   seed?: (f: ConsoleFixture) => void | Promise<void>;
   /** Do not wait for something to wait on you: the store is empty or cannot be read. */
@@ -73,7 +75,7 @@ export interface Setup {
 /** `agentsys ui` itself over an invented store. Anything the page logs as an error fails the test. */
 export async function consoleOn(page: Page, run: (f: ConsoleFixture, url: string) => Promise<void>, setup: Setup = {}): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'console-page-'));
-  const fixture = consoleFixture(root, setup.store ?? populatedStore(), setup.pass ?? lastPass('idle-empty', 'no runnable work'), setup.cards ?? []);
+  const fixture = consoleFixture(root, setup.store ?? populatedStore(), setup.pass ?? lastPass('idle-empty', 'no runnable work'), setup.cards ?? [], setup.config);
   if (setup.seed) {
     process.env.AGENTSYS_STATE = fixture.state;
     try {
@@ -101,7 +103,7 @@ export async function consoleOn(page: Page, run: (f: ConsoleFixture, url: string
 /** The console over a fake runtime, so a decision can merge and a run can be stopped. */
 export async function inProcess(run: (f: ConsoleFixture, url: string, fake: JourneyAdapter) => Promise<void>, setup: Setup = {}): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'console-page-'));
-  const f = consoleFixture(root, setup.store ?? populatedStore(), setup.pass ?? lastPass('progress', 'shape 2/2 produced'), setup.cards ?? []);
+  const f = consoleFixture(root, setup.store ?? populatedStore(), setup.pass ?? lastPass('progress', 'shape 2/2 produced'), setup.cards ?? [], setup.config);
   process.env.AGENTSYS_STATE = f.state;
   const fake = new JourneyAdapter();
   const commands = createCoordinatorCommands(() => fake);

@@ -127,11 +127,12 @@ line meets a stage is its station. Past the stop-line buffer the line is dashed:
 that part is yours.
 
 - A **flag** is what waits for you at a stage: the ask, how many, the oldest
-  wait. A longer wait stands higher. Press it to decide. A pile that asks for more
-  than one thing says **Decide**.
-- A **capsule** is a run that is going on. A tint fills it as the usual time
-  passes, and it turns solid once the run is over that time. Press it to open the
-  run.
+  wait. On one line, a longer wait stands higher; only a flag that has to duck under
+  the oldest one sits lower. Press it to decide. A pile that asks for more than one
+  thing says **Decide**.
+- A **capsule** is a run that is going on. Runs going on side by side have one each,
+  stacked under their stage. A tint fills it as the usual time passes, and it turns
+  solid once the run is over that time. Press it to open the run.
 - A dashed mark such as **6 end unknown** holds runs nobody knows the end of, or
   two or more lost ones. Press it to list them with their age. A run is *lost* when
   its dispatcher went away while it was going, and its end is *unknown* when
@@ -227,7 +228,9 @@ with no time counted and nothing offered.
 A project's name opens its line large: every item as a card at its station,
 oldest first, and the items off the line folded below by reason. Each station has
 Pause and Resume and the tier it runs on; the bars under the line show how far
-each type of work may go. Stop-lines, tiers and loop limits can be proposed.
+each type of work may go. Where the loop works only on its own account's items,
+everyone else's are off the line, with that reason: they can be read, and the
+console neither asks about them nor acts on them. Stop-lines, tiers and loop limits can be proposed.
 Proposing commits the one table row on a branch of its own and opens a pull
 request against the base branch, or updates the one already open. The loop reads
 only merged policy, so the value shows *live* and *proposed* until a person merges

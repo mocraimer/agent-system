@@ -2,8 +2,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { LivePicture } from '../src/console/live.js';
-import { addProject, oldRuns } from './console-fixture.js';
+import type { Ask, LivePicture, StageName } from '../src/console/live.js';
+import { issue, pull } from '../dist/console/testkit.js';
+import { fixtureStoreConfig } from '../dist/loop/testkit.js';
+import { addProject, emptyStore, OPERATOR, oldRuns, parallelRuns } from './console-fixture.js';
 import { consoleOn, go, inProcess, live, noSideways, stored } from './console-page.js';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -189,7 +191,7 @@ test('a pass is said to be running or due, with and without the loop’s word on
 });
 
 /** The live picture as the server gives it, changed on its way to the page. */
-async function stubbed(page: Page, change: (picture: LivePicture) => void): Promise<void> {
+async function stubbed(page: Page, change: (picture: LivePicture) => void, shows = 'meridian'): Promise<void> {
   await page.unrouteAll({ behavior: 'wait' });
   await page.route('**/api/live*', async (route) => {
     const picture = await (await route.fetch({ url: route.request().url().split('?')[0]! })).json() as LivePicture;
@@ -197,7 +199,7 @@ async function stubbed(page: Page, change: (picture: LivePicture) => void): Prom
     await route.fulfill({ json: { ...picture, revision: String(Math.random()) } });
   });
   await page.reload();
-  await expect(page.locator('#map [data-key="head-meridian"]')).toBeVisible();
+  await expect(page.locator(`#map [data-key="head-${shows}"]`)).toBeVisible();
 }
 
 test('what cannot be read of one project is said of it, and the healthy one beside it looks as before', async ({ page }) => {
@@ -301,4 +303,87 @@ test('what cannot be read of one project is said of it, and the healthy one besi
       writeFileSync(join(f.state, 'reservations', 'res_cut.json'), '{"state":');
     },
   });
+});
+
+test('runs going on side by side are all drawn, one capsule each, and every one opens', async ({ page }) => {
+  test.setTimeout(90_000);
+  await consoleOn(page, async () => {
+    const runs = { run_reviewa: 'PR #679', run_reviewb: 'PR #686', run_reviewc: 'PR #702', run_sweepa: '#636', run_sweepb: '#623', run_fixa: 'PR #691' };
+    const caps = page.locator('#map .cap[data-act="run"]');
+    await expect(caps).toHaveCount(Object.keys(runs).length);
+    const boxes = await caps.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON() as DOMRect));
+    boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => {
+      expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${JSON.stringify(a)} covers ${JSON.stringify(b)}`).toBe(true);
+    }));
+    for (const [id, ref] of Object.entries(runs)) {
+      await page.locator(`#map .cap[data-run="${id}"]`).click();
+      await expect(page.locator('#panel header')).toContainText(`${ref} · `);
+      await page.keyboard.press('Escape');
+    }
+    // A pass says every stage it has a run in, not only the last one it took up.
+    await withLoop(page, { state: 'in-pass', stagesNow: ['sweep', 'review', 'fix'] });
+    await expect(page.locator('#map .station.passing')).toHaveCount(3);
+    await go(page, 'project/larkspur');
+    await expect(page.locator('#main')).toContainText('A pass is running at sweep, review, and fix.');
+  }, { seed: parallelRuns });
+});
+
+test('of two flags on a line the longer wait stands higher, whatever their size', async ({ page }) => {
+  await consoleOn(page, async () => {
+    const day = 86_400_000;
+    const waits: Array<[StageName, number, number, Ask]> = [['shape', 130, 20, 'approve'], ['assess', 103, 1, 'let-build'], ['sweep', 97, 2, 'answer'], ['review', 40, 1, 'look'], ['merge', 0.1, 3, 'merge']];
+    await stubbed(page, (picture) => {
+      const project = picture.projects.find((p) => p.name === 'larkspur')!;
+      for (const station of project.stations) {
+        delete station.pile;
+        delete station.held;
+        const found = waits.find(([stage]) => stage === station.stage);
+        if (!found) continue;
+        const [, wait, count, ask] = found;
+        station.pile = { ask, count, refs: Array.from({ length: count }, (_, i) => `#${i + 1}`), oldestAt: new Date(Date.now() - wait * day).toISOString(), title: 'A title long enough to take more than one line of a flag' };
+      }
+      project.waiting = { count: 27, oldestAt: new Date(Date.now() - 130 * day).toISOString(), oldestRef: '#1' };
+    }, 'larkspur');
+    const tops: number[] = [];
+    for (const [stage] of waits) tops.push((await page.locator(`#map .flag[data-project="larkspur"][data-stage="${stage}"]`).boundingBox())!.y);
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    expect(new Set(tops).size).toBe(tops.length);
+  });
+});
+
+test('where the loop works only on its own account’s items, another account’s are listed and nothing is offered for them', async ({ page }) => {
+  const labels = ['escalated', 'shaped', 'auto'];
+  const store = {
+    ...emptyStore(),
+    issues: [issue(11, { author: OPERATOR, title: 'Ours', labels }), issue(12, { author: 'passer-by', title: 'A stranger’s ticket', labels })],
+    pulls: [pull(120, { author: 'passer-by', title: 'A stranger’s change', sameRepo: false, checks: 'failure' })],
+  };
+  await consoleOn(page, async (f) => {
+    const project = (await live(page)).projects[0]!;
+    expect(project.stations.flatMap((s) => [...(s.pile?.refs ?? []), ...(s.held?.refs ?? []), ...s.queued])).toEqual(['#11']);
+    await expect(page.locator('#waiting b')).toHaveText('1');
+    await expect(page.locator('#map')).not.toContainText('#12');
+    await go(page, `project/${project.id}`);
+    await page.locator('[data-do="off"]').click();
+    await expect(page.locator('.pj-off')).toContainText('and this loop works on nothing else');
+    for (const ref of ['#12', 'PR #120']) {
+      await page.locator(`.pj-off [data-ref="${ref}"]`).click();
+      await expect(page.locator('#panel .standing')).toContainText('not in play');
+      await expect(page.locator('#panel [data-do="decide"], #panel [data-key="freeze"]')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+    }
+    // Neither does the server take either of them, asked past the page.
+    const refused = await page.evaluate(async (id) => {
+      const { csrfToken } = await (await fetch('/api/session')).json() as { csrfToken: string };
+      const ask = async (path: string, body: object): Promise<[number, string]> => {
+        const answer = await fetch(`/api/projects/${id}/console/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(body) });
+        return [answer.status, ((await answer.json()) as { error: { message: string } }).error.message];
+      };
+      return [await ask('actions', { ref: '#12', action: 'answer-escalation', text: 'Go on.', expected: 'a'.repeat(64) }),
+        await ask('cases', { ref: '#12', kind: 'refusal-or-pending', expected: 'refused-or-pending', words: 'It waits.' })];
+    }, project.id);
+    expect(refused.map(([status]) => status)).toEqual([409, 409]);
+    expect(refused[1]![1]).toContain("not opened by the loop's account");
+    expect(stored(f).writes).toEqual([]);
+  }, { store, config: fixtureStoreConfig({ limitRows: ['| work opened by | loop account |'] }) });
 });

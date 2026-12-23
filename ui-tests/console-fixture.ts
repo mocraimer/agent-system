@@ -138,8 +138,8 @@ export function addProject(f: ConsoleFixture, name: string): { slug: string; loo
 }
 
 /** Lay out a fixture under `root`: target repo, store file, coordinator state with an operator. */
-export function consoleFixture(root: string, store: StoreSnapshot, pass: PassReport | undefined, cards: Scorecard[] = []): ConsoleFixture {
-  const { path: repo } = fixtureTargetRepo(root, STORE_CONFIG);
+export function consoleFixture(root: string, store: StoreSnapshot, pass: PassReport | undefined, cards: Scorecard[] = [], config = STORE_CONFIG): ConsoleFixture {
+  const { path: repo } = fixtureTargetRepo(root, config);
   const state = join(root, 'state');
   const storeFile = join(root, 'store.json');
   writeStoreFile(storeFile, store, OPERATOR);
@@ -333,4 +333,11 @@ export function gapAndRuns(f: ConsoleFixture): void {
   for (const [id, stage] of [['run_early', 'shape'], ['run_going', 'sweep']] as const) {
     runRecord(f, id, { stage, item: '#636' }, at, 'model-sweep', { status: 'running', dispatchOwner: { host: hostname(), pid: process.pid } });
   }
+}
+
+/** Runs going on side by side: three reviews, two sweeps and a fix. */
+export function parallelRuns(f: ConsoleFixture): void {
+  const runs = [['run_reviewa', 'review', 'PR #679'], ['run_reviewb', 'review', 'PR #686'], ['run_reviewc', 'review', 'PR #702'],
+    ['run_sweepa', 'sweep', '#636'], ['run_sweepb', 'sweep', '#623'], ['run_fixa', 'fix', 'PR #691']] as const;
+  runs.forEach(([id, stage, item], i) => runRecord(f, id, { stage, item }, Date.now() - (i + 2) * 60_000, 'model-sweep', { status: 'running', dispatchOwner: { host: hostname(), pid: process.pid } }));
 }

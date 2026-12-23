@@ -390,7 +390,7 @@ function lastPass(project, now) {
   if (project.records === 'reading') return 'Reading records…';
   if (project.records === 'failed') return 'Run records can’t be read: what runs here now is not known.';
   if (loop.state === 'unknown') return loop.error ? `What the loop is doing is not known: ${loop.error}.` : 'The loop is still being read.';
-  if (loop.state === 'in-pass') return `A pass is running${loop.stagesNow.length ? ` at ${loop.stagesNow.join(' and ')}` : ''}.`;
+  if (loop.state === 'in-pass') return `A pass is running${loop.stagesNow.length ? ` at ${new Intl.ListFormat('en').format(loop.stagesNow)}` : ''}.`;
   if (!loop.lastPass) return 'No pass recorded yet.';
   return `Last pass ${age(now - Date.parse(loop.lastPass.endedAt))} ago: ${loop.lastPass.because}.`;
 }
