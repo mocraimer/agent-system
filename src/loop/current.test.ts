@@ -8,7 +8,7 @@ import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { currentPath, noteCurrent, readCurrent } from './current.js';
 import type { LoopCurrent } from './current.js';
-import { runPass } from './pass.js';
+import { acquireLoopLock, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import { FakeCommands, FakeRepo, FakeStore, FIXTURE_FLOOR, fixtureRules, SHA } from './testkit.js';
 
@@ -90,6 +90,13 @@ describe('the record of what the loop is doing', () => {
     }
     noteCurrent(SLUG, undefined);
     assert.equal(existsSync(currentPath(SLUG)), false);
+  });
+
+  it('is not believed again when the next loop gets the process id of one that crashed', () => {
+    noteCurrent(SLUG, { state: 'pass', passId: 'pass_before', stage: 'review' });
+    const release = acquireLoopLock(SLUG);
+    assert.equal(readCurrent(SLUG, process.pid), undefined);
+    release();
   });
 
   it('leaves no record from before where a new one cannot be written, and no file half made', () => {

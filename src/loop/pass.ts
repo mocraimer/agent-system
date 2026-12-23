@@ -121,6 +121,8 @@ export function acquireLoopLock(slug: string): () => void {
     if (held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid)) {
       throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
     }
+    // What a crashed loop noted is believed again once this process, which may have its id, holds the lock.
+    noteCurrent(slug, undefined);
     writeJson(path, { ...here, pid: process.pid, startedAt: new Date().toISOString() });
   });
   return () => {
