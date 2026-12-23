@@ -964,6 +964,13 @@ an older build wrote names no boot: if its id is in use after a reboot, check wi
 runs and delete that `.pid` file. A lock file that is empty or cut off is taken over too; one that cannot
 be read stops the loop, with its path in the error. A dry run takes no lock.
 
+While it runs, a loop also keeps `loop/<repo>/current.json`: when the pass started and the stage it
+last took up, or, between passes, when the next one starts. Runs go on side by side, so earlier stages
+may still have some in flight. It is for a reader only, it is believed only while the process that wrote
+it holds the lock, and a failure to write it stops nothing. A `--once` pass removes it when it ends, an
+armed loop when it stops, and the next loop removes what a crash left before it takes the lock. A dry run
+writes none.
+
 ### What a run leaves behind
 
 A fix, sweep or shape run works in a worktree the loop removes afterwards. Whatever the run came to, the

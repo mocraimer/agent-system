@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { mayProposePromptsTo, readFloor } from '../core/floor.js';
 import { readJson, stateRoot, writeJson } from '../core/store.js';
+import { noteCurrent } from './current.js';
 import { GitRepo } from './git.js';
 import { GhSnapshotSource } from '../console/snapshot.js';
 import { GhStore, LOOP_WRITE_RETRIES_MS, ReadOnlyStore, runGh } from './github.js';
@@ -60,6 +61,7 @@ export async function runLoop(opts: LoopRun, print: (line: string) => void = con
     for (;;) {
       last = await runPass({ repo, store, commands: coordinatorCommands(undefined, print), log: print, signal: stopping.signal, improve, ...(notify ? { notify } : {}) }, opts);
       if (opts.once || stopping.signal.aborted) return last;
+      if (!opts.dryRun) noteCurrent(slug, { state: 'waiting', nextPassAt: new Date(Date.now() + opts.intervalSeconds * 1000).toISOString() }, print);
       print(`next pass in ${opts.intervalSeconds}s`);
       // A stop wakes the sleep and cancels its timer. A timer left pending keeps the process alive
       // until it fires, and systemd kills a loop that outlasts its stop timeout.
@@ -72,6 +74,7 @@ export async function runLoop(opts: LoopRun, print: (line: string) => void = con
   } finally {
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
+    if (!opts.dryRun) noteCurrent(slug, undefined, print);
     release();
   }
 }

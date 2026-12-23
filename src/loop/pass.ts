@@ -37,6 +37,7 @@ import { ownWorkOnly } from './own-work.js';
 import { concurrentRuns, DEFAULT_CONCURRENT_RUNS, limit, namesRuntime, numericLimit, onlyOwnWork, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
 import { loadQueueRules } from './queues.js';
 import type { QueueRules } from './queues.js';
+import { noteCurrent } from './current.js';
 import { planAssess } from './stages/assess.js';
 import { planFix } from './stages/fix.js';
 import { planClose } from './stages/close.js';
@@ -120,6 +121,8 @@ export function acquireLoopLock(slug: string): () => void {
     if (held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid)) {
       throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
     }
+    // What a crashed loop noted is believed again once this process, which may have its id, holds the lock.
+    noteCurrent(slug, undefined);
     writeJson(path, { ...here, pid: process.pid, startedAt: new Date().toISOString() });
   });
   return () => {
@@ -389,6 +392,11 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   const log = (line: string): void => { lines.push(line); deps.log?.(line); };
   const slug = await deps.repo.slug();
   const state = readState(slug);
+  /** For a reader while the pass runs, which otherwise sees nothing of it until it ends. A dry run writes nothing. */
+  const noteStage = (stage?: PassStage): void => {
+    if (!options.dryRun) noteCurrent(slug, { state: 'pass', passId, startedAt: startedAt.toISOString(), ...(stage ? { stage, stageAt: now().toISOString() } : {}) }, log);
+  };
+  noteStage();
   const stages: StageReport[] = [];
   const faults: Fault[] = [];
   let statusHome: string | undefined;
@@ -481,7 +489,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     /** Report a paused stage as not run; false when the operator has not paused it. */
     const skipPaused = (name: PassStage, rungText: () => string): boolean => {
       const pause = paused[name];
-      if (!pause) return false;
+      if (!pause) { noteStage(name); return false; }
       const note = `stage paused by operator ${pause.by} since ${pause.at}; nothing dispatched from it`;
       log(`pass ${passId}: ${name} ${note}`);
       taken.push({ stage: name, rung: rungText(), counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });

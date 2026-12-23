@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +21,8 @@ describe('stopping the loop', () => {
     child = undefined;
   });
 
-  /** A dry-run loop against a throwaway clone whose `gh` always fails, so a pass ends at once and the loop sleeps. */
-  function startLoop(): { child: ChildProcess; output: () => string } {
+  /** A loop against a throwaway clone whose `gh` always fails, so a pass ends at once and the loop sleeps. */
+  function startLoop(mode = '--dry-run'): { child: ChildProcess; output: () => string; record: string } {
     dir = mkdtempSync(join(tmpdir(), 'agentsys-runner-'));
     const git = (...args: string[]): void => { execFileSync('git', args, { cwd: dir, stdio: 'ignore' }); };
     git('init', '--quiet', 'repo');
@@ -32,7 +33,7 @@ describe('stopping the loop', () => {
     writeFileSync(join(dir, 'bin', 'gh'), '#!/bin/sh\nexit 1\n');
     chmodSync(join(dir, 'bin', 'gh'), 0o755);
     mkdirSync(join(dir, 'state'));
-    const proc = spawn(process.execPath, [MAIN, 'loop', '--dry-run', '--repo', join(dir, 'repo'), '--interval', '900'], {
+    const proc = spawn(process.execPath, [MAIN, 'loop', ...(mode ? [mode] : []), '--repo', join(dir, 'repo'), '--interval', '900'], {
       env: { PATH: `${join(dir, 'bin')}:/usr/bin:/bin`, HOME: dir, AGENTSYS_STATE: join(dir, 'state'), GIT_TERMINAL_PROMPT: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -40,7 +41,7 @@ describe('stopping the loop', () => {
     proc.stdout.on('data', (d: Buffer) => { text += d.toString('utf8'); });
     proc.stderr.on('data', (d: Buffer) => { text += d.toString('utf8'); });
     child = proc;
-    return { child: proc, output: () => text };
+    return { child: proc, output: () => text, record: join(dir, 'state', 'loop', 'acme_widgets', 'current.json') };
   }
 
   const until = async (what: string, ready: () => boolean, ms: number): Promise<void> => {
@@ -50,6 +51,27 @@ describe('stopping the loop', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
   };
+
+  it('says when the next pass starts while it waits, and takes the record with it when it stops', async () => {
+    const { child: proc, output, record } = startLoop('');
+    const exited = once(proc, 'exit');
+    const before = Date.now();
+    await until('the loop to start sleeping', () => output().includes('next pass in 900s'), 30_000);
+    const held = JSON.parse(readFileSync(record, 'utf8')) as { pid: number; state: string; nextPassAt: string };
+    assert.deepEqual([held.pid, held.state], [proc.pid, 'waiting']);
+    const next = Date.parse(held.nextPassAt);
+    assert.ok(next >= before + 900_000 && next <= Date.now() + 900_000, held.nextPassAt);
+    proc.kill('SIGTERM');
+    await exited;
+    assert.equal(existsSync(record), false);
+  });
+
+  it('leaves no record after a single pass', async () => {
+    const { child: proc, record } = startLoop('--once');
+    await once(proc, 'exit');
+    assert.equal(existsSync(join(dirname(record), 'state.json')), true, 'the pass ran and was recorded');
+    assert.equal(existsSync(record), false);
+  });
 
   it('ends the process within seconds when SIGTERM arrives during the sleep between passes', async () => {
     const { child: proc, output } = startLoop();
