@@ -453,10 +453,10 @@ the declaration is yours to set:
 | Subscription | Windows | Why |
 |---|---|---|
 | `claude-max` | five-hour, weekly | Both are reported and both are enforced. |
-| `openai-codex` (local Pi and Codex cloud) | weekly | Operator ruling, 2026-09-09: "its true codex does not have hourly and has only weekly usage." |
+| `openai-codex` (local Pi and Codex cloud) | five-hour, weekly | Operator ruling, 2026-12-23, replacing the weekly-only one of 2026-09-09. A policy saved before then keeps the windows it names until you change it. |
 
 ```
-agentsys policy --subscription openai-codex --as you@example.com --windows weekly
+agentsys policy --subscription openai-codex --as you@example.com --windows five-hour,weekly
 ```
 
 The declaration is never read off a usage response, and this is the part worth

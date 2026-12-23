@@ -1,7 +1,7 @@
 # ADR: The operator declares which windows a subscription meters; a usage reading never decides it
 
 ## Status
-Accepted
+Accepted; amended by 20261223-codex-meters-both-windows: the Codex subscription meters both windows, not only the weekly one
 
 ## Area
 Admission

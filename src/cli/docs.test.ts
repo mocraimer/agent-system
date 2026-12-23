@@ -69,9 +69,11 @@ describe('the operator guide matches the system it describes', () => {
   });
 
   it('says which windows each subscription is metered on, and why', () => {
-    // A reader who assumes both windows everywhere would misread a Codex wait.
     assert.match(GUIDE, /Which windows a subscription meters/);
-    assert.match(GUIDE, /does not have hourly and has only weekly usage/, 'the operator ruling is the stated basis');
+    for (const id of ['claude-max', 'openai-codex']) {
+      assert.match(GUIDE, new RegExp(`^\\| \`${id}\`[^|]*\\| ${DEFAULT_POLICY.applicableWindows.join(', ')} \\|`, 'm'), `${id}'s row names the windows it starts with`);
+    }
+    assert.match(GUIDE, /Operator ruling, 2026-12-23/, 'the operator ruling is the stated basis');
     assert.match(GUIDE, /never read off a usage response/);
     // The two guarantees that keep a narrower declaration from becoming a loophole.
     assert.match(GUIDE, /blocks\*\*, exactly as an\s*\n?unreadable reading does/);

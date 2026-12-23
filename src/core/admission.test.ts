@@ -432,31 +432,45 @@ describe('the decision is shown, not just made', () => {
 });
 
 
+// Holds the decision in docs/adr/20261223-codex-meters-both-windows.md.
+describe('the Codex subscription', () => {
+  it('meters both windows, and a reading missing either one blocks', async () => {
+    box = sandbox();
+    assert.deepEqual(getPolicy('openai-codex').applicableWindows, ['five-hour', 'weekly']);
+    const fiveHour = { kind: 'five-hour' as const, usedPercent: 1, vendorLabel: 'primary', windowDurationMins: 300 };
+    const weekly = { kind: 'weekly' as const, usedPercent: 10, vendorLabel: 'secondary', windowDurationMins: 10080 };
+    const codex = (windows: UsageReading['windows']) => admit(req({
+      subscriptionId: 'openai-codex',
+      estimate: { ...ESTIMATE, weeklyPercent: 2, uncertaintyPercent: 0 },
+      readUsage: () => ({ ok: true, reading: { subscriptionId: 'openai-codex', observedAt: new Date().toISOString(), source: 'codex app-server account/rateLimits/read', windows } }),
+    }));
+    assert.match((await codex([weekly])).outcome?.summary ?? '', /no five-hour window/);
+    assert.match((await codex([fiveHour])).outcome?.summary ?? '', /no weekly window/);
+    const both = await codex([fiveHour, weekly]);
+    assert.equal(both.admitted, true);
+    assert.deepEqual(both.windows.map((w) => [w.kind, w.undeclared]), [['five-hour', undefined], ['weekly', undefined]]);
+  });
+});
+
 // Holds the decision in docs/adr/20261015-subscription-windows-are-declared.md.
 describe('a subscription metered on one window', () => {
-  // The basis is the operator's ruling of 2026-09-09 — "its true codex does not
-  // have hourly and has only weekly usage" — not a vendor document and not the
-  // observed `secondary: null`, which alone cannot tell an absent limit from
-  // telemetry that failed to arrive.
-  const CODEX = 'openai-codex';
+  const ACCOUNT = 'weekly-account';
+  const declareWeekly = () => {
+    box = sandbox();
+    savePolicy({ subscriptionId: ACCOUNT, ...DEFAULT_POLICY, applicableWindows: ['weekly'] });
+  };
 
   const weeklyOnly = (weekly: number): UsageReading => ({
-    subscriptionId: CODEX,
+    subscriptionId: ACCOUNT,
     observedAt: new Date().toISOString(),
     source: 'codex app-server account/rateLimits/read',
     windows: [{ kind: 'weekly', usedPercent: weekly, vendorLabel: 'primary', windowDurationMins: 10080 }],
   });
 
-  it('declares Codex as weekly-only without being told by a reading', () => {
-    box = sandbox();
-    assert.deepEqual(getPolicy(CODEX).applicableWindows, ['weekly']);
-    assert.deepEqual(getPolicy('claude-max').applicableWindows, ['five-hour', 'weekly']);
-  });
-
   it('admits on the weekly window alone when it fits', async () => {
-    box = sandbox();
+    declareWeekly();
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       estimate: { ...ESTIMATE, weeklyPercent: 2, uncertaintyPercent: 0 },
       readUsage: () => ({ ok: true, reading: weeklyOnly(10) }),
     }));
@@ -467,9 +481,9 @@ describe('a subscription metered on one window', () => {
   it('refuses when the weekly window is exhausted, margin included', async () => {
     // The absent five-hour window is not a free pass: the one window it does have
     // still has to fit.
-    box = sandbox();
+    declareWeekly();
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       estimate: { ...ESTIMATE, weeklyPercent: 1, uncertaintyPercent: 0 },
       readUsage: () => ({ ok: true, reading: weeklyOnly(36) }),
     }));
@@ -477,10 +491,10 @@ describe('a subscription metered on one window', () => {
   });
 
   it('still blocks when the weekly reading it does need is missing', async () => {
-    box = sandbox();
+    declareWeekly();
     const noWindows: UsageReading = { ...weeklyOnly(10), windows: [] };
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       readUsage: () => ({ ok: true, reading: noWindows }),
     }));
     assert.equal(decision.admitted, false);
@@ -489,10 +503,10 @@ describe('a subscription metered on one window', () => {
   });
 
   it('still blocks when the weekly reading is stale', async () => {
-    box = sandbox();
+    declareWeekly();
     const old = new Date(Date.now() - 3600_000).toISOString();
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       readUsage: () => ({ ok: true, reading: { ...weeklyOnly(10), observedAt: old } }),
     }));
     assert.equal(decision.admitted, false);
@@ -500,13 +514,13 @@ describe('a subscription metered on one window', () => {
   });
 
   it('still blocks when the reading cannot be taken at all', async () => {
-    box = sandbox();
+    declareWeekly();
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       readUsage: () => ({
         ok: false,
         unavailable: {
-          subscriptionId: CODEX,
+          subscriptionId: ACCOUNT,
           attemptedAt: new Date().toISOString(),
           source: 'codex app-server account/rateLimits/read',
           reason: 'The rate-limits answer carried no window with a usedPercent.',
@@ -530,9 +544,9 @@ describe('a subscription metered on one window', () => {
     // admitting past a limit the account is really enforcing — a declaration can be
     // a typo or a plan that changed tier, and the account is the one holding the
     // allowance. Weekly alone would fit here; the undeclared window is what refuses.
-    box = sandbox();
+    declareWeekly();
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       estimate: { ...ESTIMATE, weeklyPercent: 2, uncertaintyPercent: 0 },
       readUsage: () => ({ ok: true, reading: alsoReportsFiveHour(90) }),
     }));
@@ -541,9 +555,9 @@ describe('a subscription metered on one window', () => {
   });
 
   it('marks that window undeclared, so the operator widens the declaration', async () => {
-    box = sandbox();
+    declareWeekly();
     const decision = await admit(req({
-      subscriptionId: CODEX,
+      subscriptionId: ACCOUNT,
       estimate: { ...ESTIMATE, weeklyPercent: 2, uncertaintyPercent: 0 },
       readUsage: () => ({ ok: true, reading: alsoReportsFiveHour(1) }),
     }));

@@ -49,18 +49,6 @@ export const DEFAULT_POLICY: Omit<SubscriptionPolicy, 'subscriptionId'> = {
   applicableWindows: ['five-hour', 'weekly'],
 };
 
-/**
- * Windows a subscription is known to meter, where that is not the usual pair.
- *
- * `openai-codex` is here on the operator's ruling of 2026-09-09: "its true codex
- * does not have hourly and has only weekly usage". That is the basis — not a
- * vendor document, and not the observed `secondary: null`, which on its own is
- * equally consistent with telemetry that failed to arrive.
- */
-const DECLARED_WINDOWS: Readonly<Record<string, MeteredWindow[]>> = {
-  'openai-codex': ['weekly'],
-};
-
 /** What the ceiling of one window is at one instant, and why. */
 export interface WindowCeiling {
   /** The ceiling admission applies to this window now. */
@@ -150,8 +138,6 @@ const readingsDir = (): string => join(stateRoot(), 'usage-readings');
 
 export function getPolicy(subscriptionId: string): SubscriptionPolicy {
   const stored = readJson<SubscriptionPolicy>(join(policiesDir(), `${subscriptionId}.json`));
-  const applicableWindows =
-    DECLARED_WINDOWS[subscriptionId] ?? DEFAULT_POLICY.applicableWindows;
   // A policy stored before this field existed must not read as "no window applies",
   // which would admit work against nothing at all.
   if (stored) {
@@ -160,10 +146,10 @@ export function getPolicy(subscriptionId: string): SubscriptionPolicy {
       applicableWindows:
         stored.applicableWindows && stored.applicableWindows.length > 0
           ? stored.applicableWindows
-          : applicableWindows,
+          : DEFAULT_POLICY.applicableWindows,
     };
   }
-  return { subscriptionId, ...DEFAULT_POLICY, applicableWindows };
+  return { subscriptionId, ...DEFAULT_POLICY };
 }
 
 /** Only an operator path should reach this; authority.assertOperator gates the CLI. */
