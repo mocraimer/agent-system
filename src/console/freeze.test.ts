@@ -28,6 +28,24 @@ beforeEach(() => { box = sandbox(); writeFloor(FIXTURE_FLOOR); dir = mkdtempSync
 afterEach(() => { box.cleanup(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('Freeze as case from Inspect', () => {
+  it('freezes nothing another account opened, open or closed, where the loop works only on its own', async () => {
+    const { path } = fixtureTargetRepo(dir, fixtureStoreConfig({ limitRows: ['| work opened by | loop account |'] }));
+    const storePath = join(dir, 'store.json');
+    writeStoreFile(storePath, snapshot({
+      issues: [issue(1, { author: 'passer-by' })],
+      referencedIssues: [issue(2, { author: 'passer-by', state: 'CLOSED' }), issue(3, { author: 'octocat', state: 'CLOSED' })],
+    }));
+    const store = new FileStore(storePath);
+    const repo = new GitRepo(path);
+    const c = createConsoleCommands({ target: await consoleTarget(repo, store), store, git: repo, coordinator: createCoordinatorCommands(), mergeStage: () => Promise.reject(new Error('unused')) });
+    const freeze = (ref: string) => c.freezeCase(OPERATOR, { ref, kind: 'approved-repair', expected: 'completed', words: 'x' });
+    for (const ref of ['#1', '#2']) {
+      assert.equal((await c.inspect(ref, FRESH)).item.leftOut, true, ref);
+      await assert.rejects(freeze(ref), /was not opened by the loop's account/);
+    }
+    assert.equal((await freeze('#3')).cases, 1);
+  });
+
   it('opens a merged pull request by its ref and pins its head, base, ticket body hash, marker, prompt and tier', async () => {
     const { path } = fixtureTargetRepo(dir, fixtureStoreConfig());
     const head = SHA('head-659');
