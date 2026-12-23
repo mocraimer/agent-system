@@ -13,6 +13,7 @@ import type { PullRequest } from './github.js';
 import type { Family, ResolvedStopLine, Tier } from './policy.js';
 import { familyOf, resolveStopLine, stageOptions, tierLabel } from './policy.js';
 import { loopName, ticketOf } from './markers.js';
+import { ownWorkRule } from './own-work.js';
 import { promptDigest } from './prompts.js';
 import type { PromptStage } from './prompts.js';
 import { rankOptions, renderChoice, weeklyRoom } from './ranking.js';
@@ -322,7 +323,8 @@ export function missingGrants(ctx: PassContext, met: readonly MissingGrant[], re
 /** Dispatch under the grant the queue was told of, and free its slot once the run gave what the item needed. */
 async function dispatchHolding(ctx: PassContext, input: DispatchTaskInput): Promise<DispatchCommandResult> {
   beforeDispatch();
-  const result = await ctx.commands.dispatch(input);
+  // Every model run of a pass goes through here, a replay trial's included, so none can miss the rule.
+  const result = await ctx.commands.dispatch(ctx.onlyWorkOf === undefined ? input : { ...input, prompt: `${input.prompt}\n\n${ownWorkRule(ctx.slug, ctx.onlyWorkOf)}` });
   if (result.runtimeDispatched) modelRan(`${input.taskId} already ran on ${input.settings.model ?? input.runtime}: ${whyNot(result)}`, result.run !== undefined && holdsRunCapacity(result.run));
   if (result.outcome.kind === 'completed') freeGrant();
   return result;

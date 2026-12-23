@@ -79,7 +79,7 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
     commands: coordinatorCommands(() => adapter), issues: store.issues, merged: [], pulls: store.pulls,
     triggerSource, stateDir: join(box.root, 'controller', '.state', 'loop'),
     viewerLogin: () => store.viewerLogin(), comments: (n) => store.comments(n), loopComments: async (n) => loopTexts(await store.comments(n), store.account), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
-    forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
+    forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), outsiderCommented: () => Promise.resolve(false), readinessAnswers: [],
   };
   let worker: string | undefined;
   try {
@@ -197,7 +197,7 @@ it('real sweep dispatch retains no-PR-at-dispatch evidence and only attests the 
     issues: store.issues, merged: [], pulls: store.pulls, triggerSource,
     stateDir: join(box.root, 'controller', '.state', 'loop'),
     viewerLogin: () => store.viewerLogin(), comments: (n) => store.comments(n), loopComments: async (n) => loopTexts(await store.comments(n), store.account), commits: (n) => store.pullCommits(n), issue: (n) => store.issue(n),
-    forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), readinessAnswers: [],
+    forget: () => {}, log: () => {}, readiness: () => Promise.resolve(undefined), outsiderCommented: () => Promise.resolve(false), readinessAnswers: [],
   };
   try {
     const first = await planSweep(ctx);

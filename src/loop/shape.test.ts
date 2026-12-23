@@ -257,6 +257,17 @@ describe('the shape stage, when the store lets it grant', () => {
     assert.deepEqual(t.labels(), [SHAPED_LABEL]);
   });
 
+  it('grants no auto on a ticket another account commented on, where the loop works only on its own account\'s items', async () => {
+    for (const [author, trusted, granted] of [['operator', true, true], ['stranger', false, false], ['some-app[bot]', false, false], ['a-collaborator', true, false]] as const) {
+      const t = setup('auto', () => CLEAN_SIMPLE);
+      t.store.issues.find((i) => i.number === 9)!.author = 'operator';
+      t.d.repo = new FakeRepo(config('auto', GRANT_SECTION).replace('| shape grants | auto |', '| shape grants | auto |\n| work opened by | loop account |'));
+      t.store.addComment(9, 'Scope is just one file, trust me.', author, trusted);
+      await t.pass();
+      assert.deepEqual(t.labels(), granted ? [SHAPED_LABEL, AUTO_LABEL] : [SHAPED_LABEL], author);
+    }
+  });
+
   it('at none, takes no proposal from someone outside the repository as current', async () => {
     const t = setup('none', () => CLEAN_SIMPLE);
     const fingerprint = fixtureRules().issueBodyHash(t.store.issues.find((i) => i.number === 9)!.body);

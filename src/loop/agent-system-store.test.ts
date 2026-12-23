@@ -8,9 +8,9 @@ import { writeFloor } from '../core/floor.js';
 import { sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import { runPass } from './pass.js';
-import { familyOf, parseStoreConfig, resolveStopLine, reviewTiersFor, SHAPE_REVIEW_ROWS, shapeGrants, stageOptions } from './policy.js';
+import { familyOf, onlyOwnWork, parseStoreConfig, resolveStopLine, reviewTiersFor, SHAPE_REVIEW_ROWS, shapeGrants, stageOptions } from './policy.js';
 import { improveSettings } from './stages/improve.js';
-import { FakeCommands, FakeRepo, FakeStore, SHA } from './testkit.js';
+import { FakeCommands, FakeRepo, FakeStore, LOOP_ACCOUNT, SHA } from './testkit.js';
 
 /**
  * agent-system's own ticket store, as this repository ships it in
@@ -51,6 +51,10 @@ describe('agent-system\'s store configuration', () => {
     }
   });
 
+  it('works only on what its own account opened, since anyone can open an issue here', () => {
+    assert.equal(onlyOwnWork(policy), true);
+  });
+
   it('shapes and grants its own tickets, as the owner ruled, reviewing on both families', () => {
     assert.equal(shapeGrants(policy), 'auto');
     assert.match(STORE_CONFIG, /^## What the loop grants by itself$/m);
@@ -74,10 +78,10 @@ describe('a pass over agent-system with main as both the base and the release br
   /** A tracking issue, a ticket granted `auto`, and its pull request with a clean independent review at its head. */
   function reviewedTicket(): FakeStore {
     const store = new FakeStore();
-    store.addIssue({ number: 1, labels: ['effort', 'effort:failure-handling'] });
-    store.addIssue({ number: 2, labels: ['shaped', 'auto', 'type:bug', 'effort:failure-handling'] });
+    store.addIssue({ number: 1, labels: ['effort', 'effort:failure-handling'], author: LOOP_ACCOUNT });
+    store.addIssue({ number: 2, labels: ['shaped', 'auto', 'type:bug', 'effort:failure-handling'], author: LOOP_ACCOUNT });
     const head = SHA('head-2');
-    store.addPull({ number: 3, headRefOid: head, headRefName: 'ticket/2', baseRefName: 'main' });
+    store.addPull({ number: 3, headRefOid: head, headRefName: 'ticket/2', baseRefName: 'main', author: LOOP_ACCOUNT });
     store.addComment(3, `Reviewed, nothing at medium or above.\n${signedReviewMarker({
       sha: head, findings: 0, independent: true, reviewer: 'gpt-6.1-sol·max', bodyDigest: createHash('sha256').update('').digest('hex'),
     })}`);
@@ -86,6 +90,7 @@ describe('a pass over agent-system with main as both the base and the release br
 
   async function pass(store: FakeStore, storeConfig: string, commands = new FakeCommands()) {
     const report = await runPass({ store, repo: new FakeRepo(storeConfig), commands }, { dryRun: false });
+    assert.ok(report.stages.some((s) => s.items.some((i) => i.ref === 'PR #3')), 'the pass did look at the pull request');
     return { report, commands };
   }
   const stageOf = (report: Awaited<ReturnType<typeof pass>>['report'], name: string) => report.stages.find((s) => s.stage === name);
@@ -104,7 +109,7 @@ describe('a pass over agent-system with main as both the base and the release br
     // A release pull request from main into main cannot exist. The stage says so and stays quiet.
     const store = reviewedTicket();
     store.closedPulls.push({
-      number: 700, title: 'merged', headRefName: 'ticket/2', sameRepo: true, headRefOid: SHA('m700'), baseRefName: 'main', isDraft: false, body: '', author: 'p', labels: [],
+      number: 700, title: 'merged', headRefName: 'ticket/2', sameRepo: true, headRefOid: SHA('m700'), baseRefName: 'main', isDraft: false, body: '', author: LOOP_ACCOUNT, labels: [],
       state: 'MERGED', mergedAt: '2026-11-16T10:00:00Z', mergeCommit: SHA('merge700'),
     });
     // CI is green on main, so the release rule is satisfied: the stage has nothing left to stop it but its own check.
@@ -142,10 +147,10 @@ describe('a pass over agent-system with main as both the base and the release br
     // never merge.
     writeFloor({ prBases: { [SLUG]: 'dev' }, readOnlyProjects: [] });
     const store = new FakeStore();
-    store.addIssue({ number: 1, labels: ['effort', 'effort:failure-handling'] });
-    store.addIssue({ number: 2, labels: ['shaped', 'auto', 'type:bug', 'effort:failure-handling'] });
+    store.addIssue({ number: 1, labels: ['effort', 'effort:failure-handling'], author: LOOP_ACCOUNT });
+    store.addIssue({ number: 2, labels: ['shaped', 'auto', 'type:bug', 'effort:failure-handling'], author: LOOP_ACCOUNT });
     const head = SHA('head-2');
-    store.addPull({ number: 3, headRefOid: head, headRefName: 'ticket/2', baseRefName: 'dev' });
+    store.addPull({ number: 3, headRefOid: head, headRefName: 'ticket/2', baseRefName: 'dev', author: LOOP_ACCOUNT });
     store.addComment(3, signedReviewMarker({ sha: head, findings: 0, independent: true, reviewer: 'x', bodyDigest: createHash('sha256').update('').digest('hex') }));
     const { report } = await pass(store, config(5));
     assert.equal(stageOf(report, 'merge')?.items.some((i) => i.decision === 'dispatch'), true, 'with a dev base the loop does reach the merge');

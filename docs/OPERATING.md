@@ -1024,7 +1024,10 @@ person merges it; the merge, release and verify stages have nothing to do, and t
 into `main` whatever a grant or stop-line says. Merging is yours. Its store configuration sets
 `shape grants | auto`, so the loop applies `shaped` and `auto` itself after a clean review, under the rule
 in its section "What the loop grants by itself" (see
-[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The loop reviews every open pull request against `main` after a quiet period, yours included.
+[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The repository is
+public, so its store configuration also sets `work opened by | loop account`: the loop works only on issues
+and pull requests your account opened (see [A public repository](#a-public-repository)). It reviews every one
+of your open pull requests against `main` after a quiet period.
 
 Set it up in this order, after the change that adds it has merged and been deployed:
 
@@ -1484,6 +1487,34 @@ things changed with this feature all the same:
 - a git command that finds the clone locked by another is tried again;
 - the pass plans from one reading of the run history, so a run another loop starts meanwhile is seen only when
   a run is claimed. One that ended meanwhile is seen before anything is refused because of it.
+
+### A public repository
+
+Anyone can open an issue or a pull request on a public repository, and comment on yours. The store
+configuration's *Loop limits* table says whose work the loop takes:
+
+| `work opened by` | What the loop works on |
+|---|---|
+| missing or `anyone` | Every open issue and pull request, each under its stage's own rules. |
+| `loop account` | Only what the account the loop posts as opened. A pull request also has to come from a branch of the repository itself. |
+
+Any other value is a policy error, and the pass runs no stage. With `loop account`:
+
+- **Everything else is left out of every stage**: no shape, assessment, sweep, review, fix, merge or answer,
+  no label and no comment. A label on it changes nothing, whoever applied it. An author GitHub does not
+  name counts as someone else, and so do a fork's pull request and an app's.
+- **Other people's comments and reviews on your items are left out too.** They reach no prompt the loop writes and
+  decide nothing, with one exception: the loop does not put `auto` on a ticket another account has commented on.
+- **What you link still counts.** A ticket of yours that says `Depends on: #12` waits until issue #12 is closed,
+  whoever opened it. A pull request somebody else opened closes no ticket through the loop, even once you merge it.
+- **The pass log names what was left out**, by number: `left out 1 open issue(s) not opened by <account> in this
+  repository: #12`. The console shows those items as **not in play**.
+
+To have the loop work on something another person reported, open an issue of your own that says what you want done.
+
+A model run reads GitHub itself, with your `gh` login. Every prompt tells it to use only your account's words
+and gives it commands that filter out the rest, but nothing stops a run that ignores that. To keep other people's
+text off the repository altogether, limit who can interact with it in GitHub's settings, under *Moderation options*.
 
 ### Pull requests the loop did not open
 

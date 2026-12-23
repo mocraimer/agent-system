@@ -36,6 +36,8 @@ requests, reviews and fixes those pull requests, and verifies each release after
    - `status home`, the effort whose tracking issue gets the loop's status comment
    - the model names in the tier tables
    - the marker prefix, a short name for your product
+   - on a public repository, `work opened by` in *Loop limits*: with `loop account` the loop leaves other people's
+     issues, pull requests and comments alone (see the operator guide, "A public repository")
 
    The loop reads the file from `origin/dev` on every pass, so a policy change is a commit there.
 
