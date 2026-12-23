@@ -264,21 +264,40 @@ describe('typed command and CLI mutation boundary', () => {
 });
 
 describe('bounded evidence access', () => {
+  const evidenceRun = (): StatusRun['run'] => ({
+    id: 'run_abc123', taskId: 'task', attempt: 1,
+    authority: { type: 'approval', id: 'apv_abc', version: 1 },
+    limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
+    runtime: 'pi-local', profile: 'default', actions: ['review'],
+    settings: { requested: { model: 'vendor-default', effort: 'vendor-default' }, resolved: { model: 'vendor-default', effort: 'vendor-default' }, observed: { model: 'unknown', effort: 'unknown' } },
+    startedAt: new Date().toISOString(), status: 'completed', evidenceDir: join(state, 'evidence', 'run_abc123'),
+  });
+
   it('does not serve paths outside a run evidence directory', async () => {
-    const run: StatusRun['run'] = {
-      id: 'run_abc123', taskId: 'task', attempt: 1,
-      authority: { type: 'approval', id: 'apv_abc', version: 1 },
-      limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
-      runtime: 'pi-local', profile: 'default', actions: ['review'],
-      settings: { requested: { model: 'vendor-default', effort: 'vendor-default' }, resolved: { model: 'vendor-default', effort: 'vendor-default' }, observed: { model: 'unknown', effort: 'unknown' } },
-      startedAt: new Date().toISOString(), status: 'completed', evidenceDir: join(state, 'evidence', 'run_abc123'),
-    };
     mkdirSync(join(state, 'evidence', 'run_abc123'), { recursive: true });
     writeFileSync(join(state, 'outside.txt'), 'secret');
-    await start(run);
+    await start(evidenceRun());
     const current = await session();
     const traversal = await request('/api/evidence/runs/run_abc123/..%2F..%2Foutside.txt', { headers: { Cookie: current.cookie } });
     assert.ok([400, 404].includes(traversal.status));
+  });
+
+  it('serves a run\'s kept work as text, and neither lists nor serves a file of another kind or a link', async () => {
+    const folder = join(state, 'evidence', 'run_abc123');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'worktree.patch'), 'diff --git a/x b/x\n');
+    writeFileSync(join(folder, 'core.bin'), 'x');
+    writeFileSync(join(state, 'outside.patch'), 'secret');
+    symlinkSync(join(state, 'outside.patch'), join(folder, 'link.patch'));
+    await start(evidenceRun());
+    const current = await session();
+    const get = (name: string) => request(`/api/evidence/runs/run_abc123/${name}`, { headers: { Cookie: current.cookie } });
+    const listed = (await (await get('')).json()) as { files: Array<{ name: string }> };
+    assert.deepEqual(listed.files.map((f) => f.name), ['worktree.patch']);
+    const patch = await get('worktree.patch');
+    assert.deepEqual([patch.status, patch.headers.get('content-type'), await patch.text()], [200, 'text/plain; charset=utf-8', 'diff --git a/x b/x\n']);
+    assert.equal((await get('core.bin')).status, 400);
+    assert.equal((await get('link.patch')).status, 404);
   });
 });
 

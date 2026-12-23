@@ -239,6 +239,9 @@ describe('the live picture is kept in memory', () => {
       `${JSON.stringify({ type: 'tool_execution_start', toolCallId: file, toolName: tool, args: { path: file }, agentsysReceivedAt: new Date().toISOString() })}\n`;
     writeFileSync(join(evidence, 'pi-rpc-events.jsonl'), event('read', 'sync.ts'));
     writeFileSync(join(evidence, 'dispatch-request.json'), '{}');
+    // Kept work is shown; a file the server would not serve is not listed.
+    writeFileSync(join(evidence, 'worktree.patch'), 'diff --git a/x b/x\n');
+    writeFileSync(join(evidence, 'core.bin'), 'x');
     saveRun(running('run_live', { taskId: 'loop-shape-12-a', evidenceDir: evidence, loop: { stage: 'shape', item: '#12', workType: 'bug' } }));
     saveScorecard(card('card_loop-shape-12-a', { stage: 'shape', item: '#12', workType: 'bug' }, { runIds: ['run_live'] }));
     savePolicy({ ...getPolicy('claude-max'), applicableWindows: ['weekly'] });
@@ -268,7 +271,7 @@ describe('the live picture is kept in memory', () => {
 
     const detail = (await feed.run('larkspur', 'run_live'))!;
     assert.deepEqual([detail.end, detail.files, detail.steps.map((s) => s.what)],
-      ['running', ['dispatch-request.json', 'pi-rpc-events.jsonl'], ['editing queue.ts', 'reading sync.ts']]);
+      ['running', ['dispatch-request.json', 'pi-rpc-events.jsonl', 'worktree.patch'], ['editing queue.ts', 'reading sync.ts']]);
     assert.equal(await feed.run('larkspur', 'run_absent'), undefined);
     assert.equal(await feed.run('heron', 'run_live'), undefined);
 

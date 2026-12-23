@@ -19,6 +19,7 @@ import {
   type DispatchTaskInput,
   type EvaluationViewName,
 } from '../commands.js';
+import { viewableEvidence } from '../console/feed.js';
 import type { ConsoleCommands } from '../console/commands.js';
 import type { HistoryPicture, ImprovePicture, LiveAnswer, RunDetail } from '../console/live.js';
 import type { Refresh } from '../console/reader.js';
@@ -29,7 +30,6 @@ const HOST = '127.0.0.1';
 const DEFAULT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_EVIDENCE_BYTES = 2 * 1024 * 1024;
-const TEXT_CONTENT_TYPES = new Set(['.json', '.jsonl', '.log', '.txt', '.md', '.csv']);
 type RuntimeId = (typeof RUNTIMES)[number];
 type ActionId = (typeof VALID_ACTIONS)[number];
 type UsageEstimate = DispatchTaskInput['estimate'];
@@ -626,7 +626,7 @@ async function evidenceRoute(
     const entries = await readdir(rootReal, { withFileTypes: true });
     const files = [];
     for (const entry of entries) {
-      if (!entry.isFile() || !safeEvidenceName(entry.name)) continue;
+      if (!entry.isFile() || !viewableEvidence(entry.name)) continue;
       const filePath = join(rootReal, entry.name);
       const info = await lstat(filePath);
       if (info.isSymbolicLink()) continue;
@@ -638,7 +638,7 @@ async function evidenceRoute(
     throw new HttpError(400, 'invalid-evidence-path', 'Evidence paths must name one file in the run directory.');
   }
   const name = decodeURIComponent(relativeName);
-  if (!safeEvidenceName(name)) throw new HttpError(400, 'invalid-evidence-path', 'That evidence file type is not viewable.');
+  if (!viewableEvidence(name)) throw new HttpError(400, 'invalid-evidence-path', 'That evidence file type is not viewable.');
   const filePath = join(rootReal, name);
   const fileReal = await safeRealpath(filePath);
   if (!fileReal || !isWithin(rootReal, fileReal)) throw new HttpError(404, 'not-found', 'No such evidence file.');
@@ -988,11 +988,6 @@ async function safeRealpath(path: string): Promise<string | undefined> {
 function isWithin(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel));
-}
-
-function safeEvidenceName(name: string): boolean {
-  const ext = name.slice(name.lastIndexOf('.')).toLowerCase();
-  return /^[\w.-]+$/.test(name) && TEXT_CONTENT_TYPES.has(ext);
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {

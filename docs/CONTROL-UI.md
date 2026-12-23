@@ -343,6 +343,8 @@ completion percentage. `remote-uncertain`, stale usage, held reservations, missi
 evidence, and deferred checks remain visible and actionable.
 
 Evidence is served only as bounded text from the selected run's evidence directory.
+The files listed are the ones served: `.json`, `.jsonl`, `.log`, `.txt`, `.md`, `.csv`
+and `.patch`, which is what a run changed and was kept.
 The client renders event, review, agent, and command text as text rather than HTML.
 Unknown usage or cost is never displayed as zero. Evaluation views show raw counts,
 not reliability percentages.

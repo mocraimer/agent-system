@@ -77,6 +77,8 @@ function loopFiles(repo: string): { read<T>(file: () => T, path?: string): T | u
 }
 
 const evidenceDir = (run: RunRecord): string => run.evidenceDir ?? join(stateRoot(), 'evidence', run.id);
+/** A file of a run's evidence folder that the console lists and serves: a plain name of a kind it shows as text. */
+export const viewableEvidence = (name: string): boolean => /^\w[\w.-]*\.(json|jsonl|log|txt|md|csv|patch)$/i.test(name);
 const eventsFile = (run: RunRecord): string => join(evidenceDir(run), 'pi-rpc-events.jsonl');
 const same = <T>(a: T[], b: T[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -228,7 +230,7 @@ export class Feed {
     if (!run) return undefined;
     let files: string[] = [];
     try {
-      files = readdirSync(evidenceDir(run), { withFileTypes: true }).filter((e) => e.isFile() && /^\w[\w.-]*$/.test(e.name)).map((e) => e.name).sort();
+      files = readdirSync(evidenceDir(run), { withFileTypes: true }).filter((e) => e.isFile() && viewableEvidence(e.name)).map((e) => e.name).sort();
     } catch {
       // A run without an evidence folder has no files to list.
     }
