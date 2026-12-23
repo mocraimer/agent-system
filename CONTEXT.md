@@ -108,6 +108,18 @@ The status of a pull request at its stop-line: the loop is done with it and it w
 It says nothing about whether the change is good.
 _Avoid_: stopped, approved, mergeable.
 
+**Project**:
+One target repository as the console shows it: an armed one, or one named with `--repo` when the
+console starts.
+
+**Station**:
+The place on the console's picture where one stage's work stands: its running runs, what is queued or
+blocked, and what waits for a person there.
+
+**Pile**:
+The items waiting for a person at one station, shown as one: a count, the ask when they share it, and
+how long the oldest has waited. Items labeled `HUMAN` form a pile of their own, the held one.
+
 **Knob**:
 A stage on a tier with a prompt digest: the unit the improve stage ranks and proposes one change to
 at a time.

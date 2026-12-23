@@ -81,3 +81,10 @@ A task carries one of three statuses:
 - **Ends up able to:** Say in one sentence that (a) their coding agents turn their GitHub issues into reviewed pull requests, (b) on the Claude or OpenAI subscription they already pay for, up to a limit they set, and (c) they do the merge.
 - **How it is walked:** The reader sees only screenshots of the first screen, never the source, and answers in one sentence before reading anything else. The screenshots are the page at 1280×800 and at 390×740, each at 2 seconds after load, at rest, and at rest with reduced motion. The last screenshot is the top of the README as GitHub renders it at 1280×800. `npm run test:ui` writes the page's screenshots to `test-results/site-first-screen/`.
 - **Status:** verified (2026-10-16); not driven: a person glancing at the live page, which waits for the merge and the publish to GitHub Pages; walked by fresh-context readers on screenshots of the page at 1280×800 and 390×740, each at 2 seconds and at rest, and of the README top on GitHub
+
+### T10 — Use the console
+
+- **Reader:** An operator whose loop is running, who has not used the console.
+- **Documents:** [docs/CONTROL-UI.md](CONTROL-UI.md)
+- **Ends up able to:** Start the console, find what waits for them and decide one item, tell whether a run is still going, pause a stage, and say what the page shows when something cannot be read.
+- **Status:** verified (2026-12-22)

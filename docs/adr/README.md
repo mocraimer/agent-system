@@ -25,5 +25,7 @@
 | 2026-12-22 | [A grant covers only the ticket text the person read](20261222-a-grant-covers-the-text-the-person-read.md) | Accepted | Ticket loop |
 | 2026-12-22 | [A review's effort follows the size of the pull request](20261222-review-effort-follows-size.md) | Accepted | Ticket loop |
 | 2026-12-22 | [The console answers from what it holds, and decides only on a read begun after the request](20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read.md) | Accepted | Operator console |
+| 2026-12-22 | [One console shows several projects, each in a thread of its own](20261222-one-console-shows-several-projects.md) | Accepted | Operator console |
+| 2026-12-22 | [The console opens on a map of every project's line, and the server decides what each mark means](20261222-the-console-opens-on-a-map-of-every-projects-line.md) | Accepted | Operator console |
 | 2026-12-23 | [On a public repository the loop can be kept to what its own account opened](20261223-a-public-repository-works-only-on-its-own-items.md) | Accepted | Ticket loop |
 | 2026-12-23 | [The Codex five-hour window is checked when a reading has it, and never required](20261223-codex-five-hour-window-is-optional.md) | Accepted | Admission |

@@ -1117,7 +1117,7 @@ counts. Saved records can contain absolute state/worktree paths; never run a
 raw copy against the live target. Rehearse old and candidate executables in an
 isolated filesystem and network view with fake external commands, then exercise
 jobs, attempts/output, grants, reservations, feedback/cases, armed settings,
-authenticated UI and Inspect. The old build may have no embedded build stamp:
+authenticated UI and an item's record. The old build may have no embedded build stamp:
 its loaded identity is unknown rather than inferred from version metadata.
 Check the candidate's loaded stamp against its copied executable and the
 intended reviewed revision. A prior private rehearsal does not substitute for
@@ -1326,7 +1326,7 @@ sweep's run is given all three: read the proposal before you apply `auto`.
 An issue's author can edit the title and body at any time, so before the sweep starts or resumes a ticket it
 asks GitHub who changed them since. Edits by the account that applied the label, and the loop's, are fine.
 After anyone else's, or one GitHub names nobody for, it dispatches nothing. The pass report, the loop's status
-comment and the console's *Needs you* column then say what changed, who changed it and when. Read the ticket,
+comment and the console's decision on the item then say what changed, who changed it and when. Read the ticket,
 then remove `auto` and apply it again to grant it as it is now. A teammate's edit after your grant needs a new
 one too, even when you edited after them. A fix on the ticket's pull request waits the same way, since it is
 given that text, and not the shape proposal, as its scope.
@@ -1555,7 +1555,7 @@ already ends.
 
 A wait raises no fault and leaves the pull request `loop:working`, the status a review gives it. A
 stop leaves it `loop:needs-human` (see [Pull request status labels](#pull-request-status-labels)), and
-the console shows it under **Needs you**. You can also keep a pull request out of the loop's way by making
+the console counts it as waiting for you. You can also keep a pull request out of the loop's way by making
 it a draft while its author's agent is still pushing; the loop skips drafts.
 
 **Bringing it back.** Add the `review-again` label. Clearing `loop:needs-human` by hand does not work,
@@ -1598,8 +1598,8 @@ merge it yourself.
 
 **When the loop was killed during a review.** The next pass settles the run where its evidence shows how it
 ended, and no person is needed. A Pi run gives no such proof, so the run stays recorded as running and
-nothing ends it: the comment names its task and the command that settles it, and the console shows the pull
-request under **Needs you**. Confirm that it stopped, then run `agentsys resolve-pi`
+nothing ends it: the comment names its task and the command that settles it, and the console counts the pull
+request as waiting for you. Confirm that it stopped, then run `agentsys resolve-pi`
 (see [After an interruption](#after-an-interruption)). The next pass then reviews again, or says that the
 attempts are used up. A sweep left the same way is skipped with the same instruction, and the loop takes the
 next ready ticket. If the ticket's text also changed after `auto` was applied, the sweep, a review fix and
@@ -1608,7 +1608,7 @@ the console name both: settle the run, and grant the ticket again. Either can co
 **When the loop was killed during any other run,** the stage starts nothing more on that item until the run is
 settled, and says so with the commands: on a pull request (a fix, or the check before a merge) with
 `loop:needs-human` and in its status comment, and for a ticket (a sweep, shape or assess run) under "Runs nobody
-has confirmed stopped" in the loop's status comment. The console shows it under *Needs you*.
+has confirmed stopped" in the loop's status comment. The console counts it as waiting for you.
 
 **When a finished review was lost.** If a run finished and only its result was lost, the loop records it from
 the run's retained reply on a later pass, with no new run; the pass log then says
@@ -1810,9 +1810,10 @@ also needs `AGENTS.md` there to allow a merge into `dev` without a person, and a
 
 ## The operator console
 
-`agentsys ui --repo ~/src/larkspur` opens the console over the loop's store;
+`agentsys ui` opens the console in your browser over every repository a loop is armed for, and each one
+named with `--repo`. Its map shows where the work is and what waits for you;
 [`CONTROL-UI.md`](CONTROL-UI.md) describes its views and what each action calls.
-The same board, read-only, prints in a terminal:
+A board of one repository, read-only, prints in a terminal:
 
 ```
 agentsys console --repo ~/src/larkspur --print
@@ -1833,7 +1834,7 @@ coordinator's records say now; nothing about the placement is stored.
 | **Needs you** | A proposal whose fingerprint matches the ticket body and no `shaped` label, unless it still awaits its shape review or a reshape; a ticket carrying `loop:needs-human`, waiting on your answers to the shape review's questions; a shaped ticket with no `auto` (in no effort, decide on GitHub: the console has no assessment to grant on); a ticket whose title or body someone else changed after `auto` was applied, or its pull request when that has findings to fix; an independently reviewed pull request with a clean review or current-head accepted findings whose stop-line stops below `dev`, or that the loop did not open; an `escalated` ticket; a ticket with a human assignee; a claimed ticket whose pull request merged; the loop's fault issue; failing checks on a pull request; findings the fix stage will not take further (round cap, a fix that pushed nothing, a pull request the loop did not open); a pull request that carries `loop:needs-human` and still needs a review: none at its head, one that is not independent, or one of an older description; an item with a run whose dispatcher is gone. |
 | **Working** | A loop run in flight for the item whose dispatcher is alive, or a loop claim with no pull request yet. |
 | **In review** | Without `loop:needs-human`: a pull request with no review at its head, or a review waiting for an independent tier. Also findings with fix rounds left, or checks still pending. |
-| **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from the inbox, subject to authority and `check-pr`. |
+| **Ready to merge** | An independent review at the current head is clean, or its findings were explicitly accepted and pinned by the operator at that head; checks are green, the PR is mergeable, and the stop-line reaches `dev`. The merge stage takes it on its next pass, or now from its decision in the console, subject to authority and `check-pr`. |
 
 Tracking issues, `question` tickets, `HUMAN` tickets, drafts, release pull requests
 into `main`, and tickets queued for the shape stage or the sweep are *not in play*,
@@ -1855,17 +1856,17 @@ scorecards, each naming the store event it came from:
 | Closed as not planned, or labeled `wontfix`, after the proposal | shape | rejected |
 | The fix stage's reply marks each finding `[accepted]`, `[rejected]` or `[out-of-scope]` | review | accepted when all are accepted, rejected when all are rejected, rework-needed for a mix; the tally is kept |
 
-An **explicit** verdict is yours: `agentsys feedback`, or the verdict an inbox
-action carries. It supersedes the derived ones on its scorecard as that
+An **explicit** verdict is yours: `agentsys feedback`, or the verdict a decision in the
+console carries. It supersedes the derived ones on its scorecard as that
 scorecard's current verdict, and the derived ones are kept. Every count — the
-print, Inspect's trust table, the improve stage's ranking — shows the two sources
+print, the console's trust table, the improve stage's ranking — shows the two sources
 separately, and never adds one to the other or turns either into a rate: a merge is
 signal, not your word.
 
 ### Freezing an incident as a case, and replaying it
 
 A review that missed something, a fix that went wrong, or a fault becomes a case
-from Inspect (**Freeze as case**). You choose the kind and the expected outcome and
+from the console's item record or run panel (**Freeze as case**). You choose the kind and the expected outcome and
 state the expectation in your own words before any trial; the console pins the pull
 request's head and base, the ticket body's hash, the review marker, and the prompt
 digest and tier behind the run. Each case goes into a new suite version,
@@ -1902,7 +1903,7 @@ copy:
 | `improve rank by` | The criteria, worst first, in order: any of `explicit-not-accepted`, `derived-not-accepted`, `escalations`, `repairs`, `findings`, `weekly-bound`. |
 | `improve interval hours` | How often the stage runs on its own. |
 
-You can pause it in the console's stage list like any other stage. A pass in which it
+You can pause it in the console like any other stage. A pass in which it
 is due then reports it paused and dispatches nothing. Once resumed it runs on the next
 pass, if the interval has gone by.
 
@@ -1996,9 +1997,9 @@ cannot certify that no application sent traffic of its own.
 After the UI package is present, start the loopback-only operator console with:
 
 ```bash
-agentsys ui --repo ~/src/larkspur
-# or, for the coordinator's own views only
 agentsys ui
+# adds a repository no loop is armed for
+agentsys ui --repo ~/src/larkspur
 ```
 
 The command prints the URL and stays alive until Ctrl-C. It passes the trusted

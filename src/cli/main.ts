@@ -35,11 +35,10 @@ import { readFileSync } from 'node:fs';
 import { listScorecards } from '../eval/scorecard.js';
 import { renderBoard } from '../console/print.js';
 import { ceilingLines } from './usage.js';
-import { createConsoleCommands } from '../console/commands.js';
-import type { ConsoleCommands } from '../console/commands.js';
-import { FileStore } from '../console/file-store.js';
+import { Feed } from '../console/feed.js';
+import { findProjects, WorkerProject } from '../console/projects.js';
+import { consoleRecords } from '../console/records.js';
 import { consoleTarget, GIT_READ_LIMIT_MS, readBoard } from '../console/service.js';
-import { GH_READ_LIMIT_MS } from '../console/snapshot.js';
 import { widenIoPool } from '../console/threads.js';
 import { GitRepo } from '../loop/git.js';
 import { GhStore, runGh } from '../loop/github.js';
@@ -47,7 +46,7 @@ import { listUnsent } from '../loop/unsent.js';
 import { unsentLines } from '../loop/supervisor.js';
 import { attestDelivery } from '../loop/attest.js';
 import { useMarkerPrefix } from '../loop/markers.js';
-import { actOnStageItem, coordinatorCommands, lastPass, LoopBusyError, loopDir, passLogTail, unsentDir } from '../loop/pass.js';
+import { lastPass, LoopBusyError, loopDir, passLogTail, unsentDir } from '../loop/pass.js';
 import { parseStoreConfig, PolicyError, STORE_CONFIG_PATH } from '../loop/policy.js';
 import { ArmingError, arm, armedPathFor, armedStatus, disarm, legacyArmedPath, listArmed, readArmed, runLoop } from '../loop/runner.js';
 import { renderTrust, trustReport } from '../loop/trust.js';
@@ -206,8 +205,9 @@ const HELP = `agentsys — run approved coding-agent tasks and keep the evidence
   loop      arm --repo <path> [--interval <s>] [--policy-ref <ref>] | disarm [--repo <path|owner/name>] | status | --armed [--slug <owner/name>]
   evaluation --trust --repo <path> [--policy-ref <ref>]  (per work type and stage, from scorecards)
   console   --repo <path> --print  (the board: every open item's column, the system state, verdicts)
-  ui        [--port <n>] [--repo <path> [--store-file <file.json>]]  (local loopback operator UI;
-            --repo opens the console over that store, --store-file reads a fixture store instead of GitHub)
+  ui        [--port <n>] [--repo <path> [--store-file <file.json>]]...  (local loopback operator UI
+            over every armed repository and each --repo; --store-file reads a fixture store instead of
+            GitHub, one for each --repo, in the same order)
   usage     [--runtime <rt>]
   readiness [--runtime <rt>]
   reconcile <session-id> --runtime <rt>
@@ -222,7 +222,7 @@ Every dispatch needs either an individual approval or an active standing grant.
 A fresh install has neither, so work waits until an operator says otherwise.`;
 
 async function main(argv: string[]): Promise<number> {
-  const { command, flags } = parseArgs(argv);
+  const { command, flags, values } = parseArgs(argv);
   const [head, sub] = command;
 
   if (!head || head === 'help' || flag(flags, 'help')) {
@@ -574,7 +574,7 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case 'ui':
-      return await uiCommand(flags);
+      return await uiCommand(flags, values);
 
     case 'usage': {
       const runtimes = optionalString(flags, 'runtime')
@@ -995,30 +995,11 @@ interface UiServerModule {
     port?: number;
     repoRoots: string[];
     commands: typeof commands;
-    console?: ConsoleCommands;
+    feed?: Feed;
   }): Promise<UiServerHandle>;
 }
 
-/**
- * The console over one target store: GitHub through the operator's `gh` login,
- * or, with `--store-file`, a fixture store kept in a JSON file.
- */
-async function consoleFor(repoPath: string, storeFile: string | undefined): Promise<ConsoleCommands> {
-  const repo = new GitRepo(resolve(repoPath));
-  const fileStore = storeFile ? new FileStore(resolve(storeFile)) : undefined;
-  // The console's own reads are time-limited: one that hung would hold every later read behind it.
-  // The merge stage and a policy proposal run as the loop's do.
-  const target = await consoleTarget(new GitRepo(repo.path, GIT_READ_LIMIT_MS), fileStore);
-  const store = fileStore ?? new GhStore(target.slug, undefined, GH_READ_LIMIT_MS);
-  const loopStore = fileStore ?? new GhStore(target.slug);
-  return createConsoleCommands({
-    target, store, git: repo, coordinator: commands,
-    mergeStage: (ref) => actOnStageItem({ repo, store: loopStore, commands: coordinatorCommands(undefined, (line) => console.log(line)), log: (line) => console.log(line) }, 'merge', ref),
-  });
-}
-
-/** Start the optional loopback operator UI and keep its lifecycle explicit. */
-async function uiCommand(flags: Map<string, string | true>): Promise<number> {
+async function uiCommand(flags: Map<string, string | true>, values: Map<string, string[]>): Promise<number> {
   const port = optionalNumber(flags, 'port');
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535)) {
     throw new UsageError('--port must be an integer from 0 through 65535.');
@@ -1039,14 +1020,23 @@ async function uiCommand(flags: Map<string, string | true>): Promise<number> {
   if (!configured) {
     console.error('Warning: no operator is configured. Run `agentsys init --operator <id>` before using UI mutations.');
   }
-  const repoPath = optionalString(flags, 'repo');
-  const storeFile = optionalString(flags, 'store-file');
-  if (storeFile && !repoPath) throw new UsageError('--store-file needs --repo: the fixture store stands in for that repository\'s GitHub.');
+  const repos = values.get('repo') ?? [];
+  const storeFiles = values.get('store-file') ?? [];
+  if (flags.get('repo') === true) throw new UsageError('--repo needs the path of a checkout.');
+  if (storeFiles.length > 0 && storeFiles.length !== repos.length) {
+    throw new UsageError('--store-file needs --repo: each fixture store stands in for one repository\'s GitHub, so give one per --repo, in the same order.');
+  }
+  const found = await findProjects(repos.map((repoPath, i) => ({ repoPath, ...(storeFiles[i] ? { storeFile: storeFiles[i] } : {}) })));
+  for (const project of found) if (project.error) console.error(`Warning: ${project.name} cannot be shown: ${project.error}`);
+  const feed = new Feed({ projects: found.map((project) => new WorkerProject(project, consoleRecords)) });
   const started = await ui.startUiServer({
     ...(port !== undefined ? { port } : {}),
     repoRoots: [process.cwd()],
     commands,
-    ...(repoPath ? { console: await consoleFor(repoPath, storeFile) } : {}),
+    feed,
+  }).catch(async (err: unknown) => {
+    await feed.close();
+    throw err;
   });
   console.log(`Agent system UI listening at ${started.url}`);
   console.log('The UI is local-only; Ctrl-C stops it. A local process under this OS identity is not a security sandbox.');
@@ -1117,7 +1107,7 @@ async function loopCommand(sub: string | undefined, flags: Map<string, string | 
   const armed = flag(flags, 'armed') ? readArmed(armedSlug) : undefined;
   if (flag(flags, 'armed') && !armed) {
     const where = armedSlug ? armedPathFor(armedSlug) : legacyArmedPath();
-    const others = (await listArmed()).map((a) => a.slug);
+    const others = (await listArmed({ damaged: () => undefined })).map((a) => a.slug);
     throw new UsageError(`--armed needs ${where}; run \`agentsys loop arm --repo <checkout>\` first.${others.length > 0 ? ` Armed: ${others.join(', ')}.` : ''}`);
   }
   const repoPath = armed?.repoPath ?? requireString(flags, 'repo');

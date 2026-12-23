@@ -67,7 +67,7 @@ Each row is a job, with the command that starts it and the guide to read next:
 | Work your repository's issues with the ticket loop: shape them, open pull requests for the ones you grant, review and fix them, open a release pull request, and verify the release | `agentsys loop arm --repo <path>` | [Ticket loop example](examples/ticket-loop/README.md), [The ticket loop](docs/OPERATING.md#the-ticket-loop) |
 | Run one approved task on the runtime you choose | `agentsys approve`, then `agentsys dispatch` | [Approving one task](docs/OPERATING.md#approving-one-task) |
 | Repair CI (continuous integration) failures: a failed CI run becomes a job, and a standing grant lets matching repairs start without a new approval each time | `agentsys intake --event failure.json` | [Feeding events in](docs/OPERATING.md#feeding-events-in) |
-| Watch and steer in a local console in your browser, or print the same board in a terminal | `agentsys ui --repo <path>` | [Local control UI](docs/CONTROL-UI.md) |
+| See every armed repository's work on one map in your browser and decide what waits for you, or print a board in a terminal | `agentsys ui` | [Local control UI](docs/CONTROL-UI.md) |
 | Connect a local agent to a stdio MCP (Model Context Protocol) server that reads status, jobs, usage, readiness, evaluation, and evidence, and can dispatch inside authority you already gave | `agentsys-mcp` | [Local MCP server](docs/MCP.md) |
 | Keep evidence for every run, count outcomes, and replay frozen cases to compare configurations | `agentsys scorecards` | [Evidence and evaluation](docs/OPERATING.md#evidence-and-evaluation) |
 | Hold work to your subscription's allowance and to a limit on paid provider calls | `agentsys usage`, `agentsys ledger` | [Subscription admission](docs/OPERATING.md#subscription-admission) |
@@ -158,7 +158,7 @@ npm run test:ui      # browser tests (requires: npx playwright install chromium)
 
 `npm test` also checks this README and `docs/AGENT-SETUP.md` against the command-line tool: every command and flag they show must exist, the safe ones run in a temporary state directory, and every link must resolve. [docs/READER-TASKS.md](docs/READER-TASKS.md) lists the tasks readers do with these documents. See [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
-The console screenshots in `docs/console-screens/` come from `ui-tests/console.spec.ts` (`npm run test:ui`), which writes them to `test-results/console-screens/`. [docs/CONTROL-UI.md](docs/CONTROL-UI.md#verification) has the copy command. The page's link preview `site/og.png` and the opening picture `site/loop.png` come from `ui-tests/site.spec.ts`; its header has the copy commands.
+The console screenshots in `docs/console-screens/` come from `ui-tests/screens.spec.ts` (`npm run test:ui`), which writes them to `test-results/console-screens/`. [docs/CONTROL-UI.md](docs/CONTROL-UI.md#verification) has the copy command. The page's link preview `site/og.png` and the opening picture `site/loop.png` come from `ui-tests/site.spec.ts`; its header has the copy commands.
 
 ## License
 

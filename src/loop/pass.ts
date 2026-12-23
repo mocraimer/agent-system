@@ -90,7 +90,7 @@ export class LoopBusyError extends Error {
   override readonly name = 'LoopBusyError';
 }
 
-const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
+export const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
 
 /** The lock as it stands. One that is empty or cut off, as a power cut leaves it, names no holder. */
 function readLock(path: string): (Machine & { pid: number; startedAt: string }) | undefined {
@@ -126,6 +126,16 @@ export function acquireLoopLock(slug: string): () => void {
     const current = readLock(path);
     if (current?.pid === process.pid) rmSync(path, { force: true });
   };
+}
+
+/**
+ * The live process holding a repository's loop on this machine, for a reader: nothing is taken.
+ * A reader's own hold, as the console's while it merges, is not a loop that is up.
+ */
+export function loopHolder(slug: string): number | undefined {
+  const held = readLock(lockPath(slug));
+  const here = thisMachine();
+  return held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid) ? held.pid : undefined;
 }
 
 /**
@@ -658,9 +668,11 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
  * reason. It holds the loop lock, so it never runs beside a pass.
  */
 export async function actOnStageItem(deps: PassDeps, stage: StageName, ref: string): Promise<ActResult> {
-  const slug = await deps.repo.slug();
-  const release = acquireLoopLock(slug);
+  let release: (() => void) | undefined;
+  let acting = false;
   try {
+    const slug = await deps.repo.slug();
+    release = acquireLoopLock(slug);
     const lines: string[] = [];
     const ctx = await buildContext(deps, { dryRun: false, stages: [stage] }, {
       slug, passId: newId('act'), startedAt: (deps.now ?? (() => new Date()))(), state: readState(slug), log: (l) => { lines.push(l); deps.log?.(l); },
@@ -672,14 +684,19 @@ export async function actOnStageItem(deps: PassDeps, stage: StageName, ref: stri
     if (item.decision.kind !== 'dispatch' || !item.act) {
       throw new StageRefusal(`The ${stage} stage passes over ${ref}: ${item.decision.kind === 'dispatch' ? 'nothing to act on' : item.decision.reason}`);
     }
+    acting = true;
     const result = await item.act().catch((err: unknown) => {
       if (err instanceof CapacityWait) throw new StageRefusal(`The ${stage} stage could not start ${ref} now: ${err.reason} Try again when one of them ends.`);
       throw err;
     });
     if (!result.produced) throw new StageRefusal(`The ${stage} stage acted on ${ref} and produced nothing: ${result.blocked ?? result.summary}`);
     return result;
+  } catch (err) {
+    // Nothing is written before the item's own act, so whatever fails until then is a refusal.
+    if (acting || err instanceof StageRefusal) throw err;
+    throw new StageRefusal(err instanceof Error ? err.message : String(err), { cause: err });
   } finally {
-    release();
+    release?.();
   }
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,7 @@ import { GitRepo } from '../loop/git.js';
 import { fixtureStoreConfig } from '../loop/testkit.js';
 import type { Outcome } from '../core/outcome.js';
 import { startUiServer } from './server.js';
+import type { ConsoleFeed } from './server.js';
 
 let state = '';
 let handle: Awaited<ReturnType<typeof startUiServer>> | undefined;
@@ -263,21 +264,65 @@ describe('typed command and CLI mutation boundary', () => {
 });
 
 describe('bounded evidence access', () => {
+  const evidenceRun = (): StatusRun['run'] => ({
+    id: 'run_abc123', taskId: 'task', attempt: 1,
+    authority: { type: 'approval', id: 'apv_abc', version: 1 },
+    limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
+    runtime: 'pi-local', profile: 'default', actions: ['review'],
+    settings: { requested: { model: 'vendor-default', effort: 'vendor-default' }, resolved: { model: 'vendor-default', effort: 'vendor-default' }, observed: { model: 'unknown', effort: 'unknown' } },
+    startedAt: new Date().toISOString(), status: 'completed', evidenceDir: join(state, 'evidence', 'run_abc123'),
+  });
+
   it('does not serve paths outside a run evidence directory', async () => {
-    const run: StatusRun['run'] = {
-      id: 'run_abc123', taskId: 'task', attempt: 1,
-      authority: { type: 'approval', id: 'apv_abc', version: 1 },
-      limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
-      runtime: 'pi-local', profile: 'default', actions: ['review'],
-      settings: { requested: { model: 'vendor-default', effort: 'vendor-default' }, resolved: { model: 'vendor-default', effort: 'vendor-default' }, observed: { model: 'unknown', effort: 'unknown' } },
-      startedAt: new Date().toISOString(), status: 'completed', evidenceDir: join(state, 'evidence', 'run_abc123'),
-    };
     mkdirSync(join(state, 'evidence', 'run_abc123'), { recursive: true });
     writeFileSync(join(state, 'outside.txt'), 'secret');
-    await start(run);
+    await start(evidenceRun());
     const current = await session();
     const traversal = await request('/api/evidence/runs/run_abc123/..%2F..%2Foutside.txt', { headers: { Cookie: current.cookie } });
     assert.ok([400, 404].includes(traversal.status));
+  });
+
+  it('serves a run\'s kept work as text, and neither lists nor serves a file of another kind or a link', async () => {
+    const folder = join(state, 'evidence', 'run_abc123');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'worktree.patch'), 'diff --git a/x b/x\n');
+    writeFileSync(join(folder, 'core.bin'), 'x');
+    writeFileSync(join(state, 'outside.patch'), 'secret');
+    symlinkSync(join(state, 'outside.patch'), join(folder, 'link.patch'));
+    await start(evidenceRun());
+    const current = await session();
+    const get = (name: string) => request(`/api/evidence/runs/run_abc123/${name}`, { headers: { Cookie: current.cookie } });
+    const listed = (await (await get('')).json()) as { files: Array<{ name: string }> };
+    assert.deepEqual(listed.files.map((f) => f.name), ['worktree.patch']);
+    const patch = await get('worktree.patch');
+    assert.deepEqual([patch.status, patch.headers.get('content-type'), await patch.text()], [200, 'text/plain; charset=utf-8', 'diff --git a/x b/x\n']);
+    assert.equal((await get('core.bin')).status, 400);
+    assert.equal((await get('link.patch')).status, 404);
+  });
+});
+
+describe('the page\'s own files', () => {
+  it('serves each file of the build\'s folder by its exact name, with its type, and nothing else', async () => {
+    const folder = join(state, 'public');
+    mkdirSync(join(folder, 'views'), { recursive: true });
+    mkdirSync(join(folder, 'fonts'));
+    writeFileSync(join(folder, 'index.html'), '<title>page</title>');
+    writeFileSync(join(folder, 'views', 'lines.js'), 'export {};');
+    writeFileSync(join(folder, 'fonts', 'face.woff2'), Buffer.from([0, 255, 1]));
+    writeFileSync(join(folder, 'fonts', 'OFL.txt'), 'licence');
+    writeFileSync(join(folder, 'app.js.map'), '{}');
+    writeFileSync(join(state, 'outside.js'), 'secret');
+    symlinkSync(join(state, 'outside.js'), join(folder, 'link.js'));
+    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticDir: folder });
+    for (const [path, type] of [['/', 'text/html'], ['/views/lines.js', 'text/javascript'], ['/fonts/face.woff2', 'font/woff2'], ['/fonts/OFL.txt', 'text/plain']] as const) {
+      const response = await request(path);
+      assert.equal(response.status, 200, path);
+      assert.match(response.headers.get('content-type')!, new RegExp(type), path);
+      assert.match(response.headers.get('content-security-policy')!, /default-src 'self'/, path);
+    }
+    assert.deepEqual([...new Uint8Array(await (await request('/fonts/face.woff2')).arrayBuffer())], [0, 255, 1]);
+    writeFileSync(join(folder, 'later.js'), 'added after the start');
+    for (const path of ['/app.js.map', '/link.js', '/later.js', '/..%2Foutside.js', '/views', '/outside.js']) assert.equal((await request(path)).status, 404, path);
   });
 });
 
@@ -288,6 +333,7 @@ describe('console routes act only through the console command layer', () => {
   const freshness = { revision: 3, refreshing: true, saved: true, readAt: '2026-09-18T12:00:00Z', ageSeconds: 60 };
   const fakeConsole = (): ConsoleCommands => ({
     start: () => { consoleCalls.push(['start', '', undefined]); },
+    facts: async () => ({ freshness, proposals: [] }),
     freshness: () => freshness,
     view: async (options) => { consoleReads.push(['view', options?.refresh]); return { board, policy: { source: 's', stopLines: [], tiers: [], limits: [], ladder: [] } } as never; },
     inspect: async (ref: string, options) => { consoleReads.push([ref, options?.refresh]); return { item: { ref } } as never; },
@@ -303,37 +349,105 @@ describe('console routes act only through the console command layer', () => {
   async function startConsole(withConsole = true): Promise<void> {
     consoleCalls = [];
     consoleReads = [];
-    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, ...(withConsole ? { console: fakeConsole() } : {}) });
+    acted = [];
+    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: feedOf(withConsole ? fakeConsole() : undefined) });
     // The server began the first read before any browser arrived.
     assert.deepEqual(consoleCalls.splice(0).map(([name]) => name), withConsole ? ['start'] : []);
   }
 
-  it('serves freshness without reading, and passes the browser only the choice of how fresh an answer must be', async () => {
+  let acted: string[] = [];
+  const picture = { revision: 'r1', at: '2026-09-18T12:00:00.000Z', projects: [], windows: [] };
+  const detail = { id: 'run_abc', end: 'running' } as never;
+  /** A feed over at most one project, `larkspur`, answered by these commands. */
+  const feedOf = (commands: ConsoleCommands | undefined): ConsoleFeed => ({
+    size: commands ? 1 : 0,
+    project: (id) => (commands && id === 'larkspur' ? { console: commands } : undefined),
+    live: (since) => (since === picture.revision ? { revision: picture.revision, at: picture.at, unchanged: true } : picture),
+    history: async (hours) => ({ from: String(hours), to: 'now', projects: [], windows: [] }),
+    improve: async () => ({ projects: [] }),
+    run: async (id, runId) => (id === 'larkspur' && runId === 'run_abc' ? detail : undefined),
+    acted: async (id) => { acted.push(id); },
+    start: () => commands?.start(),
+    close: async () => undefined,
+  });
+
+  it('serves the picture and the deeper views to a session only', async () => {
     await startConsole();
-    assert.equal((await request('/api/console/live')).status, 401);
+    const paths = ['/api/live', '/api/live?since=r1', '/api/history?hours=12', '/api/improve', '/api/projects/larkspur/runs/run_abc'];
+    for (const path of paths) assert.equal((await request(path)).status, 401, path);
+    const current = await session();
+    const get = async (path: string) => {
+      const response = await request(path, { headers: { Cookie: current.cookie } });
+      return [response.status, await response.json()] as [number, Record<string, unknown>];
+    };
+    assert.deepEqual(await get('/api/live'), [200, picture]);
+    assert.equal((await get('/api/live?since=r1'))[1]['unchanged'], true);
+    assert.equal((await get('/api/history?hours=336'))[1]['from'], '336');
+    for (const hours of ['', '?hours=4', '?hours=1000000']) assert.equal((await get(`/api/history${hours}`))[0], 422, hours);
+    assert.deepEqual(await get('/api/improve'), [200, { projects: [] }]);
+    assert.deepEqual(await get('/api/projects/larkspur/runs/run_abc'), [200, detail]);
+    assert.equal((await get('/api/projects/larkspur/runs/run_other'))[0], 404);
+  });
+
+  it('refuses a project it was not started with, and never falls back to another', async () => {
+    await startConsole();
+    const current = await session();
+    for (const path of ['/api/projects/heron/console/view', '/api/projects/heron/console/steer', '/api/projects/heron/runs/run_abc']) {
+      const response = await request(path, { headers: { Cookie: current.cookie } });
+      assert.equal(response.status, 404, path);
+      assert.match(JSON.stringify(await response.json()), /unknown-project/, path);
+    }
+    for (const [path, body] of WRITES) {
+      assert.equal((await request(path.replace('larkspur', 'heron'), mutationInit(current, body))).status, 404, path);
+    }
+    // The routes without a project are gone.
+    assert.ok([404, 405].includes((await request('/api/console/view', { headers: { Cookie: current.cookie } })).status));
+    assert.deepEqual([consoleCalls, consoleReads, acted], [[], [], []]);
+  });
+
+  it('has the project\'s store read again after an action, whether or not it was refused', async () => {
+    await startConsole();
+    const current = await session();
+    await request('/api/projects/larkspur/console/stages/shape/pause', mutationInit(current, {}));
+    await request('/api/projects/larkspur/console/runs/run_abc/redispatch', mutationInit(current, {}));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(acted, ['larkspur', 'larkspur']);
+  });
+
+  it('answers 502 outcome-unknown, not a refusal, where a write was under way', async () => {
+    const unknown = async (): Promise<never> => { throw Object.assign(new Error('gh did not answer'), { name: 'OutcomeUnknown' }); };
+    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: feedOf({ ...fakeConsole(), act: unknown, stopRun: unknown }) });
+    const current = await session();
+    for (const [path, body] of [WRITES[0]!, WRITES[4]!]) {
+      const response = await request(path, mutationInit(current, body));
+      assert.equal(response.status, 502, path);
+      assert.deepEqual(await response.json(), { ok: false, error: { code: 'outcome-unknown', message: 'gh did not answer' } });
+    }
+  });
+
+  it('passes the browser only the choice of how fresh an answer must be', async () => {
+    await startConsole();
     const current = await session();
     const get = (path: string) => request(path, { headers: { Cookie: current.cookie } });
-    assert.deepEqual(await (await get('/api/console/live')).json(), freshness);
-    assert.deepEqual(consoleReads, []);
-    for (const path of ['/api/console/view', '/api/console/view?refresh=wait', '/api/console/steer?refresh=none', '/api/console/inspect?ref=%2312&refresh=none']) assert.equal((await get(path)).status, 200, path);
+    for (const path of ['/api/projects/larkspur/console/view', '/api/projects/larkspur/console/view?refresh=wait', '/api/projects/larkspur/console/steer?refresh=none', '/api/projects/larkspur/console/inspect?ref=%2312&refresh=none']) assert.equal((await get(path)).status, 200, path);
     assert.deepEqual(consoleReads, [['view', undefined], ['view', 'wait'], ['steer', 'none'], ['#12', 'none']]);
-    assert.equal((await get('/api/console/view?refresh=never')).status, 422);
+    assert.equal((await get('/api/projects/larkspur/console/view?refresh=never')).status, 422);
   });
 
   const WRITES: Array<[string, unknown]> = [
-    ['/api/console/actions', { ref: '#12', action: 'apply-shaped', expected: 'a'.repeat(64) }],
-    ['/api/console/policy', { kind: 'stop-line', label: 'type:chore', value: 5 }],
-    ['/api/console/stages/shape/pause', {}],
-    ['/api/console/stages/shape/resume', {}],
-    ['/api/console/runs/run_abc123/stop', {}],
-    ['/api/console/runs/run_abc123/redispatch', {}],
-    ['/api/console/cases', { ref: 'PR #12', kind: 'reviewer-detects-bad-candidate', expected: 'defect-reported', words: 'the review names the retry', defectPattern: 'sync.ts' }],
-    ['/api/console/stages/improve/pause', {}],
+    ['/api/projects/larkspur/console/actions', { ref: '#12', action: 'apply-shaped', expected: 'a'.repeat(64) }],
+    ['/api/projects/larkspur/console/policy', { kind: 'stop-line', label: 'type:chore', value: 5 }],
+    ['/api/projects/larkspur/console/stages/shape/pause', {}],
+    ['/api/projects/larkspur/console/stages/shape/resume', {}],
+    ['/api/projects/larkspur/console/runs/run_abc123/stop', {}],
+    ['/api/projects/larkspur/console/runs/run_abc123/redispatch', {}],
+    ['/api/projects/larkspur/console/cases', { ref: 'PR #12', kind: 'reviewer-detects-bad-candidate', expected: 'defect-reported', words: 'the review names the retry', defectPattern: 'sync.ts' }],
+    ['/api/projects/larkspur/console/stages/improve/pause', {}],
   ];
 
   it('refuses every console route without a session, and every console write without the CSRF token', async () => {
     await startConsole();
-    for (const path of ['/api/console/view', '/api/console/steer', '/api/console/inspect?ref=%2312', '/api/console/live']) {
+    for (const path of ['/api/projects/larkspur/console/view', '/api/projects/larkspur/console/steer', '/api/projects/larkspur/console/inspect?ref=%2312']) {
       assert.equal((await request(path)).status, 401, path);
     }
     const current = await session();
@@ -377,28 +491,28 @@ describe('console routes act only through the console command layer', () => {
     await startConsole();
     const current = await session();
     const bad: Array<[string, unknown, number]> = [
-      ['/api/console/actions', { ref: '../12', action: 'apply-shaped' }, 422],
-      ['/api/console/actions', { ref: '#12', action: 'merge-main' }, 422],
-      ['/api/console/actions', { ref: '#12', action: 'apply-shaped' }, 422],
-      ['/api/console/actions', { ref: '#12', action: 'apply-shaped', expected: 'wrong' }, 422],
-      ['/api/console/policy', { kind: 'stop-line', label: 'type:chore | 9', value: 5 }, 422],
-      ['/api/console/policy', { kind: 'tier', stage: 'shape', runtime: 'nope', model: 'm', effort: 'e', fiveHourPercent: 1, weeklyPercent: 1 }, 422],
-      ['/api/console/stages/deploy/pause', {}, 422],
-      ['/api/console/runs/..%2Fx/stop', {}, 404],
-      ['/api/console/cases', { ref: 'PR #12', kind: 'made-up', expected: 'x', words: 'y' }, 422],
+      ['/api/projects/larkspur/console/actions', { ref: '../12', action: 'apply-shaped' }, 422],
+      ['/api/projects/larkspur/console/actions', { ref: '#12', action: 'merge-main' }, 422],
+      ['/api/projects/larkspur/console/actions', { ref: '#12', action: 'apply-shaped' }, 422],
+      ['/api/projects/larkspur/console/actions', { ref: '#12', action: 'apply-shaped', expected: 'wrong' }, 422],
+      ['/api/projects/larkspur/console/policy', { kind: 'stop-line', label: 'type:chore | 9', value: 5 }, 422],
+      ['/api/projects/larkspur/console/policy', { kind: 'tier', stage: 'shape', runtime: 'nope', model: 'm', effort: 'e', fiveHourPercent: 1, weeklyPercent: 1 }, 422],
+      ['/api/projects/larkspur/console/stages/deploy/pause', {}, 422],
+      ['/api/projects/larkspur/console/runs/..%2Fx/stop', {}, 404],
+      ['/api/projects/larkspur/console/cases', { ref: 'PR #12', kind: 'made-up', expected: 'x', words: 'y' }, 422],
     ];
     for (const [path, body, status] of bad) assert.equal((await request(path, mutationInit(current, body))).status, status, path);
-    assert.equal((await request('/api/console/inspect?ref=..%2Fetc', { headers: { Cookie: current.cookie } })).status, 422);
+    assert.equal((await request('/api/projects/larkspur/console/inspect?ref=..%2Fetc', { headers: { Cookie: current.cookie } })).status, 422);
     assert.deepEqual(consoleCalls, []);
   });
 
   it('says how to start the console when no store was named at startup', async () => {
     await startConsole(false);
     const current = await session();
-    const view = await request('/api/console/view', { headers: { Cookie: current.cookie } });
+    const view = await request('/api/projects/larkspur/console/view', { headers: { Cookie: current.cookie } });
     assert.equal(view.status, 404);
     assert.match(JSON.stringify(await view.json()), /agentsys ui --repo <path>/);
-    assert.equal((await request('/api/console/actions', mutationInit(current, { ref: '#1', action: 'apply-shaped', expected: 'a'.repeat(64) }))).status, 404);
+    assert.equal((await request('/api/projects/larkspur/console/actions', mutationInit(current, { ref: '#1', action: 'apply-shaped', expected: 'a'.repeat(64) }))).status, 404);
   });
 
   it('binds a real action to the inspected fingerprint and refuses a changed ticket through HTTP', async () => {
@@ -409,28 +523,28 @@ describe('console routes act only through the console command layer', () => {
     const store = new FileStore(storePath);
     const repo = new GitRepo(fixture.path);
     handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC,
-      console: createConsoleCommands({ target: await consoleTarget(repo, store), store, git: repo, coordinator: fakeCommands(),
-        mergeStage: async () => ({ produced: false, summary: 'not ready' }) }) });
+      feed: feedOf(createConsoleCommands({ target: await consoleTarget(repo, store), store, git: repo, coordinator: fakeCommands(),
+        mergeStage: async () => ({ produced: false, summary: 'not ready' }) })) });
     const current = await session();
-    const inspect = async () => (await (await request('/api/console/inspect?ref=%2312&refresh=wait', { headers: { Cookie: current.cookie } })).json()) as { actionToken: string; evidence: Array<{ text: string; current: boolean }> };
+    const inspect = async () => (await (await request('/api/projects/larkspur/console/inspect?ref=%2312&refresh=wait', { headers: { Cookie: current.cookie } })).json()) as { actionToken: string; evidence: Array<{ text: string; current: boolean }> };
     const first = await inspect();
     assert.match(first.evidence[0]!.text, /the draft/);
     assert.equal(first.evidence[0]!.current, true);
     const file = JSON.parse(readFileSync(storePath, 'utf8')) as { issues: Array<{ body: string }>; writes: unknown[]; failRead?: string };
     file.issues[0]!.body = 'changed';
     writeFileSync(storePath, JSON.stringify(file));
-    const stale = await request('/api/console/actions', mutationInit(current, { ref: '#12', action: 'apply-shaped', expected: first.actionToken }));
+    const stale = await request('/api/projects/larkspur/console/actions', mutationInit(current, { ref: '#12', action: 'apply-shaped', expected: first.actionToken }));
     assert.equal(stale.status, 409);
     assert.match(JSON.stringify(await stale.json()), /Refresh/);
     assert.deepEqual(JSON.parse(readFileSync(storePath, 'utf8') as string).writes, []);
     file.issues[0]!.body = 'initial body';
     file.failRead = 'store offline';
     writeFileSync(storePath, JSON.stringify(file));
-    assert.equal((await request('/api/console/actions', mutationInit(current, { ref: '#12', action: 'apply-shaped', expected: first.actionToken }))).status, 409);
+    assert.equal((await request('/api/projects/larkspur/console/actions', mutationInit(current, { ref: '#12', action: 'apply-shaped', expected: first.actionToken }))).status, 409);
     delete file.failRead;
     writeFileSync(storePath, JSON.stringify(file));
     const fresh = await inspect();
-    const result = await request('/api/console/actions', mutationInit(current, { ref: '#12', action: 'apply-shaped', expected: fresh.actionToken }));
+    const result = await request('/api/projects/larkspur/console/actions', mutationInit(current, { ref: '#12', action: 'apply-shaped', expected: fresh.actionToken }));
     assert.equal(result.status, 200);
     assert.match(JSON.stringify(await result.json()), /labeled #12 shaped/);
     assert.equal(JSON.parse(readFileSync(storePath, 'utf8') as string).writes.length, 1);
@@ -445,7 +559,7 @@ describe('console routes act only through the console command layer', () => {
       await startConsole();
       const current = await session();
       const bodies: string[] = [];
-      for (const path of ['/api/session', '/api/console/view', '/api/console/steer', '/api/console/inspect?ref=%2312', '/api/overview', '/api/status']) {
+      for (const path of ['/api/session', '/api/projects/larkspur/console/view', '/api/projects/larkspur/console/steer', '/api/projects/larkspur/console/inspect?ref=%2312', '/api/overview', '/api/status']) {
         bodies.push(await (await request(path, { headers: { Cookie: current.cookie } })).text());
       }
       for (const [path, body] of WRITES) bodies.push(await (await request(path, mutationInit(current, body))).text());

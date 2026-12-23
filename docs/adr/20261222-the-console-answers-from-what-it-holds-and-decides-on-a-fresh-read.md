@@ -51,10 +51,10 @@ refuses it. The console still keeps nothing on disk but the last snapshot.
 partly — `src/console/reader.test.ts` "waits for a read before acting on a token from saved data,
 and refuses a changed item" and "shows the saved board while the store is still being read, first
 without the records, and derives nothing from it"; `src/console/closed.test.ts` "are read in full
-only when new or changed since the last good snapshot"; `ui-tests/console-acting.spec.ts` "an inbox
-action carries the token of the row that was clicked, and a row that changed is refused and read
-again"; `ui-tests/console-saved.spec.ts` holds that a saved board offers no decision. Stays
-judgment: that a new kind of decision goes through a fresh read.
+only when new or changed since the last good snapshot"; `ui-tests/console-acting.spec.ts` "a click
+carries the token of what is on screen: a changed item is refused, read again and then acted on";
+`ui-tests/console-saved.spec.ts` holds that a saved board offers no decision. Stays judgment: that a
+new kind of decision goes through a fresh read.
 
 ## Source
 - Session: an unattended run on 2026-12-22, asked to make the console open at once.

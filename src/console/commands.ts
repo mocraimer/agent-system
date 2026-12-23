@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import type { Actor } from '../core/authority.js';
 import { assertOperator } from '../core/authority.js';
 import { reviewSummary } from '../loop/review-comment.js';
+import { CommandInputError, StopSentError } from '../commands.js';
 import type { CoordinatorCommands, DispatchCommandResult, RunStopResult } from '../commands.js';
-import { attemptEvidencePins, listRuns } from '../core/run.js';
+import { attemptEvidencePins, getRun, listRuns } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { isolatedWorktreeDir } from '../loop/context.js';
 import { listScorecards } from '../eval/scorecard.js';
@@ -12,19 +13,20 @@ import type { Comment, Store } from '../loop/github.js';
 import type { IssueFact } from './snapshot.js';
 import {
   carries, loopComment, loopText, loopTexts, loopWords, markerAt, newestReview, openingOf, parseFaultMarker, parseReviewMarkers, reviewMatchesBody, shapeFingerprint, wholeBody,
-  ticketOf,
+  ticketOf, isBookkeeping, isClaimText, SHAPE_QUESTIONS_MARKER, withoutMarkers,
 } from '../loop/markers.js';
 import type { LoopText } from '../loop/markers.js';
 import { promptDigest } from '../loop/prompts.js';
 import { freezeIncidentCase } from '../eval/cases.js';
 import type { EvalCase } from '../eval/oracle.js';
-import { loopDir } from '../loop/pass.js';
+import { loopDir, StageRefusal } from '../loop/pass.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { parseStoreConfig, resolveStopLine, STORE_CONFIG_PATH } from '../loop/policy.js';
 import type { TrustRow } from '../loop/trust.js';
 import { trustReport } from '../loop/trust.js';
 import { isPassStage, PASS_STAGES } from '../loop/types.js';
 import type { ActResult } from '../loop/types.js';
+import { leftOut } from './facts.js';
 import type { ActionKind, Board, BoardItem } from './facts.js';
 import { setPaused } from './pauses.js';
 import type { Pauses } from './pauses.js';
@@ -54,6 +56,16 @@ export class ConsoleRefusal extends Error {
   override readonly name = 'ConsoleRefusal';
 }
 
+/** A write broke off under way: nobody may say that nothing changed. Told apart by name, which crosses the worker thread. */
+export class OutcomeUnknown extends Error {
+  override readonly name = 'OutcomeUnknown';
+}
+
+const said = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const unknown = (err: unknown): OutcomeUnknown => new OutcomeUnknown(said(err));
+/** For a second write that fails: says what the first one did, so it is not done twice. */
+const after = (done: string) => (err: unknown): never => { throw new OutcomeUnknown(`${done}: ${said(err)}`); };
+
 export interface ConsoleDeps {
   target: ConsoleTarget;
   /** Writes to the target store. */
@@ -63,6 +75,8 @@ export interface ConsoleDeps {
   coordinator: CoordinatorCommands;
   /** Run the loop's merge-dev stage for one pull request, with the stage's own conditions. */
   mergeStage(ref: string): Promise<ActResult>;
+  /** The runs and scorecards, where one process reads them for several stores. */
+  records?(): Promise<Records>;
 }
 
 export interface PolicyRow {
@@ -99,6 +113,11 @@ export interface InspectView {
     prompt?: { template: string; digest: string; short: string };
   }>;
   review?: { commentId: number; marker: string; text: string };
+  /** For ask `answer`: the shape review's questions, or what was written with the escalation. */
+  question?: { text: string; at: string };
+  /** For a fault notice the loop opened: what it says. */
+  fault?: { text: string };
+  /** `text` is for reading: the loop's hidden markers are taken out. */
   evidence: Array<{ kind: 'proposal' | 'assessment' | 'review'; text: string; commentId: number; createdAt: string; current: boolean | null; fingerprint?: string; head?: string }>;
   itemAge?: string;
   /** Token binds an offered action to the exact facts displayed in Inspect. */
@@ -144,7 +163,19 @@ export interface ReadOptions {
   refresh?: Refresh;
 }
 
+/** What the live picture needs of one store besides the records its process reads itself. */
+export interface ProjectFacts {
+  freshness: Freshness;
+  /** Absent until something was read or saved. */
+  board?: Board;
+  policy?: LoopPolicy;
+  /** The open pull requests from the improve stage's own branches. */
+  proposals: Array<{ number: number; title: string; headRefName: string; createdAt?: string }>;
+}
+
 export interface ConsoleCommands {
+  /** What the live picture is built from. Never waits for a read unless asked to. */
+  facts(options?: ReadOptions): Promise<ProjectFacts>;
   /** Read the records and the store ahead of the first request. */
   start(): void;
   /** How fresh an answer would be: nothing is read, so a page can poll it. */
@@ -266,6 +297,20 @@ type Inputs = BoardInputs & { proposals: Proposal[] };
 
 export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
   const { target } = deps;
+  const readAll = deps.records ?? consoleRecords;
+  /**
+   * For what is only shown: a failed read of the records costs neither the store read nor the board,
+   * which go on the last good one, its runs marked old. An answer a person acts on uses `readAll`.
+   */
+  let lastGood: Records = { runs: [], scorecards: [] };
+  const lastKnown = (): Records => ({ ...lastGood, stale: lastGood.runs.map((r) => r.id) });
+  const readShown = async (): Promise<Records> => {
+    try {
+      return lastGood = await readAll();
+    } catch {
+      return lastKnown();
+    }
+  };
   const live = liveReads(deps);
   /** Items asked about, so a later read still carries the closed ones among them. */
   const asked = { issues: new Set<number>(), pulls: new Set<number>() };
@@ -275,7 +320,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return inputs && { ...inputs, proposals: await proposalsOf(target, inputs.read, false) };
     },
     async load() {
-      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] });
+      const inputs = await loadInputs(target, { issues: [...asked.issues], pulls: [...asked.pulls] }, readShown);
       return { ...inputs, proposals: await proposalsOf(target, inputs.read, !inputs.read.stale) };
     },
   });
@@ -285,7 +330,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
   let recordsFailed = false;
   let firstRecords: Promise<void> | undefined;
   const readRecords = (): Promise<void> => {
-    firstRecords ??= consoleRecords().then(
+    firstRecords ??= readAll().then(
       () => { recordsRead = true; reader.moved(); },
       (err: unknown) => { firstRecords = undefined; recordsFailed = true; reader.moved(); throw err; },
     );
@@ -306,7 +351,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     if (needRecords || refresh === 'wait' || recordsFailed) await reading;
     else void reading.catch(() => undefined);
     const known = recordsRead;
-    const records = known ? await consoleRecords() : { runs: [], scorecards: [] };
+    const records = known ? await readAll() : { runs: [], scorecards: [] };
     const read = boardOf(target, inputs, records, fresh.saved);
     const state = { ...fresh, ...(known ? {} : { readingRecords: true }) };
     return { ...read, board: { ...read.board, freshness: state }, proposals: inputs.proposals, records, freshness: state };
@@ -316,7 +361,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     const inputs = await reader.refresh();
     if (inputs.fetchError !== undefined) throw inputs.fetchError;
     await readRecords();
-    const records = await consoleRecords();
+    const records = await readAll();
     return { ...boardOf(target, inputs, records), records };
   };
 
@@ -330,6 +375,18 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     return { item, read: r };
   };
 
+  /**
+   * Runs are files every repository shares, so this console acts only on one it shows as its own:
+   * one that names this repository, or names none and is linked by a scorecard of this repository.
+   */
+  const ownRun = async (runId: string): Promise<void> => {
+    const run = getRun(runId);
+    // There is no such run: the command says so.
+    if (!run) return;
+    const own = run.repo === undefined ? cardsOfRepo(await readAll(), target.slug).some((c) => c.runIds.includes(runId)) : run.repo === target.slug;
+    if (!own) throw new ConsoleRefusal(`${runId} is not a run of ${target.slug}; no action was taken.`);
+  };
+
   /** The item among these facts, open on the board or closed in the snapshot. */
   const itemIn = (r: BoardRead & { records: Records }, ref: string): BoardItem | undefined => {
     const open = r.board.items.find((i) => i.ref === ref);
@@ -340,7 +397,8 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     if (!closed) return undefined;
     const because = 'mergedAt' in closed && closed.mergedAt ? `merged ${closed.mergedAt}${closed.mergedBy ? ` by ${closed.mergedBy}` : ''}` : 'closed';
     const cards = cardsOfRepo(r.records, deps.target.slug).filter((c) => c.loop?.item === ref).map((c) => c.id);
-    return { ref, kind: pull ? 'pull' : 'issue', number: n, title: closed.title, column: 'not in play', because, cards, url: `https://github.com/${deps.target.slug}/${pull ? 'pull' : 'issues'}/${n}` };
+    const by = { ...(closed.author !== undefined ? { author: closed.author } : {}), ...('headRefName' in closed ? { sameRepo: closed.sameRepo === true } : {}) };
+    return { ref, kind: pull ? 'pull' : 'issue', number: n, title: closed.title, column: 'not in play', because, ...(leftOut(by, r.snapshot?.account, r.policy) ? { leftOut: true } : {}), cards, url: `https://github.com/${deps.target.slug}/${pull ? 'pull' : 'issues'}/${n}` };
   };
   const ask = (ref: string): void => {
     const n = numberOf(ref);
@@ -371,6 +429,32 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
     },
 
     freshness: () => freshness(),
+
+    async facts(options = {}) {
+      if (options.refresh === 'wait') await reader.refresh().catch(() => undefined);
+      else if (options.refresh === 'behind') reader.behind();
+      const held = await reader.peek();
+      if (!held) return { freshness: freshness(), proposals: [] };
+      // No store read has ever succeeded, saved or fresh: a board built on none would count zero.
+      if (!held.inputs.read.snapshot) return { freshness: held.freshness, policy: held.inputs.policy, proposals: [] };
+      // The board goes without the records until their first read ends, which moves the revision.
+      const reading = readRecords();
+      if (recordsFailed) await reading.catch(() => undefined);
+      else void reading.catch(() => undefined);
+      const records = recordsRead ? await readShown() : lastKnown();
+      // A read that fell back hands out another object than the one it keeps.
+      const known = recordsRead && records === lastGood;
+      // The live picture says which loop file cannot be read; the board is drawn without it.
+      const { board, policy } = boardOf(target, held.inputs, records, held.freshness.saved, true);
+      return {
+        freshness: { ...held.freshness, ...(known ? {} : { readingRecords: true }) },
+        board,
+        policy,
+        proposals: (held.inputs.read.snapshot?.pulls ?? [])
+          .filter((p) => p.sameRepo && p.baseRefName === deps.target.base && p.headRefName.startsWith('improve/'))
+          .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName, ...(p.createdAt ? { createdAt: p.createdAt } : {}) })),
+      };
+    },
 
     async view(options = {}) {
       const r = await answer(options.refresh ?? 'behind', false);
@@ -418,10 +502,11 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
           review: {
             commentId: reviewComment.id,
             marker: `findings=${marker.findings} independent=${marker.independent ? 'yes' : 'no'} sha=${marker.sha.slice(0, 8)}${marker.reviewer ? ` reviewer=${marker.reviewer}` : ''}`,
-            text: reviewSummary(reviewComment.body).slice(0, 20_000),
+            text: withoutMarkers(reviewSummary(reviewComment.body)).slice(0, 20_000),
           },
         } : {}),
-        evidence,
+        evidence: evidence.map((entry) => ({ ...entry, text: withoutMarkers(entry.text) })),
+        ...waitingText(item, r),
         ...itemAge(item, r),
         ...(!r.board.stale && r.snapshot && item.action ? { actionToken: actionToken(item, r) } : {}),
         attempts: runs,
@@ -483,10 +568,22 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
         if (!current) throw new ConsoleRefusal('No current assessment names this ticket. Refresh Inspect and read the current queue verdict before granting auto; no action was taken.');
       }
       const n = numberOf(item.ref);
-      const did = await perform(deps, actor, item, input, n);
+      let did: string;
+      try {
+        did = await perform(deps, actor, item, input, n);
+      } catch (err) {
+        // Both are said before any write: the console's own refusal, and a stage that did not act.
+        if (err instanceof ConsoleRefusal || err instanceof StageRefusal) throw err;
+        throw unknown(err);
+      }
       // The verdict is recorded after the act it accompanies succeeded, so a refused
       // act never leaves a verdict about work the operator did not act on.
-      const verdict = input.verdict ? deps.coordinator.feedbackRecord(actor, input.verdict.cardId, { verdict: input.verdict.verdict, reason: input.verdict.reason }) : undefined;
+      let verdict: Scorecard | undefined;
+      try {
+        verdict = input.verdict ? deps.coordinator.feedbackRecord(actor, input.verdict.cardId, { verdict: input.verdict.verdict, reason: input.verdict.reason }) : undefined;
+      } catch (err) {
+        after(`The action was done (${did}), but your verdict was not recorded`)(err);
+      }
       return { ref: item.ref, action: input.action, did, buildIdentity: deps.coordinator.version().identity,
         ...(verdict && input.verdict ? { verdict: { cardId: verdict.id, verdict: input.verdict.verdict } } : {}) };
     },
@@ -505,8 +602,16 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return setPaused(deps.target.slug, stage, paused, actor.id);
     },
 
-    stopRun: (actor, runId) => deps.coordinator.runStop(actor, runId),
-    redispatchRun: (actor, runId) => deps.coordinator.runRedispatch(actor, runId),
+    async stopRun(actor, runId) {
+      await ownRun(runId);
+      try {
+        return await deps.coordinator.runStop(actor, runId);
+      } catch (err) {
+        if (err instanceof CommandInputError && !(err instanceof StopSentError)) throw err;
+        throw unknown(err);
+      }
+    },
+    redispatchRun: async (actor, runId) => { await ownRun(runId); return deps.coordinator.runRedispatch(actor, runId); },
 
     async freezeCase(actor, input) {
       assertOperator(actor);
@@ -520,6 +625,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       }
       const { item, read: r } = selected;
       if (r.board.stale || !r.snapshot) throw new ConsoleRefusal('The store could not be read. Refresh Inspect before freezing this case.');
+      if (item.leftOut) throw new ConsoleRefusal(`${item.ref} was not opened by the loop's account, and this loop works on nothing else. No case was frozen.`);
       const pins = pinsFor(item, r, deps.target.slug, input.defectPattern, input.runId);
       const { suite, caseId } = freezeIncidentCase({ kind: input.kind, expected: input.expected, words: input.words, subject: item.ref, pins, by: actor.id });
       return { version: suite.version, caseId, oracleDigest: suite.oracleDigest, cases: suite.cases.length, pins };
@@ -626,6 +732,35 @@ function evidenceFor(item: BoardItem, read: BoardRead): InspectView['evidence'] 
       ...(fingerprint ? { fingerprint } : {}) };
   }) : [];
   return [...proposal, ...assessment];
+}
+
+/** A comment this near the `escalated` label was written with it. */
+const WITH_LABEL = { before: 10 * 60_000, after: 5 * 60_000 };
+
+/**
+ * The text a waiting item is about, from what the loop's account wrote and nobody else's. An
+ * escalation has no marker of its own, so it is the newest comment written around the label;
+ * with none there, nothing is offered as one.
+ */
+function waitingText(item: BoardItem, read: BoardRead): Pick<InspectView, 'question' | 'fault'> {
+  if (item.kind !== 'issue' || read.board.stale) return {};
+  const issue = read.snapshot?.issues.find((i) => i.number === item.number);
+  if (!issue) return {};
+  const account = read.snapshot!.account;
+  if (item.ask === 'read-fault') {
+    const own = loopText(issue, account);
+    return own ? { fault: { text: withoutMarkers(own.body) } } : {};
+  }
+  if (item.ask !== 'answer') return {};
+  const comments = loopTexts(issue.comments, account);
+  const labelled = Date.parse(item.since ?? '');
+  const found = issue.labels.includes('escalated')
+    ? comments.filter((c) => {
+      const after = Date.parse(c.createdAt) - labelled;
+      return after >= -WITH_LABEL.before && after <= WITH_LABEL.after && !isClaimText(c, read.rules) && !isBookkeeping(c);
+    }).at(-1)
+    : comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).at(-1);
+  return found ? { question: { text: withoutMarkers(found.body).slice(0, 20_000), at: found.createdAt } } : {};
 }
 
 /** A marked comment is evidence, not an instruction. Check the target repo's queue decision
@@ -781,13 +916,13 @@ async function perform(deps: ConsoleDeps, actor: Actor, item: BoardItem, input: 
     }
     case 'dismiss-fault':
       await store.createComment(n, loopComment({ text: `Read and dismissed by ${actor.id} from the agentsys console.` }));
-      await store.closeIssue(n, 'completed');
+      await store.closeIssue(n, 'completed').catch(after(`The dismissal note was posted on #${n}, but closing it was not confirmed`));
       return `closed fault issue #${n}`;
     case 'answer-escalation': {
       const text = input.text?.trim();
       if (!text) throw new ConsoleRefusal('An answer to an escalation needs its text.');
       await store.createComment(n, loopComment({ text: `${text}\n\n— ${actor.id}, answering the escalation from the agentsys console.` }));
-      await store.removeOperatorLabel(n, 'escalated');
+      await store.removeOperatorLabel(n, 'escalated').catch(after(`The answer was posted on #${n}, but removing \`escalated\` was not confirmed`));
       return `answered #${n} and removed \`escalated\``;
     }
     case 'open':

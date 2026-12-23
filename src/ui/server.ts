@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import type { Socket } from 'node:net';
@@ -19,7 +19,9 @@ import {
   type DispatchTaskInput,
   type EvaluationViewName,
 } from '../commands.js';
+import { viewableEvidence } from '../console/feed.js';
 import type { ConsoleCommands } from '../console/commands.js';
+import type { HistoryPicture, ImprovePicture, LiveAnswer, RunDetail } from '../console/live.js';
 import type { Refresh } from '../console/reader.js';
 import type { PolicyChange } from '../console/steer.js';
 import { isPassStage } from '../loop/types.js';
@@ -28,7 +30,6 @@ const HOST = '127.0.0.1';
 const DEFAULT_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_EVIDENCE_BYTES = 2 * 1024 * 1024;
-const TEXT_CONTENT_TYPES = new Set(['.json', '.jsonl', '.log', '.txt', '.md', '.csv']);
 type RuntimeId = (typeof RUNTIMES)[number];
 type ActionId = (typeof VALID_ACTIONS)[number];
 type UsageEstimate = DispatchTaskInput['estimate'];
@@ -45,8 +46,27 @@ export interface UiServerOptions {
   staticDir?: string;
   /** Test-only static override. */
   staticFiles?: Partial<Record<'/' | '/index.html' | '/app.js' | '/styles.css', string>>;
-  /** The operator console over one target store, named at startup; absent, the console routes say how to start it. */
-  console?: ConsoleCommands;
+  /** The operator console over the projects named at startup; the server starts it and closes it. */
+  feed?: ConsoleFeed;
+}
+
+type Awaitable<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => R | Promise<Awaited<R>> : T[K] };
+
+/** What the routes ask of one project: its console commands, here or in another thread. */
+export type ProjectRoutes = Awaitable<Omit<ConsoleCommands, 'start' | 'facts'>>;
+
+/** What the server asks of the projects (`console/feed.ts`). An id only selects among those known at startup. */
+export interface ConsoleFeed {
+  readonly size: number;
+  project(id: string): { console: ProjectRoutes } | undefined;
+  live(since?: string): LiveAnswer;
+  history(hours: number): Promise<HistoryPicture>;
+  improve(): Promise<ImprovePicture>;
+  run(id: string, runId: string): Promise<RunDetail | undefined>;
+  /** An action went through this project: its store is read again. */
+  acted(id: string): Promise<void>;
+  start(): void;
+  close(): Promise<void>;
 }
 
 export interface UiServerHandle {
@@ -106,7 +126,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
     if (!server.listening) res.setHeader('Connection', 'close');
     void handleRequest({ req, res, url: parseRequestUrl(req, boundPort) }, {
       commands,
-      ...(options.console ? { console: options.console } : {}),
+      ...(options.feed ? { feed: options.feed } : {}),
       operator,
       repoRoots,
       sessions,
@@ -135,8 +155,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('The UI server did not expose a TCP address.');
   boundPort = address.port;
-  // Read now, so the store is on its way before a browser asks for it.
-  options.console?.start();
+  options.feed?.start();
 
   const url = `http://${HOST}:${boundPort}/#bootstrap=${bootstrapToken}`;
   return {
@@ -150,18 +169,19 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         server.close((err) => err ? reject(err) : resolveClose());
         for (const socket of unused) socket.destroy();
       });
+      await options.feed?.close();
     },
   };
 }
 
 interface HandlerOptions {
   commands: CoordinatorCommands;
-  console?: ConsoleCommands;
+  feed?: ConsoleFeed;
   operator: string | undefined;
   repoRoots: string[];
   sessions: Map<string, Session>;
   operations: Map<string, Operation>;
-  staticFiles: Record<string, { body: string; type: string }>;
+  staticFiles: Map<string, StaticFile>;
   bootstrapToken: string;
   getBootstrapUsed(): boolean;
   consumeBootstrap(): void;
@@ -177,7 +197,7 @@ async function handleRequest(ctx: RequestContext, options: HandlerOptions): Prom
     return;
   }
 
-  const staticFile = options.staticFiles[ctx.url.pathname];
+  const staticFile = options.staticFiles.get(ctx.url.pathname);
   if (ctx.req.method === 'GET' && staticFile !== undefined) {
     sendText(ctx.res, 200, staticFile.type, staticFile.body, true);
     return;
@@ -247,10 +267,7 @@ async function handleRequest(ctx: RequestContext, options: HandlerOptions): Prom
     sendJson(ctx.res, 200, options.commands.version());
     return;
   }
-  if (ctx.url.pathname.startsWith('/api/console/') && ctx.req.method === 'GET') {
-    await consoleRead(ctx, options);
-    return;
-  }
+  if (ctx.req.method === 'GET' && await feedRead(ctx, options)) return;
   if (ctx.url.pathname === '/api/operations' && ctx.req.method === 'GET') {
     sendJson(ctx.res, 200, { operations: [...options.operations.values()].map(publicOperation) });
     return;
@@ -326,23 +343,57 @@ async function overview(ctx: RequestContext, options: HandlerOptions): Promise<v
   });
 }
 
-async function consoleRead(ctx: RequestContext, options: HandlerOptions): Promise<void> {
-  const target = requireConsole(options);
+const HISTORY_HOURS = [3, 12, 72, 336];
+const PROJECT_PATH = /^\/api\/projects\/([a-z0-9-]{1,100})\/(.+)$/;
+
+/** The picture, the deeper views and each project's console; false for a path that is none of them. */
+async function feedRead(ctx: RequestContext, options: HandlerOptions): Promise<boolean> {
   const path = ctx.url.pathname;
-  if (path === '/api/console/live') return sendJson(ctx.res, 200, target.freshness());
-  const how = readOptions(ctx.url.searchParams.get('refresh'));
-  if (path === '/api/console/view') return sendJson(ctx.res, 200, await target.view(how));
-  if (path === '/api/console/steer') return sendJson(ctx.res, 200, await target.steer(how));
-  if (path === '/api/console/inspect') {
-    const ref = itemRef(ctx.url.searchParams.get('ref'));
-    try {
-      return sendJson(ctx.res, 200, await target.inspect(ref, how));
-    } catch (err) {
-      throw new HttpError(404, 'not-found', err instanceof Error ? err.message : String(err));
+  const send = (body: unknown): true => { sendJson(ctx.res, 200, body); return true; };
+  if (path === '/api/live') {
+    const since = ctx.url.searchParams.get('since');
+    return send(requireFeed(options).live(since && since.length <= 64 ? since : undefined));
+  }
+  if (path === '/api/history') {
+    const feed = requireFeed(options);
+    const hours = Number(ctx.url.searchParams.get('hours'));
+    if (!HISTORY_HOURS.includes(hours)) throw new HttpError(422, 'invalid-hours', `hours must be ${HISTORY_HOURS.join(', ')}.`);
+    return send(await feed.history(hours));
+  }
+  if (path === '/api/improve') return send(await requireFeed(options).improve());
+
+  const match = PROJECT_PATH.exec(path);
+  if (!match) return false;
+  const [, id, rest] = match as unknown as [string, string, string];
+  const target = requireProject(options, id);
+  const run = /^runs\/(run_[a-z0-9_]+)$/.exec(rest);
+  if (run) {
+    const detail = await requireFeed(options).run(id, run[1]!);
+    if (!detail) throw new HttpError(404, 'not-found', 'No such run in this project.');
+    return send(detail);
+  }
+  try {
+    const how = readOptions(ctx.url.searchParams.get('refresh'));
+    if (rest === 'console/view') return send(await target.view(how));
+    if (rest === 'console/steer') return send(await target.steer(how));
+    if (rest === 'console/inspect') {
+      const ref = itemRef(ctx.url.searchParams.get('ref'));
+      try {
+        return send(await target.inspect(ref, how));
+      } catch (err) {
+        if (isUnavailable(err)) throw err;
+        throw new HttpError(404, 'not-found', err instanceof Error ? err.message : String(err));
+      }
     }
+  } catch (err) {
+    if (isUnavailable(err)) throw new HttpError(503, 'project-unavailable', err.message);
+    throw err;
   }
   throw new HttpError(404, 'not-found', 'No such console view.');
 }
+
+/** The project's thread is not there to answer (`console/projects.ts`). */
+const isUnavailable = (err: unknown): err is Error => err instanceof Error && err.name === 'ProjectUnavailable';
 
 function readOptions(refresh: string | null): { refresh?: Refresh } {
   if (refresh === null) return {};
@@ -350,48 +401,66 @@ function readOptions(refresh: string | null): { refresh?: Refresh } {
   return { refresh };
 }
 
-function requireConsole(options: HandlerOptions): ConsoleCommands {
-  if (!options.console) throw new HttpError(404, 'console-not-configured', 'The console needs a target store: start the UI with `agentsys ui --repo <path>`.');
-  return options.console;
+const NO_PROJECT = 'The console needs a target store: start the UI with `agentsys ui --repo <path>`.';
+
+function requireFeed(options: HandlerOptions): ConsoleFeed {
+  if (!options.feed) throw new HttpError(404, 'console-not-configured', NO_PROJECT);
+  return options.feed;
 }
 
-/** Console writes: the browser names an item or a stage or a run, never who acts or where. */
+/** An unknown id is refused; it never falls back to another project. */
+function requireProject(options: HandlerOptions, id: string): ProjectRoutes {
+  const feed = requireFeed(options);
+  const project = feed.project(id);
+  if (project) return project.console;
+  if (feed.size === 0) throw new HttpError(404, 'console-not-configured', NO_PROJECT);
+  throw new HttpError(404, 'unknown-project', 'No such project in this console.');
+}
+
+/** Console writes: the browser names a project, an item, a stage or a run, never who acts or where. */
 async function consoleMutation(ctx: RequestContext, options: HandlerOptions, body: JsonObject, actor: OperatorActor): Promise<boolean> {
-  const path = ctx.url.pathname;
-  if (!path.startsWith('/api/console/')) return false;
-  const target = requireConsole(options);
+  const match = PROJECT_PATH.exec(ctx.url.pathname);
+  if (!match || !match[2]!.startsWith('console/')) return false;
+  const id = match[1]!;
+  const path = match[2]!.slice('console'.length);
+  const target = requireProject(options, id);
+  const feed = requireFeed(options);
   for (const key of ['repo', 'repoPath', 'path', 'target']) {
     if (key in body) throw new HttpError(400, 'target-not-accepted', 'The console acts on the store it was started for; the browser cannot name another.');
   }
-  if (path === '/api/console/actions') {
+  const reread = (): void => { void feed.acted(id); };
+  /** A refusal is followed by a read too: what was refused is often that something moved. */
+  const send = async <T>(action: () => T | Promise<T>): Promise<true> => {
+    try {
+      await sendMutation(ctx.res, action);
+    } finally {
+      reread();
+    }
+    return true;
+  };
+  if (path === '/actions') {
     const input = consoleActionInput(body);
-    await sendMutation(ctx.res, () => target.act(actor, input));
-    return true;
+    return send(() => target.act(actor, input));
   }
-  if (path === '/api/console/policy') {
+  if (path === '/policy') {
     const change = policyChangeInput(body);
-    await sendMutation(ctx.res, () => target.propose(actor, change));
-    return true;
+    return send(() => target.propose(actor, change));
   }
-  if (path === '/api/console/cases') {
+  if (path === '/cases') {
     const input = freezeCaseInput(body);
-    await sendMutation(ctx.res, () => target.freezeCase(actor, input));
-    return true;
+    return send(() => target.freezeCase(actor, input));
   }
-  const stageMatch = /^\/api\/console\/stages\/([a-z]+)\/(pause|resume)$/.exec(path);
+  const stageMatch = /^\/stages\/([a-z]+)\/(pause|resume)$/.exec(path);
   if (stageMatch) {
     if (!isPassStage(stageMatch[1]!)) throw new HttpError(422, 'invalid-stage', 'No such stage.');
-    await sendMutation(ctx.res, () => target.pause(actor, stageMatch[1]!, stageMatch[2] === 'pause'));
-    return true;
+    return send(() => target.pause(actor, stageMatch[1]!, stageMatch[2] === 'pause'));
   }
-  const runMatch = /^\/api\/console\/runs\/(run_[a-z0-9]+)\/(stop|redispatch)$/.exec(path);
+  const runMatch = /^\/runs\/(run_[a-z0-9]+)\/(stop|redispatch)$/.exec(path);
   if (runMatch) {
     const runId = runMatch[1]!;
-    if (runMatch[2] === 'stop') {
-      await sendMutation(ctx.res, () => target.stopRun(actor, runId));
-      return true;
-    }
-    const operation = startOperation(options.operations, 'dispatch', undefined, () => target.redispatchRun(actor, runId));
+    if (runMatch[2] === 'stop') return send(() => target.stopRun(actor, runId));
+    const operation = startOperation(options.operations, 'dispatch', undefined,
+      async () => { try { return await target.redispatchRun(actor, runId); } finally { reread(); } });
     sendJson(ctx.res, 202, publicOperation(operation));
     return true;
   }
@@ -534,6 +603,9 @@ async function sendMutation<T>(res: ServerResponse, action: () => T | Promise<T>
     sendJson(res, 200, { ok: true, data: await action() });
   } catch (err) {
     if (err instanceof HttpError) throw err;
+    if (isUnavailable(err)) throw new HttpError(503, 'project-unavailable', err.message);
+    // By name, as it crosses from the project's thread (`console/commands.ts`).
+    if (err instanceof Error && err.name === 'OutcomeUnknown') throw new HttpError(502, 'outcome-unknown', err.message);
     throw new HttpError(409, 'mutation-refused', err instanceof Error ? err.message : String(err));
   }
 }
@@ -554,7 +626,7 @@ async function evidenceRoute(
     const entries = await readdir(rootReal, { withFileTypes: true });
     const files = [];
     for (const entry of entries) {
-      if (!entry.isFile() || !safeEvidenceName(entry.name)) continue;
+      if (!entry.isFile() || !viewableEvidence(entry.name)) continue;
       const filePath = join(rootReal, entry.name);
       const info = await lstat(filePath);
       if (info.isSymbolicLink()) continue;
@@ -566,7 +638,7 @@ async function evidenceRoute(
     throw new HttpError(400, 'invalid-evidence-path', 'Evidence paths must name one file in the run directory.');
   }
   const name = decodeURIComponent(relativeName);
-  if (!safeEvidenceName(name)) throw new HttpError(400, 'invalid-evidence-path', 'That evidence file type is not viewable.');
+  if (!viewableEvidence(name)) throw new HttpError(400, 'invalid-evidence-path', 'That evidence file type is not viewable.');
   const filePath = join(rootReal, name);
   const fileReal = await safeRealpath(filePath);
   if (!fileReal || !isWithin(rootReal, fileReal)) throw new HttpError(404, 'not-found', 'No such evidence file.');
@@ -918,11 +990,6 @@ function isWithin(root: string, candidate: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel));
 }
 
-function safeEvidenceName(name: string): boolean {
-  const ext = name.slice(name.lastIndexOf('.')).toLowerCase();
-  return /^[\w.-]+$/.test(name) && TEXT_CONTENT_TYPES.has(ext);
-}
-
 function parseCookies(header: string | undefined): Record<string, string> {
   const cookies: Record<string, string> = {};
   for (const part of (header ?? '').split(';')) {
@@ -952,7 +1019,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extra: Rec
   res.end(payload);
 }
 
-function sendText(res: ServerResponse, status: number, type: string, body: string, cacheable: boolean): void {
+function sendText(res: ServerResponse, status: number, type: string, body: string | Buffer, cacheable: boolean): void {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': cacheable ? 'no-cache' : 'no-store' });
   res.end(body);
 }
@@ -985,24 +1052,36 @@ function boundedNumber(value: unknown, key: string, min: number, max: number): n
 function requiredEstimateBasis(value: unknown): UsageEstimate['basis'] { if (typeof value !== 'string' || !(ESTIMATE_BASES as readonly string[]).includes(value)) throw new HttpError(422, 'invalid-estimate-basis', 'estimate basis is invalid.'); return value as UsageEstimate['basis']; }
 function safeId(value: string, pattern: RegExp): string { if (!pattern.test(value)) throw new HttpError(422, 'invalid-id', 'The identifier is invalid.'); return value; }
 function optionalParams(params: URLSearchParams, names: string[]): Record<string, string> { const result: Record<string, string> = {}; for (const name of names) { const value = params.get(name); if (value !== null) result[name] = value; } return result; }
-async function loadStaticFiles(staticDir: string, overrides: UiServerOptions['staticFiles']): Promise<Record<string, { body: string; type: string }>> {
-  const files: Record<string, { body: string; type: string }> = {};
-  for (const [route, filename, type] of [
-    ['/', 'index.html', 'text/html; charset=utf-8'],
-    ['/index.html', 'index.html', 'text/html; charset=utf-8'],
-    ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
-    ['/styles.css', 'styles.css', 'text/css; charset=utf-8'],
-  ] as const) {
-    const override = overrides?.[route];
-    files[route] = { body: override ?? await readFile(join(staticDir, filename), 'utf8'), type };
+interface StaticFile {
+  body: string | Buffer;
+  type: string;
+}
+
+const STATIC_TYPES = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.woff2', 'font/woff2'],
+  ['.txt', 'text/plain; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
+]);
+
+/** Every file of the build's public folder, listed once: a request is answered by exact name or not at all. */
+async function loadStaticFiles(staticDir: string, overrides: UiServerOptions['staticFiles']): Promise<Map<string, StaticFile>> {
+  const files = new Map<string, StaticFile>();
+  for (const entry of await readdir(staticDir, { recursive: true, withFileTypes: true })) {
+    const type = STATIC_TYPES.get(extname(entry.name));
+    // A symbolic link is not a file here, so nothing outside the folder can be served through one.
+    if (!type || !entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    files.set(`/${relative(staticDir, path).split(sep).join('/')}`, { body: await readFile(path), type });
   }
   for (const [route, body] of Object.entries(overrides ?? {})) {
-    if (typeof body !== 'string') continue;
-    files[route] = {
-      body,
-      type: route.endsWith('.js') ? 'text/javascript; charset=utf-8' : route.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/html; charset=utf-8',
-    };
+    if (typeof body === 'string') files.set(route, { body, type: STATIC_TYPES.get(extname(route)) ?? STATIC_TYPES.get('.html')! });
   }
+  const index = files.get('/') ?? files.get('/index.html');
+  if (!index) throw new Error(`${staticDir} has no index.html.`);
+  files.set('/', index);
   return files;
 }
 

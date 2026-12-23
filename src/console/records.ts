@@ -48,7 +48,20 @@ interface Entry<T> {
   stamp: string;
   /** Undefined for a file that is not a record; kept so it is not read again until it changes. */
   value: T | undefined;
+  /** Whose the file is, where it or an earlier reading of it told. */
+  repo?: string;
 }
+
+/** A record file left out, with the repository it belongs to where that can be told. */
+export interface Unreadable {
+  path: string;
+  repo?: string;
+}
+
+const repoOf = (record: unknown): string | undefined => {
+  const repo = (record as { repo?: unknown } | null | undefined)?.repo;
+  return typeof repo === 'string' ? repo : undefined;
+};
 
 export class RecordDir<T> {
   private files = new Map<string, Entry<T>>();
@@ -61,7 +74,7 @@ export class RecordDir<T> {
   readonly list: Shared<T[]> = shared(() => this.scan());
 
   constructor(
-    private readonly kind: 'run' | 'scorecard',
+    private readonly kind: 'run' | 'scorecard' | 'reservation',
     private readonly dir: string,
     /** Records stat'ed on every read, whether or not the directory moved. */
     private readonly live: (record: T) => boolean = () => false,
@@ -99,6 +112,24 @@ export class RecordDir<T> {
     });
   }
 
+  /** The files the last read left out. */
+  damaged(): Unreadable[] {
+    const names = new Set([...this.files].filter(([, f]) => f.value === undefined).map(([name]) => name));
+    for (const name of this.retry) if (this.files.get(name)?.value === undefined) names.add(name);
+    return [...names].sort().map((name) => {
+      const repo = this.files.get(name)?.repo;
+      return { path: join(this.dir, name), ...(repo === undefined ? {} : { repo }) };
+    });
+  }
+
+  /** The records that stand from an earlier read, their files not readable now. */
+  kept(): T[] {
+    return [...this.retry].flatMap((name) => {
+      const value = this.files.get(name)?.value;
+      return value === undefined ? [] : [value];
+    });
+  }
+
   /** One bad file costs only itself: it never fails the read of the others. */
   private async refresh(name: string): Promise<void> {
     const path = join(this.dir, name);
@@ -119,13 +150,16 @@ export class RecordDir<T> {
     const text = await this.io.readFile(path).catch(absent);
     if (text === undefined) { this.files.delete(name); return; }
     let value: T | undefined;
+    let raw: unknown;
     try {
       // Cut off, as a crash leaves a file, or without the record's shape: left out either way.
-      value = checkShape<T>(this.kind, path, JSON.parse(text));
+      raw = JSON.parse(text);
+      value = checkShape<T>(this.kind, path, raw);
     } catch (err) {
       console.error(`Skipping unusable ${this.kind} record ${path}: ${message(err)}`);
     }
-    this.files.set(name, { stamp, value });
+    const repo = repoOf(raw) ?? this.files.get(name)?.repo;
+    this.files.set(name, { stamp, value, ...(repo === undefined ? {} : { repo }) });
   }
 }
 
@@ -140,6 +174,10 @@ const absent = (err: NodeJS.ErrnoException): undefined => {
 export interface Records {
   runs: RunRecord[];
   scorecards: Scorecard[];
+  /** The run and scorecard files left out. */
+  damaged?: Unreadable[];
+  /** Runs standing from an earlier read: nothing newer is known of them, so none of them is called lost. */
+  stale?: string[];
 }
 
 /** One cache per state directory, shared by every store the console watches. */
@@ -156,5 +194,7 @@ export async function consoleRecords(): Promise<Records> {
     caches.set(root, cache);
   }
   const [runs, scorecards] = await Promise.all([cache.runs.list(), cache.scorecards.list()]);
-  return { runs, scorecards };
+  const damaged = [...cache.runs.damaged(), ...cache.scorecards.damaged()];
+  const stale = cache.runs.kept().map((r) => r.id);
+  return { runs, scorecards, ...(damaged.length > 0 ? { damaged } : {}), ...(stale.length > 0 ? { stale } : {}) };
 }
