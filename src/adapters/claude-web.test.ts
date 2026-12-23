@@ -195,6 +195,26 @@ describe('a reading that carries an unread window line', () => {
   });
 });
 
+describe('a `claude` read that prints nothing', () => {
+  const report = JSON.stringify({ result: 'Current session: 20% used · resets Dec 21, 11:30pm (Asia/Jerusalem)' });
+
+  it('is asked once more', async () => {
+    const result = await new ClaudeWebAdapter(fakeClaude(report, 0, 1)).readUsage();
+    assert.equal(result.ok && result.reading.windows[0]?.usedPercent, 20);
+  });
+
+  it('is asked once more for the account too', async () => {
+    const adapter = new ClaudeWebAdapter(fakeClaude(JSON.stringify({ orgId: 'org-1' }), 0, 1));
+    assert.equal((await adapter.accountIdentity())?.id, 'org-1');
+  });
+
+  it('leaves the usage unknown when the second answer is empty too', async () => {
+    const result = await new ClaudeWebAdapter(fakeClaude(report, 0, 2)).readUsage();
+    assert.equal(result.ok, false);
+    assert.equal(!result.ok && result.unavailable.reason, '"claude -p /usage --output-format json" printed nothing, twice');
+  });
+});
+
 describe('Claude cloud readiness', () => {
   it('reports a setup blocker when no cloud session is configured', async () => {
     const adapter = new ClaudeWebAdapter('claude');
@@ -221,13 +241,16 @@ function tempDir(prefix: string): string {
 }
 
 /** A stand-in `claude` that retains argv and returns a controlled CLI response. */
-function fakeClaude(stdout: string, code = 0): string {
+function fakeClaude(stdout: string, code = 0, emptyAnswers = 0): string {
   const bin = join(tempDir('claude-web-test-'), 'claude');
   writeFileSync(bin, [
     '#!/usr/bin/env node',
-    "const { appendFileSync } = require('node:fs');",
+    "const { appendFileSync, readFileSync } = require('node:fs');",
     'const args = process.argv.slice(2);',
     `appendFileSync(${JSON.stringify(`${bin}.argv.jsonl`)}, JSON.stringify(args) + '\\n');`,
+    // The first answers to each command are empty.
+    `const asked = readFileSync(${JSON.stringify(`${bin}.argv.jsonl`)}, 'utf8').split('\\n').filter((l) => l === JSON.stringify(args)).length;`,
+    `if (asked <= ${emptyAnswers}) process.exit(0);`,
     `process.stdout.write(${JSON.stringify(stdout)});`,
     `process.exit(args[0] === 'auth' ? 0 : ${code});`,
   ].join('\n'), 'utf8');

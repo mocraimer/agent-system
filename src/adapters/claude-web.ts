@@ -14,6 +14,22 @@ import { resolveSettings, snapshot } from './types.js';
 
 const run = promisify(execFile);
 
+/**
+ * Run a `claude` command that only reads and answers in JSON, and ask once more if it prints nothing.
+ *
+ * Both `auth status` and `/usage` have exited 0 with no output, and answered normally a moment later.
+ * The cause is not known, so a second empty answer is an error the caller reports.
+ */
+export async function readClaudeJson(
+  bin: string, args: readonly string[], options: { timeout: number; maxBuffer?: number },
+): Promise<unknown> {
+  for (let asked = 1; asked <= 2; asked++) {
+    const { stdout } = await run(bin, args, options);
+    if (stdout.trim() !== '') return JSON.parse(stdout);
+  }
+  throw new Error(`"claude ${args.join(' ')}" printed nothing, twice`);
+}
+
 /** Claude Code resolves plugin skills by plugin-qualified name. */
 const SKILL_COMMAND = '/manifest-dev:auto';
 const REVIEW_PR_COMMAND = '/manifest-dev-tools:review-pr';
@@ -62,15 +78,14 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
       // Both reads are local and cost nothing. Read them concurrently before
       // admission takes its synchronous reservation lock.
       const [usage, account] = await Promise.all([
-        run(this.bin, ['-p', '/usage', '--output-format', 'json'], {
+        readClaudeJson(this.bin, ['-p', '/usage', '--output-format', 'json'], {
           maxBuffer: 8 * 1024 * 1024,
           // Preserve the bounded usage-read timeout; no disk lock spans this call.
           timeout: maxLockedOperationMs(),
         }),
         this.accountIdentity(),
       ]);
-      const { stdout } = usage;
-      const parsed = JSON.parse(stdout) as { result?: string };
+      const parsed = usage as { result?: string };
       const { windows, unrecognized } = parseUsageReport(parsed.result ?? '', attemptedAt);
       if (windows.length === 0) {
         return {
@@ -125,8 +140,7 @@ export class ClaudeWebAdapter implements RuntimeAdapter {
    */
   async accountIdentity(): Promise<AccountIdentity | undefined> {
     try {
-      const { stdout } = await run(this.bin, ['auth', 'status'], { timeout: 60_000 });
-      const parsed = JSON.parse(stdout) as { orgId?: string; subscriptionType?: string };
+      const parsed = await readClaudeJson(this.bin, ['auth', 'status'], { timeout: 60_000 }) as { orgId?: string; subscriptionType?: string };
       if (!parsed.orgId) return undefined;
       return {
         id: parsed.orgId,

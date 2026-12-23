@@ -1,8 +1,7 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import type { ActionId } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
 import type { SkillEvidence } from '../core/run.js';
@@ -10,15 +9,13 @@ import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
 import type { Machine } from '../core/proc.js';
 import { stateRoot } from '../core/store.js';
 import type { UsageResult } from '../core/usage.js';
-import { CLAUDE_WEB_CAPABILITIES, ClaudeWebAdapter } from './claude-web.js';
+import { CLAUDE_WEB_CAPABILITIES, ClaudeWebAdapter, readClaudeJson } from './claude-web.js';
 import type {
   DispatchInput, DispatchResult, RuntimeAdapter, RuntimeCapabilities,
 } from './types.js';
 import { resolveSettings, snapshot } from './types.js';
 import { recordWorkerState, workerEnvironment } from '../core/worker-env.js';
 import type { WorkerEnvironment } from '../core/worker-env.js';
-
-const run = promisify(execFile);
 
 /** Claude Code resolves plugin skills by plugin-qualified name. */
 const SKILL_COMMAND = '/manifest-dev:auto';
@@ -96,8 +93,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
   /** Both entries need the same thing — a signed-in `claude` — so the entry is not consulted. */
   async checkReadiness(_entry?: 'skill' | 'review-pr' | 'prompt'): Promise<Outcome | undefined> {
     try {
-      const { stdout } = await run(this.bin, ['auth', 'status'], { timeout: 60_000 });
-      const status = JSON.parse(stdout) as { loggedIn?: boolean };
+      const status = await readClaudeJson(this.bin, ['auth', 'status'], { timeout: 60_000 }) as { loggedIn?: boolean };
       if (status.loggedIn !== true) {
         return {
           kind: 'setup-blocked',
