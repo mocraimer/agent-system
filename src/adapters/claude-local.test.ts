@@ -33,16 +33,19 @@ const noUsage: { readUsage(): Promise<UsageResult> } = {
  * fixture says and exits with the fixture's code. It records its argv so a test
  * can see what the adapter actually asked for.
  */
-function fakeClaude(behaviour: { stdout?: string; stderr?: string; code?: number; sleepMs?: number; loggedIn?: boolean }) {
+function fakeClaude(behaviour: { stdout?: string; stderr?: string; code?: number; sleepMs?: number; loggedIn?: boolean; emptyAuth?: number }) {
   const dir = mkdtempSync(join(tmpdir(), 'claude-local-'));
   scratch.push(dir);
   const bin = join(dir, 'claude');
   const argvLog = join(dir, 'argv.json');
+  const authLog = join(dir, 'auth.log');
   writeFileSync(bin, [
     '#!/usr/bin/env node',
-    "const { writeFileSync } = require('node:fs');",
+    "const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');",
     'const args = process.argv.slice(2);',
     "if (args[0] === 'auth') {",
+    `  appendFileSync(${JSON.stringify(authLog)}, 'x');`,
+    `  if (readFileSync(${JSON.stringify(authLog)}, 'utf8').length <= ${behaviour.emptyAuth ?? 0}) process.exit(0);`,
     `  process.stdout.write(JSON.stringify({ loggedIn: ${behaviour.loggedIn ?? true} }));`,
     '  process.exit(0);',
     '}',
@@ -186,6 +189,18 @@ describe('claude-local dispatch', () => {
     const ready = await adapter.checkReadiness();
     assert.equal(ready?.kind, 'setup-blocked');
     assert.match(ready!.summary, /not found on PATH/);
+  });
+
+  it('asks again when `auth status` prints nothing, so an empty answer does not spend an attempt', async () => {
+    const { adapter } = fakeClaude({ emptyAuth: 1 });
+    assert.equal(await adapter.checkReadiness(), undefined);
+  });
+
+  it('reports a second empty `auth status` as a setup gap', async () => {
+    const { adapter } = fakeClaude({ emptyAuth: 2 });
+    const ready = await adapter.checkReadiness();
+    assert.equal(ready?.kind, 'setup-blocked');
+    assert.match(ready!.summary, /auth status" failed: it printed nothing, twice/);
   });
 
   it('reports a signed-out CLI as a setup gap', async () => {
