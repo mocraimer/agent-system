@@ -264,12 +264,12 @@ function flagPlan({ pile }, words, room, above, wait = '') {
   return { width, shape, large, head, lines, height: head + (lines ? lines * (large ? 18 : 16) + 4 : 0) };
 }
 
-/** How far up its stem a flag sits: the log of the wait, the oldest of all at the top. */
+/** How far up its stem a flag sits: the log of the wait, the oldest of all at the top and the others clear of it. */
 function rise(wait, longest) {
   if (wait === undefined) return 0;
   if (wait >= longest) return 1;
   const floor = 30 * MINUTE;
-  return clamp(Math.log(Math.max(wait, floor) / floor) / Math.log(Math.max(longest, 4 * HOUR) / floor), 0, 0.8);
+  return 0.8 * Math.log(Math.max(wait, floor) / floor) / Math.log(Math.max(longest, 4 * HOUR) / floor);
 }
 
 function flags(project, index, geo, top, ty, now, ctx) {
@@ -286,9 +286,9 @@ function flags(project, index, geo, top, ty, now, ctx) {
   const roomTo = (i, x) => (i < stations.length ? X(i) - 7 : W - 5) - x + 1.5;
   /** The flag that has to stay under the one reaching across it. */
   let under;
-  stations.forEach((st, i) => {
+  const planned = stations.flatMap((st, i) => {
     const pile = st.pile || st.held;
-    if (!pile) return;
+    if (!pile) return [];
     const heldOnly = !st.pile;
     const x = X(i);
     const next = after(i);
@@ -307,9 +307,13 @@ function flags(project, index, geo, top, ty, now, ctx) {
         under = { at: next, above: left };
       }
     }
-    const min = plan.height + 20;
-    const max = Math.max(min, above - (pile.count > 1 ? 14 : 7));
-    const off = min + rise(wait, ctx.longest) * (max - min);
+    return [{ st, pile, heldOnly, x, above, words, oldest, wait, waited, plan }];
+  });
+  // Every flag of a line rises from where its tallest one clears the track, so of two the longer wait stands higher whatever their size.
+  const floor = Math.max(...planned.map(({ plan }) => plan.height)) + 20;
+  for (const { st, pile, heldOnly, x, above, words, oldest, wait, waited, plan } of planned) {
+    const min = Math.min(floor, Math.max(plan.height + 20, above - 14));
+    const off = min + rise(wait, ctx.longest) * Math.max(0, above - 14 - min);
     const selected = ctx.selected?.project === project.id && ctx.selected.stage === st.stage && (ctx.selected.at === 'held') === heldOnly;
     svg.push(s('line', { class: `stem${heldOnly ? ' held' : ''}`, x1: x, x2: x, y1: ty - 9, y2: ty - off + 2 }));
     html.push(h('button', {
@@ -320,7 +324,7 @@ function flags(project, index, geo, top, ty, now, ctx) {
       'aria-label': `${words.verb}: ${pile.count === 1 ? `${pile.refs[0]}${pile.title ? ` ${pile.title}` : ''}` : `${pile.count} items`} at ${st.stage} on ${project.name}${waited ? `, waiting ${waited}` : ''}${oldest ? ', the oldest wait' : ''}`,
       'data-tip': pile.count === 1 ? `${pile.refs[0]}${pile.title ? ` ${pile.title}` : ''}` : `${pile.count} items wait here${waited ? `, the oldest ${waited}` : ''}`,
     }, flagFace({ ...words, count: pile.count, wait: waited, oldest, title: pile.title, shape: plan.shape, titleLines: plan.lines, width: plan.width })));
-  });
+  }
   return { svg, html };
 }
 
