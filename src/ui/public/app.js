@@ -269,7 +269,8 @@ function dispatchForm(operationOutput) {
       actions: checked, model: fields.model.value || undefined, effort: fields.effort.value || undefined,
       prBase: fields.prBase.value || undefined, targetProject: fields.targetProject.value || undefined,
       settings: { model: fields.model.value || undefined, effort: fields.effort.value || undefined, acceptVendorDefault: form.querySelector('input[name=acceptVendorDefault]').checked },
-      estimate: { fiveHourPercent: Number(fields.fiveHourPercent.value), weeklyPercent: Number(fields.weeklyPercent.value), uncertaintyPercent: Number(fields.uncertaintyPercent.value), basis: fields.estimateBasis.value, detail: fields.estimateDetail.value },
+      // Sent as typed: the server refuses a blank, which Number() would turn into an estimate of 0.
+      estimate: { fiveHourPercent: fields.fiveHourPercent.value, weeklyPercent: fields.weeklyPercent.value, uncertaintyPercent: fields.uncertaintyPercent.value, basis: fields.estimateBasis.value, detail: fields.estimateDetail.value },
     };
     try { const result = await api('/api/dispatch', { method: 'POST', body: JSON.stringify(payload) }); showOperation(operationOutput, result); } catch (error) { showToast(error.message, true); }
   });
@@ -334,21 +335,21 @@ async function renderSafety(current) {
   );
 }
 
+/** One form for each subscription. A blank field is sent blank, and the server keeps what is set for it. */
 function policyForm(usage) {
-  const first = usage.runtimes[0];
-  if (!first) return empty('No subscription policy is available until a runtime is configured.');
-  return commandForm('Set subscription policy', [['subscriptionId', 'Subscription ID'], ['fiveHourThresholdPercent', 'Five-hour threshold %'], ['weeklyThresholdPercent', 'Weekly threshold %'], ['safetyMarginPercent', 'Safety margin %'], ['maxReadingAgeSeconds', 'Maximum reading age (seconds)']], async (values) => {
-    values.subscriptionId = first.subscriptionId;
-    values.fiveHourThresholdPercent = Number(values.fiveHourThresholdPercent);
-    values.weeklyThresholdPercent = Number(values.weeklyThresholdPercent);
-    values.safetyMarginPercent = Number(values.safetyMarginPercent);
-    values.maxReadingAgeSeconds = Number(values.maxReadingAgeSeconds);
-    return api(`/api/policies/${encodeURIComponent(values.subscriptionId)}`, { method: 'POST', body: JSON.stringify(values) });
-  });
+  const policies = new Map(usage.runtimes.map((runtime) => [runtime.subscriptionId, runtime.policy]));
+  if (policies.size === 0) return empty('No subscription policy is available until a runtime is configured.');
+  const now = (label, value) => `${label}, now ${value} (blank keeps it)`;
+  return el('div', {}, [...policies].map(([id, policy]) => commandForm(`Set policy for ${id}`, [
+    ['fiveHourThresholdPercent', now('Five-hour threshold %', policy.fiveHourThresholdPercent)],
+    ['weeklyThresholdPercent', now('Weekly threshold %', policy.weeklyThresholdPercent)],
+    ['safetyMarginPercent', now('Safety margin %', policy.safetyMarginPercent)],
+    ['maxReadingAgeSeconds', now('Maximum reading age (seconds)', policy.maxReadingAgeSeconds)],
+  ], async (values) => api(`/api/policies/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify(values) }))));
 }
 
 function ledgerForm() {
-  return commandForm('Set paid-call allowance', [['allowanceUsd', 'Allowance USD']], async (values) => api('/api/ledger/policy', { method: 'POST', body: JSON.stringify({ allowanceUsd: Number(values.allowanceUsd) }) }));
+  return commandForm('Set paid-call allowance', [['allowanceUsd', 'Allowance USD']], async (values) => api('/api/ledger/policy', { method: 'POST', body: JSON.stringify(values) }));
 }
 
 function versionForm() {
@@ -1015,7 +1016,7 @@ async function renderSteer(current, mode) {
   state.fetched = steer.freshness?.revision;
   const stopLines = policyTable(steer.policy.stopLines, 'stop-line', ['New value'], (row) => {
     const input = el('input', { type: 'number', min: '0', max: '20', value: /^\d+$/.test(row.live) ? row.live : '', 'aria-label': `New stop-line for ${row.key}` });
-    return { cells: [el('td', {}, [input])], read: () => ({ label: row.key, value: Number(input.value) }) };
+    return { cells: [el('td', {}, [input])], read: () => ({ label: row.key, value: input.value }) };
   });
   const tiers = policyTable(steer.policy.tiers, 'tier', ['Runtime', 'Model', 'Effort', '5h %', 'Weekly %'], (row) => {
     const [runtime = '', model = '', effort = '', five = '', weekly = ''] = row.live.split(' · ');
@@ -1025,7 +1026,7 @@ async function renderSteer(current, mode) {
     f.runtime.readOnly = true;
     return {
       cells: Object.values(f).map((i) => el('td', {}, [i])),
-      read: () => ({ stage: row.stage, runtime, model: f.model.value, effort: f.effort.value, fiveHourPercent: Number(f.five.value), weeklyPercent: Number(f.weekly.value) }),
+      read: () => ({ stage: row.stage, runtime, model: f.model.value, effort: f.effort.value, fiveHourPercent: f.five.value, weeklyPercent: f.weekly.value }),
     };
   });
   const limits = el('table', { class: 'policy' }, [el('thead', {}, [el('tr', {}, ['Setting', 'Live', 'Proposed'].map((h) => el('th', { text: h })))]),

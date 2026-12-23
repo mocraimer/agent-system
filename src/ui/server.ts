@@ -721,14 +721,24 @@ function narrowInput(body: JsonObject): NarrowInput {
   return input;
 }
 
-function policyInput(subscriptionId: string, body: JsonObject, current?: PolicyInput): PolicyInput {
+/**
+ * The policy to save: `current` with the values given. As in the CLI, a value left out or left blank
+ * keeps what is set, and one this form does not show, such as the weekly ramp, is never dropped.
+ */
+function policyInput(subscriptionId: string, body: JsonObject, current: PolicyInput): PolicyInput {
+  const given = (key: string, min: number, max: number, now: number): number => {
+    const value = body[key];
+    return value === undefined || (typeof value === 'string' && value.trim() === '') ? now : boundedNumber(value, key, min, max);
+  };
   return {
+    ...current,
     subscriptionId,
-    fiveHourThresholdPercent: boundedNumber(body.fiveHourThresholdPercent, 'fiveHourThresholdPercent', 0, 100),
-    weeklyThresholdPercent: boundedNumber(body.weeklyThresholdPercent, 'weeklyThresholdPercent', 0, 100),
-    safetyMarginPercent: boundedNumber(body.safetyMarginPercent, 'safetyMarginPercent', 0, 100),
-    maxReadingAgeSeconds: boundedNumber(body.maxReadingAgeSeconds, 'maxReadingAgeSeconds', 0, 86_400),
-    applicableWindows: body.applicableWindows === undefined ? current?.applicableWindows ?? ['five-hour', 'weekly'] : windowList(body.applicableWindows),
+    fiveHourThresholdPercent: given('fiveHourThresholdPercent', 0, 100, current.fiveHourThresholdPercent),
+    weeklyThresholdPercent: given('weeklyThresholdPercent', 0, 100, current.weeklyThresholdPercent),
+    safetyMarginPercent: given('safetyMarginPercent', 0, 100, current.safetyMarginPercent),
+    // At 0 every reading is too old, and no run is ever admitted.
+    maxReadingAgeSeconds: given('maxReadingAgeSeconds', 1, 86_400, current.maxReadingAgeSeconds),
+    ...(body.applicableWindows === undefined ? {} : { applicableWindows: windowList(body.applicableWindows) }),
   };
 }
 
