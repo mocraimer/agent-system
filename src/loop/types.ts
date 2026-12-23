@@ -94,9 +94,15 @@ export interface ActResult extends HeldBy {
   blocked?: string;
   /** What blocked each option the item tried, keyed for the stall rule. */
   causes?: BlockCause[];
+  /** It never started: every option it could run on waits for a grant's free slot. */
+  waiting?: boolean;
   faults?: Fault[];
-  /** A person decided the item while a run worked on it: nothing is left to do, so the pass reads it as skipped. */
+  /** Nothing is left for the pass to do, so it reads the item as skipped: a person decided it while it waited or while a run worked on it, or only a person can move it on. */
   decided?: true;
+  /** With `decided`, the status the pull request has now. */
+  owner?: StatusLabel;
+  /** GitHub did not say whether the item still stands, so nothing started: skipped, and no evidence about the stage. */
+  unread?: true;
 }
 
 /**
@@ -265,6 +271,13 @@ export interface PassContext {
    * a marker, signature or claim from any other account is never read.
    */
   viewerLogin(): Promise<LoopAccount>;
+  /**
+   * Whether someone who is not a collaborator has commented on an issue. Asked of GitHub itself also where
+   * `store` leaves other accounts' comments out: a run that reads the issue on its own could still meet them.
+   */
+  outsiderCommented(issue: number): Promise<boolean>;
+  /** The account whose issues, pull requests and comments are the only ones the loop works on; absent where it works on anyone's. */
+  onlyWorkOf?: LoopAccount;
   /** Whether a runtime can start for this kind of entry. */
   readiness(runtime: RuntimeId, entry: RuntimeProbe['entry']): Promise<Outcome | undefined>;
   /** Every readiness answer this pass has had, in the order it came; no outcome means ready. */

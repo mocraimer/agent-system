@@ -6,7 +6,8 @@ import { carries, findingsAcceptedAt, fixRounds, isClaimText, loopText, loopText
 import type { LoopWords } from '../loop/markers.js';
 import { ACCEPT_FINDINGS_LABEL, APPLY_COMMENT_LABEL, AUTO_LABEL, HUMAN_LABEL, NEEDS_HUMAN_LABEL, REVIEW_AGAIN_LABEL, STATUS_NEEDS_HUMAN } from '../loop/labels.js';
 import type { LoopPolicy } from '../loop/policy.js';
-import { resolveStopLine, shapeGrants } from '../loop/policy.js';
+import { openedByAccount } from '../loop/own-work.js';
+import { onlyOwnWork, resolveStopLine, shapeGrants } from '../loop/policy.js';
 import type { Classification, PassReport } from '../loop/supervisor.js';
 import type { Freshness } from './reader.js';
 import type { IssueFact, PullFact, SnapshotRead } from './snapshot.js';
@@ -400,11 +401,15 @@ export function buildBoard(input: BoardInput): Board {
   const fixCapRow = policy.limits.get('fix rounds per pull request');
   const fixCap = fixCapRow ? Number(fixCapRow.value) : undefined;
   const items: BoardItem[] = [];
+  /** Where the loop works only on its own account's items, the board shows the others and asks nothing about them. */
+  const leftOut = (item: { author?: string; sameRepo?: boolean }): Placement | undefined => (onlyOwnWork(policy) && !openedByAccount(item, snapshot?.account)
+    ? { column: 'not in play', because: `not opened by ${snapshot?.account ?? 'the account the loop posts as, which this read does not name'} in this repository, and this loop works on nothing else` } : undefined);
   if (snapshot) {
     const base = `https://github.com/${snapshot.repo}`;
     for (const issue of [...snapshot.issues].sort((a, b) => a.number - b.number)) {
       const ref = `#${issue.number}`;
-      const placed = withLostRun(input, 'issue', issue.number, placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls));
+      const left = leftOut({ ...(issue.author !== undefined ? { author: issue.author } : {}) });
+      const placed = left ?? withLostRun(input, 'issue', issue.number, placeIssue(issue, input, snapshot.pulls, snapshot.referencedPulls));
       const stopAfter = placed.station ? stopStage(policy, issue.labels) : undefined;
       items.push({ ref, kind: 'issue', number: issue.number, title: issue.title, ...(issue.createdAt ? { createdAt: issue.createdAt } : {}), ...(issue.updatedAt ? { updatedAt: issue.updatedAt } : {}), ...placed, ...(stopAfter ? { stopAfter } : {}), cards: cardsFor(coordinator.scorecards, ref), url: `${base}/issues/${issue.number}` });
     }
@@ -413,7 +418,8 @@ export function buildBoard(input: BoardInput): Board {
       const ticket = ticketOf(pr);
       const cards = [...cardsFor(coordinator.scorecards, ref), ...(ticket !== undefined ? cardsFor(coordinator.scorecards, `#${ticket}`).filter((id) => id.startsWith('card_loop-sweep-')) : [])];
       const cap = Number.isInteger(fixCap) ? fixCap : undefined;
-      const placed = withLostRun(input, 'pull', pr.number, placePull(pr, input, cap));
+      const left = leftOut({ ...(pr.author !== undefined ? { author: pr.author } : {}), sameRepo: pr.sameRepo === true });
+      const placed = left ?? withLostRun(input, 'pull', pr.number, placePull(pr, input, cap));
       items.push({ ref, kind: 'pull', number: pr.number, title: pr.title, ...(pr.createdAt ? { createdAt: pr.createdAt } : {}), ...(pr.updatedAt ? { updatedAt: pr.updatedAt } : {}), ...placed, ...pullExtras(pr, input, cap, placed.station), cards, url: `${base}/pull/${pr.number}` });
     }
   }

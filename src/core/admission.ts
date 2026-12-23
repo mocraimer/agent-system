@@ -18,15 +18,15 @@ export interface SubscriptionPolicy {
   /** A reading older than this cannot admit work. */
   maxReadingAgeSeconds: number;
   /**
-   * The windows this subscription actually meters, every one of which must be
-   * read and must fit before work is admitted.
+   * The windows a reading of this subscription must contain, every one of which
+   * must fit before work is admitted. A window reported beyond these must fit too.
    *
    * Declared per subscription, never inferred from what a reading happens to
    * contain. A plan that meters one window and a plan whose second window failed
    * to arrive produce the same missing field, and the difference between them is
    * the difference between admitting work correctly and admitting it blind. So an
-   * absent window is only ever allowed for because a person said this plan does
-   * not have one, and a window named here that the reading does not carry blocks.
+   * absent window is only ever allowed for because a person said work may go on
+   * without it, and a window named here that the reading does not carry blocks.
    */
   applicableWindows: MeteredWindow[];
   /**
@@ -50,12 +50,10 @@ export const DEFAULT_POLICY: Omit<SubscriptionPolicy, 'subscriptionId'> = {
 };
 
 /**
- * Windows a subscription is known to meter, where that is not the usual pair.
+ * Windows a reading must contain, where that is not the usual pair.
  *
- * `openai-codex` is here on the operator's ruling of 2026-09-09: "its true codex
- * does not have hourly and has only weekly usage". That is the basis — not a
- * vendor document, and not the observed `secondary: null`, which on its own is
- * equally consistent with telemetry that failed to arrive.
+ * `openai-codex` is here on the operator's ruling of 2026-12-23: its five-hour
+ * window is checked when a reading has it, and a reading without it does not block.
  */
 const DECLARED_WINDOWS: Readonly<Record<string, MeteredWindow[]>> = {
   'openai-codex': ['weekly'],
@@ -351,7 +349,7 @@ export function admitWithReading(
     // report anyway. Checking only the declared set would mean a wrong declaration
     // — a typo, a plan that changed tier — silently admits work past a limit the
     // vendor is really enforcing. An undeclared window is still gated; it is
-    // flagged so the operator widens the declaration rather than discovers it later.
+    // flagged so the operator sees that the account holds more limits than declared.
     const undeclared = (['five-hour', 'weekly'] as const).filter(
       (k) => !policy.applicableWindows.includes(k) && windowOf(reading, k) !== undefined,
     );

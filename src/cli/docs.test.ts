@@ -71,14 +71,14 @@ describe('the operator guide matches the system it describes', () => {
   it('says which windows each subscription is metered on, and why', () => {
     // A reader who assumes both windows everywhere would misread a Codex wait.
     assert.match(GUIDE, /Which windows a subscription meters/);
-    assert.match(GUIDE, /does not have hourly and has only weekly usage/, 'the operator ruling is the stated basis');
+    assert.match(GUIDE, /`openai-codex`[^|]*\| weekly \| Operator ruling, 2026-12-23: the five-hour limit is checked when a reading has it/, 'the operator ruling is the stated basis');
     assert.match(GUIDE, /never read off a usage response/);
     // The two guarantees that keep a narrower declaration from becoming a loophole.
     assert.match(GUIDE, /blocks\*\*, exactly as an\s*\n?unreadable reading does/);
     // The guarantee is now that such a window is checked, not merely recorded.
     assert.match(GUIDE, /which the account reports anyway, is checked too/);
     assert.match(GUIDE, /never licenses admitting past a\s*\n?\s*limit the account is really enforcing/);
-    assert.match(GUIDE, /UNDECLARED/, 'the operator is told the declaration is too narrow');
+    assert.match(GUIDE, /UNDECLARED/, 'the guide says what the flag means');
   });
 
   it('states the paid-call allowance the ledger starts at', () => {

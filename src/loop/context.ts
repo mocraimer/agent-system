@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ActionId, DispatchRequest, RuntimeId } from '../core/authority.js';
-import type { DispatchCommandResult } from '../commands.js';
+import { toAuthorityRequest } from '../commands.js';
+import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
+import { grantAtCapacity } from '../core/authorize.js';
+import { holdsRunCapacity } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import type { OutcomeKind } from '../core/outcome.js';
 import type { LoopRecord } from '../eval/scorecard.js';
@@ -10,6 +13,7 @@ import type { PullRequest } from './github.js';
 import type { Family, ResolvedStopLine, Tier } from './policy.js';
 import { familyOf, resolveStopLine, stageOptions, tierLabel } from './policy.js';
 import { loopName, ticketOf } from './markers.js';
+import { ownWorkRule } from './own-work.js';
 import { promptDigest } from './prompts.js';
 import type { PromptStage } from './prompts.js';
 import { rankOptions, renderChoice, weeklyRoom } from './ranking.js';
@@ -17,6 +21,9 @@ import type { OptionReport, WeeklyRoom } from './ranking.js';
 import type { ActResult, HeldBy, Item, PassContext, PassStage, StagePlan } from './types.js';
 import { causeKey, passedOver, refusalCauses, stageCause } from './causes.js';
 import type { BlockCause, MissingGrant } from './causes.js';
+import { beforeDispatch, CapacityWait, freeGrant, modelRan, untilFree, usingGrant } from './act-queue.js';
+import { beginWork, endWork } from './kept-work.js';
+import type { KeptWork } from './kept-work.js';
 
 // The whole label vocabulary is declared in one place; re-exported here so the
 // stages that already read HUMAN through this module keep their import.
@@ -197,7 +204,7 @@ export interface ModelRun {
 }
 
 /** What a dispatch came to, with why when it did not complete. */
-export type ModelResult = DispatchCommandResult & HeldBy & { causes?: BlockCause[] };
+export type ModelResult = DispatchCommandResult & HeldBy & { causes?: BlockCause[]; /** For a run that may change files. */ kept?: KeptWork };
 
 /**
  * Whether a dispatch ended without its option having worked on the task: no
@@ -222,6 +229,12 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
   // Ask first. A dispatch admission refuses is still a recorded run, and a loop
   // retrying blocked work every pass would fill the record with refusals.
   const available = await tierAvailability(ctx, run.stage, run.tier, run.taskId, run.actions, run.entry ?? 'prompt');
+  // A grant at its concurrency limit is busy, not closed: the run waits for a slot rather than reporting a refusal.
+  if (!available.ok && available.capacity) {
+    freeGrant();
+    throw new CapacityWait([available.capacity], available.reason);
+  }
+  if (available.ok && available.grant) usingGrant(available.grant);
   if (!available.ok) {
     return {
       outcome: { kind: available.kind, taskId: run.taskId, summary: `not dispatched: ${available.reason}`, nextAction: 'The next pass asks again.' },
@@ -231,7 +244,10 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
       causes: available.causes,
     };
   }
-  const result = await ctx.commands.dispatch({
+  // A run that may change files has what it changed saved before its worktree goes, whatever it came to.
+  const writes = run.actions.includes('author-changes');
+  if (writes) await beginWork(ctx, run.cwd, run.taskId);
+  const ended = await dispatchHolding(ctx, {
     taskId: run.taskId,
     repo: ctx.slug,
     workClass: `loop-${run.stage}`,
@@ -256,14 +272,21 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
     timeoutMs: run.timeoutMs,
     entry: run.entry ?? 'prompt',
     promptVersion: { template: run.template, digest: promptDigest(run.template) },
+  }).catch(async (err: unknown) => {
+    if (writes) await endWork(ctx, run.cwd);
+    throw err;
   });
+  const result: ModelResult = writes ? { ...ended, kept: await endWork(ctx, run.cwd, ended) } : ended;
   const { kind, summary } = result.outcome;
   if (kind === 'completed') return result;
+  // The claim counts runs afresh, so a slot another loop took since the preview is found there.
+  const busy = grantAtCapacity(result.outcome);
+  if (busy) throw new CapacityWait([busy], `no authority on ${run.tier.runtime}: ${summary}`);
   return {
     ...result,
     causes: neverStarted(result)
-      ? refusalCauses(run.stage, run.tier, { kind, summary, reason: whyNot(result), by: 'dispatch', actions: run.actions, ...(result.admission?.windows ? { windows: result.admission.windows } : {}) })
-      : [{ key: `the ${run.stage} run on ${run.tier.runtime} failed: ${causeKey(summary)}`, detail: `${tierLabel(run.tier)}: ${whyNot(result)}`, runtime: run.tier.runtime }],
+      ? refusalCauses(run.stage, run.tier, { kind, summary, reason: whyNot(ended), by: 'dispatch', actions: run.actions, ...(result.admission?.windows ? { windows: result.admission.windows } : {}) })
+      : [{ key: `the ${run.stage} run on ${run.tier.runtime} failed: ${causeKey(summary)}`, detail: `${tierLabel(run.tier)}: ${whyNot(ended)}`, runtime: run.tier.runtime }],
   };
 }
 
@@ -297,6 +320,34 @@ export function missingGrants(ctx: PassContext, met: readonly MissingGrant[], re
   return [...new Map([...stillMissing, ...met].map((g) => [`${g.stage} ${g.runtime} ${g.actions.join(',')}`, g])).values()];
 }
 
+/** Dispatch under the grant the queue was told of, and free its slot once the run gave what the item needed. */
+async function dispatchHolding(ctx: PassContext, input: DispatchTaskInput): Promise<DispatchCommandResult> {
+  beforeDispatch();
+  // Every model run of a pass goes through here, a replay trial's included, so none can miss the rule.
+  const result = await ctx.commands.dispatch(ctx.onlyWorkOf === undefined ? input : { ...input, prompt: `${input.prompt}\n\n${ownWorkRule(ctx.slug, ctx.onlyWorkOf)}` });
+  if (result.runtimeDispatched) modelRan(`${input.taskId} already ran on ${input.settings.model ?? input.runtime}: ${whyNot(result)}`, result.run !== undefined && holdsRunCapacity(result.run));
+  if (result.outcome.kind === 'completed') freeGrant();
+  return result;
+}
+
+/**
+ * Dispatch a run of an item that cannot start over, such as a replay trial of a change a
+ * model already drafted: it waits for a busy grant where it stands. When nothing in this
+ * pass will free the grant, it is refused as it would be anywhere else.
+ */
+export async function dispatchWaiting(ctx: PassContext, input: DispatchTaskInput): Promise<DispatchCommandResult> {
+  for (;;) {
+    const authority = ctx.commands.authorize(toAuthorityRequest(input));
+    const full = authority.allowed ? undefined : grantAtCapacity(authority.outcome);
+    if (full && !authority.allowed && await untilFree(full, authority.outcome.summary)) continue;
+    if (authority.allowed && authority.authority.type === 'grant') usingGrant(authority.authority.id);
+    const result = await dispatchHolding(ctx, input);
+    const lost = grantAtCapacity(result.outcome);
+    if (lost && !full && await untilFree(lost, result.outcome.summary)) continue;
+    return result;
+  }
+}
+
 /**
  * Whether a tier could run this task now: authority, runtime readiness, and
  * admission, asked without dispatching or reserving anything. Whenever admission
@@ -310,16 +361,22 @@ export function missingGrants(ctx: PassContext, met: readonly MissingGrant[], re
 export async function tierAvailability(
   ctx: PassContext, stage: PassStage, tier: Tier, taskId: string, actions: ActionId[], entry: 'skill' | 'review-pr' | 'prompt' = 'prompt',
   alsoAuthorized: ActionId[] = [],
-): Promise<{ ok: true; room?: WeeklyRoom } | Unavailable> {
+): Promise<{ ok: true; room?: WeeklyRoom; grant?: string } | Unavailable> {
   const authority = ctx.commands.authorize(tierRequest(ctx, stage, tier, taskId, actions));
   if (!authority.allowed) {
     const floor = (authority.outcome.details?.['violations'] as string[] | undefined)?.join('; ');
     const reason = `no authority on ${tier.runtime}: ${authority.outcome.summary}${floor ? ` (${floor})` : ''}`;
-    return { ok: false, kind: authority.outcome.kind, reason, causes: refusalCauses(stage, tier, { kind: authority.outcome.kind, summary: authority.outcome.summary, reason, by: 'authority', actions }) };
+    const capacity = grantAtCapacity(authority.outcome);
+    return {
+      ok: false, kind: authority.outcome.kind, reason, ...(capacity ? { capacity } : {}),
+      causes: refusalCauses(stage, tier, { kind: authority.outcome.kind, summary: authority.outcome.summary, reason, by: 'authority', actions }),
+    };
   }
+  const grant = authority.authority.type === 'grant' ? authority.authority.id : undefined;
   if (alsoAuthorized.length > 0) {
     const after = ctx.commands.authorize(authorityRequest(ctx, stage, tier.runtime, taskId, alsoAuthorized));
-    if (!after.allowed) {
+    // A busy grant still covers the action, and the run's own claim above is what waits for its slot.
+    if (!after.allowed && !grantAtCapacity(after.outcome)) {
       const reason = `no authority for ${alsoAuthorized.join(', ')} on ${tier.runtime}: ${after.outcome.summary}`;
       return { ok: false, kind: after.outcome.kind, reason, causes: refusalCauses(stage, tier, { kind: after.outcome.kind, summary: after.outcome.summary, reason, by: 'authority', actions: alsoAuthorized }) };
     }
@@ -343,7 +400,7 @@ export async function tierAvailability(
       ...(room ? { room } : {}),
     };
   }
-  return { ok: true, ...(room ? { room } : {}) };
+  return { ok: true, ...(room ? { room } : {}), ...(grant ? { grant } : {}) };
 }
 
 /** What a dispatch of this task on this tier asks authority for. */
@@ -359,6 +416,8 @@ export interface Unavailable {
   room?: WeeklyRoom;
   /** The tier's runtime, where what refused the tier is that the runtime cannot start. */
   unready?: RuntimeId;
+  /** The grant that covers the tier, where all that refused it is that the grant has no free slot now. */
+  capacity?: string;
 }
 
 /** The runtimes among these refusals that could not start, for the item they blocked. */
@@ -406,11 +465,15 @@ export async function chooseOption(ctx: PassContext, request: ChoiceRequest): Pr
   const reports: OptionReport[] = [];
   const refused = new Map<Tier, Unavailable>();
   const causes: BlockCause[] = [];
+  const busy = new Map<string, string>();
+  const grants = new Map<Tier, string>();
   for (const tier of options) {
     const available = await tierAvailability(ctx, request.stage, tier, request.taskId, request.actions, request.entry ?? 'prompt', request.alsoAuthorized);
     if (available.ok) {
+      if (available.grant) grants.set(tier, available.grant);
       reports.push({ tier, ...(available.room ? { room: available.room } : {}) });
     } else {
+      if (available.capacity) busy.set(available.capacity, `${tierLabel(tier)}: ${available.reason}`);
       refused.set(tier, available);
       causes.push(...available.causes);
       reports.push({ tier, unavailable: available.reason, ...(available.room ? { room: available.room } : {}) });
@@ -418,11 +481,28 @@ export async function chooseOption(ctx: PassContext, request: ChoiceRequest): Pr
   }
   const [best] = rankOptions(reports);
   ctx.log(renderChoice(request.stage, request.subject, best?.tier, reports));
-  if (best) return { tier: best.tier, causes, reports };
+  if (best) {
+    holdSlot(ctx, request.stage, best.tier, request.taskId, request.actions, grants.get(best.tier));
+    return { tier: best.tier, causes, reports };
+  }
+  // An option whose grant is only busy will free up; none of them is refused for good.
+  if (busy.size > 0) throw new CapacityWait([...busy.keys()], [...busy.values()].join('; '));
   const reason = reports.length === 1
     ? reports[0]!.unavailable!
     : reports.map((r) => `${tierLabel(r.tier)}: ${r.unavailable}`).join('; ');
   return { reason, kind: refused.get(options[0]!)?.kind ?? 'quota-waiting', causes, reports, ...heldBy([...refused.values()]) };
+}
+
+/**
+ * Take a slot of a tier's grant for the item in hand, or wait. Another item may have taken
+ * the last one while this one was asking what could run; the later one waits here, before
+ * it writes or fetches anything.
+ */
+export function holdSlot(ctx: PassContext, stage: PassStage, tier: Tier, taskId: string, actions: ActionId[], grant: string | undefined): void {
+  const now = ctx.commands.authorize(tierRequest(ctx, stage, tier, taskId, actions));
+  const full = now.allowed ? undefined : grantAtCapacity(now.outcome);
+  if (!now.allowed && full) throw new CapacityWait([full], `${tierLabel(tier)}: ${now.outcome.summary}`);
+  if (grant) usingGrant(grant);
 }
 
 /** The options a stage lists, for a plan's detail line. */
@@ -442,7 +522,14 @@ export function noOption(choice: Choice): ActResult {
  */
 export async function previewDispatch(ctx: PassContext, item: Item, request: ChoiceRequest): Promise<void> {
   if (!ctx.options.dryRun || item.decision.kind !== 'dispatch') return;
-  const choice = await chooseOption(ctx, request);
+  let choice: Choice;
+  try {
+    choice = await chooseOption(ctx, request);
+  } catch (err) {
+    if (!(err instanceof CapacityWait)) throw err;
+    item.decision = { kind: 'dispatch', detail: `${item.decision.detail}; would wait for a free slot (${err.reason})` };
+    return;
+  }
   item.decision = choice.tier
     ? { kind: 'dispatch', detail: `${item.decision.detail}; would run on ${tierLabel(choice.tier)}` }
     : { kind: 'blocked', reason: `tier unavailable: ${choice.reason}`, ...(choice.causes ? { causes: choice.causes } : {}), ...(choice.heldBy ? { heldBy: choice.heldBy } : {}) };
@@ -460,8 +547,9 @@ export function noResult(stage: PassStage, tier: Tier, result: ModelResult, choi
 }
 
 /** Why a dispatch did not produce a finished run, in one line for the pass log. */
-export function whyNot(result: DispatchCommandResult): string {
-  return `${result.outcome.kind}: ${result.outcome.summary}`;
+export function whyNot(result: Pick<ModelResult, 'outcome' | 'kept'>): string {
+  const why = `${result.outcome.kind}: ${result.outcome.summary}`;
+  return result.kept?.said ? `${why.replace(/\.$/, '')}.${result.kept.said}` : why;
 }
 
 export const short = (sha: string): string => sha.slice(0, 8);

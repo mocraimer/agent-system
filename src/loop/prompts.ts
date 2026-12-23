@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { EarlierWork } from './kept-work.js';
 import { loopName } from './markers.js';
 import { reviewResultLine } from './review-result.js';
 
@@ -225,7 +226,18 @@ export interface FixPromptInput {
   commitTrailer: string;
   /** The ticket's title and body as granted. Absent for a pull request with no ticket, or one nobody granted. */
   scope?: string;
+  /** What an earlier attempt at this head left. */
+  earlier?: EarlierWork;
 }
+
+/** Tells an attempt about the work an earlier one left. */
+const earlierPatch = ({ head, patch, folder, refs }: EarlierWork): string => [
+  'An earlier attempt left work the loop could not confirm was delivered.',
+  ...(patch ? [`The files it changed are the patch ${patch}, which \`git apply\` takes at commit ${head}.`] : []),
+  ...(folder ? [`The files it changed are in ${folder}, a copy of the whole checkout as it left it, begun at commit ${head}. Git does not work there: read it, and change nothing in it.`] : []),
+  ...(refs.length ? [`Commits it made and did not push are kept in this clone as ${refs.join(' and ')}.`] : []),
+  'Read that and use what is right instead of doing the work again. It is unfinished, so check it as you would your own.',
+].join(' ');
 
 export function fixPrompt(p: FixPromptInput, template = promptTemplate('fix')): string {
   return renderTemplate(template, {
@@ -234,6 +246,7 @@ export function fixPrompt(p: FixPromptInput, template = promptTemplate('fix')): 
     scopeSection: p.scope
       ? 'The ticket\'s accepted scope is in the WORK CONTEXT. A finding that asks for work outside that scope is answered `[out-of-scope]`; do not widen the pull request to address it.'
       : '',
+    earlierWork: p.earlier === undefined ? '' : earlierPatch(p.earlier),
     workContext: workContext([
       ...(p.scope ? [{ title: 'Ticket scope: what this pull request was granted to do', text: p.scope }] : []),
       { title: `Newest review of pull request #${p.pr.number}`, text: p.review },
@@ -251,6 +264,8 @@ export interface SweepPromptInput {
   commitTrailer: string;
   /** The proposal the ticket's `shaped` label accepted, checked by the loop. */
   shape?: string;
+  /** What an earlier attempt left. */
+  earlier?: EarlierWork;
 }
 
 export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('sweep')): string {
@@ -260,9 +275,9 @@ export function sweepPrompt(p: SweepPromptInput, template = promptTemplate('swee
       ? 'The accepted shape is in the WORK CONTEXT too: work to the definition of done and scope written there. If it\ncontradicts the ticket\'s body, stop and record that rather than choosing.'
       : '',
     loopName: loopName(),
-    recovery: p.recovering
+    recovery: (p.recovering
       ? 'This is a recovery: an earlier attempt was interrupted. Reconcile from the attempt comment, the branch and any pull request before new work.'
-      : 'No earlier attempt exists as far as the loop can see.',
+      : 'No earlier attempt exists as far as the loop can see.') + (p.earlier === undefined ? '' : ` ${earlierPatch(p.earlier)}`),
     workContext: workContext([{ title: `Issue #${p.issue.number}: ${p.issue.title}`, text: p.issue.body }, ...(p.shape ? [{ title: 'Accepted shape', text: p.shape }] : [])]),
   });
 }

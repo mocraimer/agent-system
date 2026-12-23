@@ -28,7 +28,10 @@ still read; a runtime that cannot start raising one fault issue with its error l
 stalling no stage, asked once in every pass while its issue is open, and used again on the first pass after its
 repair; at every place a pass decides from a marker, a signature or a claim, that the same text by
 another account decides nothing, nor does a marker the loop only quotes or one in a comment another
-account edited; that a fork's pull request is an outside one whatever its branch is called; that a ticket
+account edited; that a fork's pull request is an outside one whatever its branch is called; that where
+the store takes only the loop account's work, no stage runs a model on, writes on or quotes an item another account
+opened, whatever labels it carries, and another account's comment on the loop's own item changes nothing, while a
+store without that row works as before; that a ticket
 whose title or body someone else changed after `auto` was applied is neither started, resumed nor used as
 a fix's scope, stalls no stage, and stays in every pass report; that an `auto` the shape stage applied counts,
 and one an outsider's new ticket carried does not; that the sweep's run gets the shape proposal only as it stood
@@ -54,6 +57,24 @@ nothing, and one the stage could not read neither moves the streak nor helps clo
 covers it, and an item stalls on whatever else holds it. Each cause has one issue, however its numbers
 move. Its title names the stage and the cause, with no local path. Its body lists each item with the
 reason every option gave. An issue closes only after two passes that could have shown its cause and did not.
+Several runs go at once, through the real coordinator onto runtimes held in flight. They stay within the
+`concurrent runs` row and each grant's limit, and a pass that cannot read the row runs nothing. A run on a
+busy grant waits without a record, an attempt, a worse reviewer or any git work; a grant held by the run of a
+killed process is refused, and the refusal names that run; one whose run ended since the pass read the
+history has room. A busy grant is a wait and no stall. Budgets and reservations hold under claims made
+together, and by two loops sharing a grant. No subject has two runs, or a run planned from what an earlier
+one changed. The recorded outcome is the same over 200 and more orders of runs ending. A stop lets runs in
+flight finish and starts no other, even one about to claim. Five runs at once go through the real pi and
+claude-local adapters onto stand-in binaries.
+Work a person withdrew while it waited for its turn gets no claim, comment or run, at any stage, and what GitHub
+does not answer about waits for the next pass. A finished review whose result was lost is posted once, with no new run, while other reviews run. Tickets
+shaped together are each read again after their own run, and one a person decided gets nothing, however long a
+rate limit held its draft.
+The shared clone is changed by one git command at a time, also when every run fetches the same base. A result
+GitHub turned away for its rate limit is written again, is on disk from before the first wait until GitHub
+takes it, and is named in the status comment; a review stays with its run instead. A merge, close, claim or
+grant is not written again. A pass reads the run history as often for 20 items as for
+2, outside its claims. The sweep takes the tickets per pass its row says.
 
 ### dry-run-live
 Run: `test -n "$VERIFY_TARGET_REPO" || { echo "set VERIFY_TARGET_REPO to a target checkout"; exit 3; }; npm run --silent build && node dist/cli/main.js loop --repo "$VERIFY_TARGET_REPO" --once --dry-run`

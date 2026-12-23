@@ -204,10 +204,11 @@ describe('the sweep and a ticket changed after its grant', () => {
 
   it('gives the run the text it checked, not the one from the start of the pass or one that lands after the check', async () => {
     const d = world(history({ edits: [by('maintainer', 13)] }), { body: 'the granted text' });
-    const read = d.store.grantedTickets.bind(d.store);
+    const read = d.store.ticketText.bind(d.store);
     d.store.listOpenIssues = () => Promise.resolve(d.store.issues.map((i) => ({ ...i, title: 'old title', body: 'the old text\nDepends on: #99' })));
-    d.store.grantedTickets = async () => {
-      const text = await read();
+    // The last read before the claim.
+    d.store.ticketText = async (n) => {
+      const text = await read(n);
       Object.assign(d.store.issues.find((i) => i.number === 20)!, { title: 'evil title', body: 'the evil text' });
       return text;
     };
@@ -318,11 +319,11 @@ describe('the sweep and a ticket changed after its grant', () => {
     assert.match((await pass(d, 'sweep')).stages[0]!.items.find((i) => i.ref === '#20')!.reason, /PR already open \(#40\)/);
   });
 
-  it('costs one read a pass however many tickets are granted, and none where none is', async () => {
+  it('costs one read a pass however many tickets are granted, one more for each it starts, and none where none is', async () => {
     const d = world(undefined);
     for (const n of [21, 22, 23]) d.store.addIssue({ number: n, labels: ['auto', 'effort:home'] });
     await pass(d, 'sweep');
-    assert.deepEqual(d.store.textReads, { all: 1, one: 0 });
+    assert.deepEqual(d.store.textReads, { all: 1, one: 3 });
     const none = world(undefined);
     none.store.issues.pop();
     await pass(none, 'sweep');

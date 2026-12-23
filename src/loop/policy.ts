@@ -290,6 +290,11 @@ function parse(text: string, source: string): LoopPolicy {
     throw new PolicyError(`"${SHAPE_GRANTS_ROW}" is ${grants.value}, but the Stage tiers table has no shape-review rows to review a proposal on, in ${grants.line}`);
   }
 
+  const openedBy = limits.get(WORK_OPENED_BY_ROW);
+  if (openedBy && !(WORK_OPENED_BY as readonly string[]).includes(openedBy.value)) {
+    throw new PolicyError(`"${WORK_OPENED_BY_ROW}" must be one of ${WORK_OPENED_BY.join(', ')}, in ${openedBy.line}`);
+  }
+
   return { source, rungs, typeStopLines, defaultStopLine, effortStopLines, stageTiers, reviewLadder, effortBands, limits, protocol: protocol(lines, path) };
 }
 
@@ -311,6 +316,16 @@ export const SHAPE_REVIEW_ROWS = 'shape-review';
 export function shapeGrants(policy: LoopPolicy): ShapeGrants {
   return (policy.limits.get(SHAPE_GRANTS_ROW)?.value as ShapeGrants | undefined) ?? 'none';
 }
+
+/**
+ * Whose issues and pull requests the loop works on, from the Loop limits row "work opened by".
+ * `anyone`, the default: every open one, under each stage's own rules. `loop account`: only what the
+ * account the loop posts as opened, from a branch of the repository itself; see `ownWorkOnly`.
+ */
+export const WORK_OPENED_BY = ['anyone', 'loop account'] as const;
+export const WORK_OPENED_BY_ROW = 'work opened by';
+
+export const onlyOwnWork = (policy: LoopPolicy): boolean => policy.limits.get(WORK_OPENED_BY_ROW)?.value === 'loop account';
 
 function protocol(lines: string[], path: string): Protocol {
   const settings = new Map<string, Sourced<string>>();
@@ -396,6 +411,23 @@ export function optionalNumericLimit(policy: LoopPolicy, name: string, defaultVa
   if (!Number.isInteger(n) || n < 1) throw new PolicyError(`"${name}" must be a positive whole number, in ${found.line}`);
   return n;
 }
+
+/**
+ * The Loop limits rows that bound how much one loop runs at once
+ * (docs/adr/20261221-runs-dispatch-concurrently.md). A grant's own aggregate
+ * `maxConcurrentRuns` bounds its runs as well, whatever these say.
+ */
+export const CONCURRENT_RUNS_ROW = 'concurrent runs';
+export const SWEEP_RUNS_ROW = 'sweep runs per pass';
+/** Absent, one run at a time: the order a pass always had. */
+export const DEFAULT_CONCURRENT_RUNS = 1;
+/** Absent, the sweep works three tickets a pass, the owner's default. */
+export const DEFAULT_SWEEP_RUNS = 3;
+
+/** How many model runs one loop may have in flight at once. */
+export const concurrentRuns = (policy: LoopPolicy): number => optionalNumericLimit(policy, CONCURRENT_RUNS_ROW, DEFAULT_CONCURRENT_RUNS);
+/** How many tickets the sweep stage works in one pass. */
+export const sweepRunsPerPass = (policy: LoopPolicy): number => optionalNumericLimit(policy, SWEEP_RUNS_ROW, DEFAULT_SWEEP_RUNS);
 
 export interface ResolvedStopLine {
   rung: number;

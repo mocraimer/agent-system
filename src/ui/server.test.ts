@@ -22,7 +22,7 @@ import type { ConsoleFeed } from './server.js';
 
 let state = '';
 let handle: Awaited<ReturnType<typeof startUiServer>> | undefined;
-let calls: string[][] = [];
+let calls: unknown[][] = [];
 
 const OPERATOR = 'operator@example.test';
 const STATIC = {
@@ -60,7 +60,7 @@ function fakeCommands(fixtureRun?: StatusRun['run']): CoordinatorCommands {
     status: () => status,
     jobs: () => jobs,
     authority: () => ({ generatedAt: new Date().toISOString(), operatorConfigured: true, approvals: [], grants: [] }),
-    policy: () => ({ generatedAt: new Date().toISOString(), policy: { subscriptionId: 'test', fiveHourThresholdPercent: 60, weeklyThresholdPercent: 40, safetyMarginPercent: 5, maxReadingAgeSeconds: 300 } }),
+    policy: () => ({ generatedAt: new Date().toISOString(), policy: { subscriptionId: 'test', fiveHourThresholdPercent: 60, weeklyThresholdPercent: 40, safetyMarginPercent: 5, maxReadingAgeSeconds: 300, applicableWindows: ['weekly'], weeklyRampHours: 24 } }),
     ledger: () => ({ generatedAt: new Date().toISOString(), policy: { allowanceUsd: 10 }, remainingUsd: 10, calls: [] }),
     version: () => ({ generatedAt: new Date().toISOString(), active: null, candidates: [], history: [], identity: { loaded: null, onDisk: null, selectedCoordinator: null, loadedMatchesDisk: null, loadedMatchesSelected: null } }),
     usage: async () => usage,
@@ -71,7 +71,7 @@ function fakeCommands(fixtureRun?: StatusRun['run']): CoordinatorCommands {
     approve: (actor: { id: string }) => { calls.push(['approve', actor.id]); return {} as never; },
     approvalList: () => [], approvalGet: () => undefined,
     grantCreate: () => ({}) as never, grantList: () => [], grantGet: () => undefined, grantNarrow: () => ({}) as never, grantRevoke: () => ({}) as never,
-    policySet: () => ({}) as never, ledgerAllowanceSet: () => ({}) as never,
+    policySet: (_actor: unknown, policy: unknown) => { calls.push(['policySet', policy]); return policy as never; }, ledgerAllowanceSet: () => ({}) as never,
     checkDefer: () => ({ checks: [], changed: {} }) as never, checkRestore: () => ({ checks: [], changed: {} }) as never,
     feedbackRecord: () => ({}) as never, versionActivate: () => ({}) as never, versionRollback: () => ({}) as never,
     intakeFailure: () => ({}) as never,
@@ -223,6 +223,23 @@ describe('typed command and CLI mutation boundary', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(calls, [['dispatch', 'task_ui']]);
     assert.match(operation.id, /^op_/);
+  });
+
+  it('keeps every policy value that is left out or blank, the weekly ramp included', async () => {
+    await start();
+    const info = await session();
+    const current = { subscriptionId: 'test', fiveHourThresholdPercent: 60, weeklyThresholdPercent: 40, safetyMarginPercent: 5, maxReadingAgeSeconds: 300, applicableWindows: ['weekly'], weeklyRampHours: 24 };
+    const blank = { fiveHourThresholdPercent: '40', weeklyThresholdPercent: '', safetyMarginPercent: ' ', maxReadingAgeSeconds: '' };
+    for (const [body, saved] of [[blank, { ...current, fiveHourThresholdPercent: 40 }], [{ safetyMarginPercent: 0 }, { ...current, safetyMarginPercent: 0 }]] as const) {
+      calls.length = 0;
+      assert.equal((await request('/api/policies/test', mutationInit(info, body))).status, 200);
+      assert.deepEqual(calls, [['policySet', saved]]);
+    }
+    calls.length = 0;
+    for (const body of [{ maxReadingAgeSeconds: 0 }, { maxReadingAgeSeconds: '0' }, { weeklyThresholdPercent: null }, { weeklyThresholdPercent: 'most' }]) {
+      assert.equal((await request('/api/policies/test', mutationInit(info, body))).status, 422, JSON.stringify(body));
+    }
+    assert.deepEqual(calls, []);
   });
 
   it('derives operator authority for typed mutations', async () => {

@@ -48,11 +48,14 @@ is held while that comment exists.
   armed on its own clone of this repository, not on the checkout the coordinator runs from.
 - **Identity**: the operator's `gh` login. Every write carries a hidden `<!-- agent-system-… -->`
   marker.
-- **Single-flight**: one loop per repository; it starts at most one ticket per pass.
+- **Single-flight**: one loop per repository. `sweep runs per pass` bounds the tickets it starts in a pass, and `concurrent runs` the model runs it has in flight at once.
 - **Priority**: oldest ready ticket first. An interrupted claim is resumed before a new ticket starts.
 - **Effort filter**: every label starting `effort:`, for the assessment. The sweep takes a granted
   ticket whether or not it carries one.
-- **Pull requests the loop reviews**: every open, non-draft pull request against `main`. It fixes
+- **Whose work it takes**: only issues and pull requests opened by the account the loop posts as, from
+  a branch of this repository. The repository is public, so the loop leaves everybody else's issues, pull
+  requests and comments out of every stage, whatever label they carry.
+- **Pull requests the loop reviews**: every one of those that is open and not a draft, against `main`. It fixes
   only those it opened, from a `ticket/<n>` branch, and it merges none.
 - **Leave alone**: a ticket with a human assignee, and anything labelled `HUMAN`.
 
@@ -162,6 +165,7 @@ stage's review of its own proposal, run under the same grant on the family that 
 | close other merged tickets after days | 3 |
 | close on assessment verdict | yes |
 | shape grants | auto |
+| work opened by | loop account |
 | reviews per outside pull request | 3 |
 | outside pull request quiet minutes | 30 |
 | review size leaves out | `**/package-lock.json`, `verification/evidence/**` |

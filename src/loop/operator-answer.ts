@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { AT_ONCE } from './github.js';
 import { fenced, LOOP_SIGNATURE, loopComment, loopTexts, newestDeclinedKey, renderDeclinedMarker } from './markers.js';
 import { onPull, pullRefNumber } from './labels.js';
 import type { Item, PassContext, StagePlan } from './types.js';
@@ -41,7 +42,7 @@ export async function answerOnce(
   if (newestDeclinedKey(comments, label) === key) return false;
   await ctx.store.createComment(number, loopComment({
     text, closing: [renderDeclinedMarker({ label, key })], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}`,
-  }));
+  }), AT_ONCE);
   ctx.forget(number);
   return true;
 }

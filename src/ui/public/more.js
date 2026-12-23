@@ -121,6 +121,7 @@ function table(key, heads, rows) {
 /**
  * A form, built once and kept: what is typed in it survives every redraw.
  * `fields` are `[name, label, attributes]`; `submit` gets the values and returns what to say.
+ * Numbers go to the server as typed: it refuses a blank, which `Number()` would turn into a 0.
  */
 function form(id, fields, button, submit, { note, extra } = {}) {
   let node = forms.get(id);
@@ -235,7 +236,7 @@ function dispatch() {
       actions: [...node.querySelectorAll('input[name=action]:checked')].map((input) => input.value),
       model: v.model || undefined, effort: v.effort || undefined, prBase: v.prBase || undefined, targetProject: v.targetProject || undefined,
       settings: { model: v.model || undefined, effort: v.effort || undefined, acceptVendorDefault: node.querySelector('input[name=acceptVendorDefault]').checked },
-      estimate: { fiveHourPercent: Number(v.fiveHourPercent), weeklyPercent: Number(v.weeklyPercent), uncertaintyPercent: Number(v.uncertaintyPercent), basis: v.estimateBasis, detail: v.estimateDetail },
+      estimate: { fiveHourPercent: v.fiveHourPercent, weeklyPercent: v.weeklyPercent, uncertaintyPercent: v.uncertaintyPercent, basis: v.estimateBasis, detail: v.estimateDetail },
     }));
   }, { note: 'Needs an existing individual approval. Work triggered by a grant must keep its event job and source.', extra: [actions, vendor] });
 }
@@ -276,7 +277,7 @@ function grant(g) {
     h('p', { class: 'dim', 'data-key': 'last' }, g.history.length ? `${g.history.at(-1).change} ${when(g.history.at(-1).at)} by ${g.history.at(-1).by}: ${g.history.at(-1).reason}` : ''),
     active ? h('div', { class: 'grant-acts', 'data-key': 'acts' },
       fold(`narrow:${id}`, 'Narrow', () => form(`narrow:${id}`, [['max', 'Dispatches per window', { type: 'number', min: 1, value: '1' }], ['reason', 'Reason']], 'Narrow the budget',
-        async (v) => ({ words: 'Narrowed.', value: await post(`/api/grants/${encodeURIComponent(g.id)}/narrow`, { reason: v.reason, maxDispatchesPerWindow: Number(v.max) }) }))),
+        async (v) => ({ words: 'Narrowed.', value: await post(`/api/grants/${encodeURIComponent(g.id)}/narrow`, { reason: v.reason, maxDispatchesPerWindow: v.max }) }))),
       fold(`revoke:${id}`, 'Revoke', () => form(`revoke:${id}`, [['reason', 'Reason']], 'Revoke the grant',
         async (v) => ({ words: 'Revoked.', value: await post(`/api/grants/${encodeURIComponent(g.id)}/revoke`, { reason: v.reason }) })))) : null,
     raw(g));
@@ -285,14 +286,14 @@ function grant(g) {
 function approvalForm() {
   return form('approval', [['repo', 'Repository'], ['scope', 'Scope'], ['workClass', 'Work class'], ['runtime', 'Runtime'], ['profile', 'Profile'], ['actions', 'Actions (comma-separated)'], ['maxAttempts', 'Max attempts']], 'Create approval', async (v) => ({
     words: 'Approval recorded.',
-    value: await post('/api/approvals', { ...v, actions: list(v.actions), maxAttempts: Number(v.maxAttempts || 3), maxConcurrentRuns: 1, maxPaidCallUsd: 1 }),
+    value: await post('/api/approvals', { ...v, actions: list(v.actions), maxAttempts: v.maxAttempts || 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1 }),
   }));
 }
 
 function grantForm() {
   return form('grant', [['repos', 'Repositories (comma-separated)'], ['workClasses', 'Classes (comma-separated)'], ['triggerSources', 'Trigger sources (comma-separated)'], ['actions', 'Actions (comma-separated)'], ['runtimes', 'Runtimes (comma-separated)'], ['profiles', 'Profiles (comma-separated)'], ['maxDispatchesPerWindow', 'Max dispatches'], ['reason', 'Reason']], 'Create grant', async (v) => ({
     words: 'Grant created.',
-    value: await post('/api/grants', { ...v, repos: list(v.repos), workClasses: list(v.workClasses), triggerSources: list(v.triggerSources), actions: list(v.actions), runtimes: list(v.runtimes), profiles: list(v.profiles), maxDispatchesPerWindow: Number(v.maxDispatchesPerWindow || 1), maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1, windowHours: 24, maxAggregateConcurrentRuns: 1 }),
+    value: await post('/api/grants', { ...v, repos: list(v.repos), workClasses: list(v.workClasses), triggerSources: list(v.triggerSources), actions: list(v.actions), runtimes: list(v.runtimes), profiles: list(v.profiles), maxDispatchesPerWindow: v.maxDispatchesPerWindow || 1, maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1, windowHours: 24, maxAggregateConcurrentRuns: 1 }),
   }));
 }
 
@@ -312,17 +313,27 @@ function permissions() {
 
 /* ---------------------------------------------------------------- limits and safety */
 
-function policyForm(usage) {
-  const known = usage.runtimes.map((r) => r.subscriptionId);
-  if (!known.length) return h('p', { class: 'dim' }, 'No subscription policy until a runtime is configured.');
-  return form('policy', [['subscriptionId', 'Subscription', { options: known }], ['fiveHourThresholdPercent', 'Five-hour threshold %', { type: 'number' }], ['weeklyThresholdPercent', 'Weekly threshold %', { type: 'number' }], ['safetyMarginPercent', 'Safety margin %', { type: 'number' }], ['maxReadingAgeSeconds', 'Maximum reading age (seconds)', { type: 'number' }]], 'Set subscription policy', async (v) => ({
-    words: 'Policy set.',
-    value: await post(`/api/policies/${encodeURIComponent(v.subscriptionId)}`, {
-      subscriptionId: v.subscriptionId,
-      fiveHourThresholdPercent: Number(v.fiveHourThresholdPercent), weeklyThresholdPercent: Number(v.weeklyThresholdPercent),
-      safetyMarginPercent: Number(v.safetyMarginPercent), maxReadingAgeSeconds: Number(v.maxReadingAgeSeconds),
-    }),
+/** The settings the form shows, each with the name it is saved under. The metered windows and the weekly ramp are `agentsys policy`'s. */
+const POLICY_FIELDS = [
+  ['fiveHourThresholdPercent', 'Five-hour threshold %'], ['weeklyThresholdPercent', 'Weekly threshold %'],
+  ['safetyMarginPercent', 'Safety margin %'], ['maxReadingAgeSeconds', 'Maximum reading age (seconds)'],
+];
+
+/** One subscription's form. A blank is sent as a blank, and the server keeps what is set for it. */
+function policyForm(subscription, policy) {
+  const node = form(`policy:${subscription}`, POLICY_FIELDS.map(([name, label]) => [name, label, { type: 'number', step: 'any' }]), `Set policy for ${subscription}`, async (v) => ({
+    words: `Policy set for ${subscription}.`,
+    value: await post(`/api/policies/${encodeURIComponent(subscription)}`, v),
   }));
+  // The form outlives a redraw, and what is set now does not.
+  for (const [name, label] of POLICY_FIELDS) node.elements[name].parentElement.firstChild.data = `${label}, now ${policy[name]} (blank keeps it)`;
+  return node;
+}
+
+function policyForms(usage) {
+  const policies = new Map(usage.runtimes.map((r) => [r.subscriptionId, r.policy]));
+  if (!policies.size) return h('p', { class: 'dim', 'data-key': 'no-policy' }, 'No subscription policy until a runtime is configured.');
+  return [...policies].map(([id, policy]) => fold(`policy:${id}`, `Set the policy of ${id}`, () => policyForm(id, policy)));
 }
 
 const activation = () => form('activate', [['coordinator', 'Coordinator identity'], ['prompts', 'Prompt identity'], ['mergedPr', 'Merged PR URL']], 'Activate a reviewed version',
@@ -348,7 +359,7 @@ function limits() {
             r.result.ok ? r.result.reading.windows.map((w) => `${w.kind} ${Math.round(w.usedPercent)}%`).join(' · ')
               : [mark('bad', 'unavailable'), ` ${r.result.unavailable.reason}. Next: ${r.result.unavailable.operatorAction}`])))),
         raw(usage),
-        fold('policy', 'Set a subscription policy', () => policyForm(usage)),
+        policyForms(usage),
       ])),
     block('ledger', 'Paid calls', when_(['ledger'], (ledger) => {
       const allowance = ledger.policy.allowanceUsd || 0;
@@ -359,7 +370,7 @@ function limits() {
           h('p', null, h('b', null, `$${left.toFixed(4)}`), ` left of $${allowance}. Unknown actuals keep their bounds.`)),
         ledger.calls.length ? [h('p', { class: 'dim', 'data-key': 'calls' }, `${ledger.calls.length} paid call${ledger.calls.length === 1 ? '' : 's'} recorded.`), raw(ledger.calls)] : nothing('No paid call recorded.'),
         fold('ledger', 'Set the allowance', () => form('ledger', [['allowanceUsd', 'Allowance USD', { type: 'number', step: 'any' }]], 'Set paid-call allowance',
-          async (v) => ({ words: 'Allowance set.', value: await post('/api/ledger/policy', { allowanceUsd: Number(v.allowanceUsd) }) }))),
+          async (v) => ({ words: 'Allowance set.', value: await post('/api/ledger/policy', { allowanceUsd: v.allowanceUsd }) }))),
       ];
     })),
     block('checks', 'Required checks', when_(['evidence'], (evidence) => [

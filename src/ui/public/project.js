@@ -112,7 +112,10 @@ const pullUrl = (project, pr) => `https://github.com/${project.repo}/pull/${pr}`
 const out = (href, ...words) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, ...words);
 const tierParts = (value) => String(value).split(' · ');
 
-/** The same three changes the policy takes, each opening a pull request; nothing is edited in place. */
+/**
+ * The same three changes the policy takes, each opening a pull request; nothing is edited in place.
+ * Numbers go to the server as typed: it refuses a blank, which `Number()` would turn into a 0.
+ */
 function propose(kind, key, anchor) {
   const at = open;
   const project = ctx.picture().projects.find((p) => p.id === at.id);
@@ -130,7 +133,7 @@ function propose(kind, key, anchor) {
     title = `Stop-line for ${key === 'default' ? 'all other work' : key}`;
     const rung = input('Highest rung the loop may reach', value, { type: 'number', min: 0, max: 20 });
     fields = [rung];
-    body = () => ({ kind, label: key, value: Number(rung.field.value) });
+    body = () => ({ kind, label: key, value: rung.field.value });
   } else if (kind === 'tier') {
     const [runtime = '', model = '', effort = '', five = '', weekly = ''] = tierParts(value);
     title = `Who runs ${row.stage}`;
@@ -140,7 +143,7 @@ function propose(kind, key, anchor) {
     const fiveField = input('Five-hour %', five.replace('%', ''), { type: 'number' });
     const weeklyField = input('Weekly %', weekly.replace('%', ''), { type: 'number' });
     fields = [runtimeField, modelField, effortField, fiveField, weeklyField];
-    body = () => ({ kind, stage: row.stage, runtime, model: modelField.field.value, effort: effortField.field.value, fiveHourPercent: Number(fiveField.field.value), weeklyPercent: Number(weeklyField.field.value) });
+    body = () => ({ kind, stage: row.stage, runtime, model: modelField.field.value, effort: effortField.field.value, fiveHourPercent: fiveField.field.value, weeklyPercent: weeklyField.field.value });
   } else {
     title = key.replaceAll('_', ' ');
     const limit = input('New value', value);

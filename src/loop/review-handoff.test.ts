@@ -15,7 +15,7 @@ import { getScorecard, saveScorecard, scorecardFromRun } from '../eval/scorecard
 import type { PullReview } from './github.js';
 import {
   labelDefinition, NEEDS_HUMAN_LABEL, onPull, onTicket, RETIRED_STATUS_LABELS, STATUS_BLOCKED, STATUS_LABELS, STATUS_NEEDS_HUMAN,
-  STATUS_READY, STATUS_WORKING, syncStatusLabels,
+  STATUS_READY, STATUS_SKIPPED, STATUS_WORKING, syncStatusLabels,
 } from './labels.js';
 import { newestReview, parsePrStatus } from './markers.js';
 import { coordinatorCommands, runPass } from './pass.js';
@@ -250,6 +250,25 @@ describe('a finished review the loop lost is recorded from its run, with no new 
     });
     assert.equal(t.commands.reviews[0]?.input.findingCount, 0);
     assert.match(t.review(await t.pass({ ...REAL, stages: ['review'] })).reason, /reviewed at head/);
+  });
+
+  it('records nothing on a pull request a person took over, or whose stop-line came down, since the pass planned it', async () => {
+    for (const [what, change, says, status] of [
+      ['HUMAN', (t) => { t.store.pulls[0]!.labels = ['HUMAN']; }, /got `HUMAN`/, STATUS_SKIPPED],
+      ['draft', (t) => { t.store.pulls[0]!.isDraft = true; }, /became a draft/, STATUS_SKIPPED],
+      ['stop-line', (t) => { t.store.issues[1]!.labels = ['type:chore']; }, /stop-line of PR #20 came down to 2/, STATUS_READY],
+    ] as Array<[string, (t: ReturnType<typeof setup>) => void, RegExp, string]>) {
+      const t = setup();
+      t.commands.retained.set(20, [retained()]);
+      onGitHub(t);
+      // The last read before the plan is made: whose review it is.
+      const read = t.store.pullReviews.bind(t.store);
+      t.store.pullReviews = async (n) => { const reviews = await read(n); change(t); return reviews; };
+      const r = await t.pass();
+      assert.match(t.review(r).result!, says, what);
+      assert.equal(newestReview(ownTexts(t.store.commentsBy.get(20))), undefined, what);
+      assert.ok(t.labels().includes(status), what);
+    }
   });
 
   it('still counts a clean result against an open review thread', async () => {

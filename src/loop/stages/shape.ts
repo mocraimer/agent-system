@@ -1,6 +1,8 @@
 import { chooseOption, HUMAN_LABEL, noOption, noResult, optionsLabel, outputPath, previewDispatch, readOutput, runModel, short, waitsOnRun, whyNot, worktreeDir } from '../context.js';
 import type { Choice, ChoiceRequest } from '../context.js';
+import { closeWorktree, lostRunAt, openWorktree } from '../kept-work.js';
 import { passedOver, stageCause } from '../causes.js';
+import { AT_ONCE, NotWritten } from '../github.js';
 import type { Comment, Issue } from '../github.js';
 import { AUTO_LABEL, NEEDS_HUMAN_LABEL, onTicket, SHAPED_LABEL } from '../labels.js';
 import { carries, loopComment, parseShapeState, renderShapeState, SHAPE_QUESTIONS_MARKER, shapeFingerprint, wholeBody } from '../markers.js';
@@ -12,6 +14,7 @@ import type { ShapeGrants, Tier } from '../policy.js';
 import { shapePrompt, shapeReviewPrompt } from '../prompts.js';
 import { neverLabelled, TAKEN_OFF, takenOff } from '../grant.js';
 import type { TicketText } from '../grant.js';
+import { ticketChanged } from '../still-stands.js';
 import type { ActResult, Item, PassContext, StagePlan } from '../types.js';
 
 /** Reviews that may run and give no usable verdict on one proposal before it goes to a person. */
@@ -50,7 +53,8 @@ function fit(text: string, max: number): string {
  * and before the labels: `shaped` accepts the proposal as it stood when it went on.
  *
  * A run can take an hour, and a person may decide the ticket meanwhile. So the ticket
- * is read again after each run, and nothing is written on one that was decided. A label
+ * is read again after each run, and nothing is written on one that was decided: after the
+ * review nothing waits out a rate limit, and a draft that does is checked again first. A label
  * a person took off is such a decision, and the loop never puts it back.
  */
 export async function planShape(ctx: PassContext): Promise<StagePlan> {
@@ -99,7 +103,8 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
     const round = comments.filter((c) => carries(c, SHAPE_QUESTIONS_MARKER)).length;
     const taskId = `loop-shape-${issue.number}-${fingerprint.slice(0, 8)}${round ? `-r${round}` : ''}`;
     const running = next.kind === 'review' ? reviewTaskId(issue.number, fingerprint, round, state!) : taskId;
-    if (ctx.commands.lostRun(running)) { skip(waitsOnRun(running)); continue; }
+    const lost = ctx.commands.lostRun(running) ? running : lostRunAt(ctx, ['shape', 'shape-review'], ref);
+    if (lost) { skip(waitsOnRun(lost)); continue; }
     planned++;
     const header = [rules.SHAPE_MARKER, rules.renderShapeFingerprint(fingerprint)];
     const request: ChoiceRequest = {
@@ -122,18 +127,27 @@ export async function planShape(ctx: PassContext): Promise<StagePlan> {
         } else {
           const picked = await chooseOption(ctx, request);
           if (!picked.tier) return noOption(picked);
+          const changed = await ticketChanged(ctx, issue);
+          if (changed) return changed;
           const shaped = await draftProposal(ctx, issue, { ...picked, tier: picked.tier }, taskId, stopLine.workType, stopLine.rung);
           if ('produced' in shaped) return shaped;
-          const now = await readAgain(ctx, issue.number, grants);
-          if ('produced' in now) return now;
+          // A person may have decided the ticket while the run worked, or while GitHub's rate limit held the draft back.
+          const last: { answer?: Issue | ActResult } = {};
+          const still = async (): Promise<boolean> => {
+            const now = last.answer = await readAgain(ctx, issue.number, grants);
+            if ('produced' in now && !now.decided) throw new Error(now.summary);
+            return !('produced' in now);
+          };
           draft = fit(shaped.draft, DRAFT_CHARS);
           shapeState = { state: 'pending', shaper: familyOf(picked.tier.runtime), attempts: 0, labels: [] };
           const body = proposalComment(header, grants === 'none' ? undefined : shapeState, draft);
-          if (proposal) {
-            await ctx.store.updateComment(proposal.id, body);
-            commentId = proposal.id;
-          } else {
-            commentId = await ctx.store.createComment(issue.number, body);
+          try {
+            if (proposal) await ctx.store.updateComment(proposal.id, body, { still });
+            commentId = proposal?.id ?? await ctx.store.createComment(issue.number, body, { still });
+          } catch (err) {
+            if (!last.answer || !('produced' in last.answer)) throw err;
+            const kept = err instanceof NotWritten && err.kept ? `; the draft is kept in ${err.kept}` : '';
+            return { ...last.answer, summary: `${last.answer.summary}${kept}` };
           }
           ctx.commands.recordLoop(taskId, { stage: 'shape', item: ref, workType: stopLine.workType, stopLine: stopLine.rung, wrote: `comment ${commentId}` });
           const posted = `proposal ${proposal ? 'updated' : 'posted'} as comment ${commentId}, fingerprint ${short(fingerprint)}`;
@@ -169,7 +183,7 @@ async function draftProposal(
 ): Promise<{ draft: string } | ActResult> {
   const { tier } = choice;
   const dir = worktreeDir(ctx, `shape-${issue.number}`);
-  await ctx.repo.addWorktree(dir, ctx.policyRef);
+  await openWorktree(ctx, dir, ctx.policyRef);
   try {
     const out = outputPath(ctx, taskId);
     const result = await runModel(ctx, {
@@ -181,7 +195,7 @@ async function draftProposal(
     if (!draft) return { produced: false, summary: `no proposal: ${whyNot(result)}`, ...noResult('shape', tier, result, choice) };
     return { draft };
   } finally {
-    await ctx.repo.removeWorktree(dir);
+    await closeWorktree(ctx, dir);
   }
 }
 
@@ -221,9 +235,11 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   }
   const tier = picked.tier!;
   const reviewer = `${tier.model}·${tier.effort}`;
+  const changed = await ticketChanged(ctx, r.issue);
+  if (changed) return changed;
 
   const dir = worktreeDir(ctx, `shape-review-${r.issue.number}`);
-  await ctx.repo.addWorktree(dir, ctx.policyRef);
+  await openWorktree(ctx, dir, ctx.policyRef);
   let text: string | undefined;
   let unread: Pick<ActResult, 'causes' | 'heldBy'> = { causes: [...passedOver(picked.causes), stageCause('the shape review gave no usable verdict', tier)] };
   try {
@@ -239,7 +255,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
     text = result.outcome.kind === 'completed' ? readOutput(out, result) : undefined;
     if (text === undefined) unread = noResult('shape', tier, result, picked);
   } finally {
-    await ctx.repo.removeWorktree(dir);
+    await closeWorktree(ctx, dir);
   }
 
   const now = await readAgain(ctx, r.issue.number, r.grants);
@@ -248,7 +264,7 @@ async function reviewAndLabel(ctx: PassContext, r: Review): Promise<ActResult> {
   const verdict = text === undefined ? undefined : parseShapeVerdict(text);
   const write = async (state: ShapeState, review?: string): Promise<void> => {
     const tail = review === undefined ? '' : `${REVIEW_HEADING} — ${reviewer}, ${independent ? 'independent' : 'same family as the draft'}\n\n${fit(review, REVIEW_CHARS)}`;
-    await ctx.store.updateComment(r.commentId, proposalComment(r.header, state, `${r.draft}${tail}`));
+    await ctx.store.updateComment(r.commentId, proposalComment(r.header, state, `${r.draft}${tail}`), AT_ONCE);
   };
 
   if (!verdict) {
@@ -298,7 +314,7 @@ async function askPerson(ctx: PassContext, number: number, blockers: string[], q
     ...(questions.length ? ['### Questions', ...questions.map((q) => `- ${q}`), ''] : []),
     ...(review ? ['<details><summary>The full shape review</summary>', '', fit(review, REVIEW_CHARS), '', '</details>'] : []),
   ] });
-  const id = await ctx.store.createComment(number, body);
+  const id = await ctx.store.createComment(number, body, AT_ONCE);
   await ctx.store.addLabel(onTicket(number), NEEDS_HUMAN_LABEL);
   return id;
 }
@@ -306,7 +322,7 @@ async function askPerson(ctx: PassContext, number: number, blockers: string[], q
 /** Whether only the repository's owner, members and collaborators have written on the issue. */
 async function collaboratorsOnly(ctx: PassContext, issue: number): Promise<boolean> {
   if (!await ctx.store.openedByCollaborator(issue)) return false;
-  return (await ctx.store.comments(issue)).every((c) => c.trusted === true);
+  return !await ctx.outsiderCommented(issue);
 }
 
 /** A proposal comment: the loop's markers, with the state line where the loop acts on it, then what the run wrote. */

@@ -42,9 +42,11 @@ import { consoleTarget, GIT_READ_LIMIT_MS, readBoard } from '../console/service.
 import { widenIoPool } from '../console/threads.js';
 import { GitRepo } from '../loop/git.js';
 import { GhStore, runGh } from '../loop/github.js';
+import { listUnsent } from '../loop/unsent.js';
+import { unsentLines } from '../loop/supervisor.js';
 import { attestDelivery } from '../loop/attest.js';
 import { useMarkerPrefix } from '../loop/markers.js';
-import { lastPass, LoopBusyError, loopDir, passLogTail } from '../loop/pass.js';
+import { lastPass, LoopBusyError, loopDir, passLogTail, unsentDir } from '../loop/pass.js';
 import { parseStoreConfig, PolicyError, STORE_CONFIG_PATH } from '../loop/policy.js';
 import { ArmingError, arm, armedPathFor, armedStatus, disarm, legacyArmedPath, listArmed, readArmed, runLoop } from '../loop/runner.js';
 import { renderTrust, trustReport } from '../loop/trust.js';
@@ -530,6 +532,7 @@ async function main(argv: string[]): Promise<number> {
           const c = s.counts;
           console.log(`${s.stage.padEnd(9)} ${s.rung.padEnd(13)} ${String(c.queue).padStart(5)} ${String(c.dispatched).padStart(11)} ${String(c.produced).padStart(9)} ${String(c.blocked).padStart(8)} ${String(c.waiting).padStart(8)}`);
         }
+        for (const line of unsentLines(listUnsent(unsentDir(slug)))) console.log(`not posted: ${line}`);
         const tail = passLogTail(slug, 80);
         if (tail) console.log(`\nPass log (last lines of ${join(loopDir(slug), 'passes.log')}):\n${tail}`);
         return 0;
@@ -1353,7 +1356,7 @@ async function dispatchCommand(flags: Map<string, string | true>): Promise<numbe
         `  ${window.kind.padEnd(10)} used ${window.usedPercent}%  reserved ${window.reservedPercent.toFixed(1)}%  ` +
           `margin ${window.marginPercent}%  need ${window.estimatePercent.toFixed(1)}%  available ${window.availablePercent.toFixed(1)}%  ` +
           `${window.fits ? 'fits' : 'DOES NOT FIT'}` +
-          `${window.undeclared ? '  [UNDECLARED — this account reports it; widen --windows]' : ''}`,
+          `${window.undeclared ? '  [UNDECLARED — checked because this account reports it; add it to --windows only if a reading without it should block]' : ''}`,
       );
     }
     console.log(`  estimate basis: ${admission.estimate.basis} — ${admission.estimate.detail}`);

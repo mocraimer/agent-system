@@ -2,35 +2,39 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { admit } from '../core/admission.js';
-import { authorizeDispatch } from '../core/authorize.js';
 import { integrationBase } from '../core/floor.js';
 import type { Outcome } from '../core/outcome.js';
 import type { RuntimeId } from '../core/authority.js';
-import { listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
+import { authorizeDispatch } from '../core/authorize.js';
+import { getRun, listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
 import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
 import type { Machine } from '../core/proc.js';
 import { newId, readJson, stateRoot, withLock, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
-import { adapterFor, dispatchTask, recoverUnsettled } from '../commands.js';
+import { adapterFor, authorizeFrom, dispatchTask, recoverUnsettled } from '../commands.js';
 import { listScorecards, recordLoop, recordRepairCycle, recordReview } from '../eval/scorecard.js';
-import { causeKey } from './causes.js';
 import { missingGrants, retainedReply, short, slugDir, ticketOf } from './context.js';
 import { answerAsks, answerKey, answerOnce } from './operator-answer.js';
-import { ACCEPT_FINDINGS_LABEL, REVIEW_AGAIN_LABEL, onPull, syncStatusLabels } from './labels.js';
+import { ACCEPT_FINDINGS_LABEL, onPull, pullRefNumber, REVIEW_AGAIN_LABEL, syncStatusLabels } from './labels.js';
 import { syncStatusComments } from './status-comment.js';
 import {
   findingsAcceptedAt, LOOP_SIGNATURE, loopComment, loopText, loopTexts, newestReviewRestart, parseFaultMarker, renderAcceptedMarker, renderReviewAgainMarker,
   ticketsNamedBy, useMarkerPrefix,
 } from './markers.js';
+import { wroteIt } from './markers.js';
 import type { LoopAccount } from './markers.js';
 import type { Repo } from './git.js';
+import { AT_ONCE } from './github.js';
+import { listUnsent, pruneUnsent } from './unsent.js';
 import type { Comment, Issue, PullCommit, PullRequest, Store } from './github.js';
 import { buildBoard, runsInFlight } from '../console/facts.js';
 import { readPauses } from '../console/pauses.js';
 import type { SnapshotSource } from '../console/snapshot.js';
 import { ACCOUNT_OUTAGE, deliver, renderMessage, transition } from './notify.js';
 import type { Messenger } from './notify.js';
-import { limit, namesRuntime, numericLimit, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
+import { ownWorkOnly } from './own-work.js';
+import { concurrentRuns, DEFAULT_CONCURRENT_RUNS, limit, namesRuntime, numericLimit, onlyOwnWork, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
 import { loadQueueRules } from './queues.js';
 import type { QueueRules } from './queues.js';
 import { planAssess } from './stages/assess.js';
@@ -51,6 +55,7 @@ import {
 } from './supervisor.js';
 import type { ActResult, Fault, LoopCommands, PassContext, PassOptions, PassStage, ReviewedState, RuntimeProbe, StageName, StagePlan } from './types.js';
 import { STAGES } from './types.js';
+import { ActQueue, beforeDispatch, CapacityWait, claimed, startingOn, subjectOf } from './act-queue.js';
 import { workerEnvironment } from '../core/worker-env.js';
 
 const PLANNERS: Record<StageName, (ctx: PassContext) => Promise<StagePlan>> = {
@@ -173,8 +178,52 @@ const showsRepaired = (ctx: PassContext | undefined, probe: RuntimeProbe): boole
 
 /* ------------------------------------------------------------ production wiring */
 
+/**
+ * What a pass reads of the run history and the scorecards, read once.
+ *
+ * Every stage asks about runs — which reviews ran, which task is in flight, how much of
+ * a grant is spent — and the history is every run record the installation ever kept. A
+ * pass reads it once, after recovery, and adds each run it records itself, so a later
+ * stage sees what an earlier one dispatched without reading the history again. Runs
+ * another process records meanwhile are not in the copy: that is why it is only ever a
+ * preview. A claim reads the history afresh inside the dispatch lock, whatever a stage
+ * planned from.
+ */
+export class PassHistory {
+  private runs: Map<string, RunRecord> | undefined;
+  private wrote: Set<string> | undefined;
+
+  list(): RunRecord[] {
+    this.runs ??= new Map(listRuns().map((r) => [r.id, r]));
+    return [...this.runs.values()];
+  }
+
+  /** A run this pass recorded, as the dispatch returned it. */
+  record(run: RunRecord): void {
+    if (this.runs) this.runs.set(run.id, run);
+  }
+
+  /** Recovery rewrites run records, so a copy taken before it is dropped. */
+  forget(): void {
+    this.runs = undefined;
+  }
+
+  /** Whether a scorecard says the loop wrote this. */
+  wroteIt(what: string): boolean {
+    this.wrote ??= new Set(listScorecards().flatMap((c) => (c.loop?.wrote ? [c.loop.wrote] : [])));
+    return this.wrote.has(what);
+  }
+
+  noteWrote(what: string | undefined): void {
+    if (what !== undefined) this.wrote?.add(what);
+  }
+}
+
 /** The coordinator's own dispatch, authority, admission and scorecard paths, as the loop uses them. */
 export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (line: string) => void = () => {}): LoopCommands {
+  const history = new PassHistory();
+  // Read again before a run counts as lost: it may have ended, and its process gone, since the pass's copy was made.
+  const lost = (r: RunRecord): boolean => lostDispatcher(r) && lostDispatcher(getRun(r.id) ?? r);
   const guarded = (what: string, fn: () => unknown): void => {
     try {
       fn();
@@ -183,8 +232,13 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
     }
   };
   return {
-    dispatch: (input) => dispatchTask(input, factory),
-    authorize: authorizeDispatch,
+    dispatch: async (input) => {
+      const result = await dispatchTask(input, factory, undefined, { history, beforeClaim: beforeDispatch, onClaimed: claimed });
+      if (result.run) history.record(result.run);
+      return result;
+    },
+    // A preview, so it counts from the pass's copy, and reads again only what would refuse. The claim reads the history afresh.
+    authorize: (req) => authorizeFrom(history, req, { starting: startingOn }),
     readiness: (runtime, entry = 'prompt') => factory(runtime).checkReadiness(entry),
     admissionPreview: async (runtime, taskId, estimate) => {
       const adapter = factory(runtime);
@@ -196,12 +250,15 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
         ? { admitted: true, windows: decision.windows }
         : { admitted: false, reason: decision.outcome?.summary ?? 'refused', windows: decision.windows };
     },
-    recover: async () => { await recoverUnsettled(undefined, factory); },
-    inFlight: (taskId) => listRuns().some((r) => r.taskId === taskId && r.status === 'running' && !lostDispatcher(r)),
-    lostRun: (taskId) => listRuns().some((r) => r.taskId === taskId && lostDispatcher(r)),
-    wroteComment: (commentId) => listScorecards().some((c) => c.loop?.wrote === `comment ${commentId}`),
+    recover: async () => {
+      await recoverUnsettled(undefined, factory);
+      history.forget();
+    },
+    inFlight: (taskId) => history.list().some((r) => r.taskId === taskId && r.status === 'running' && !lostDispatcher(r)),
+    lostRun: (taskId) => history.list().some((r) => r.taskId === taskId && lost(r)),
+    wroteComment: (commentId) => history.wroteIt(`comment ${commentId}`),
     reviewsRun: (repo, pr) => {
-      const reviews = listRuns().filter((r) => r.repo === repo && r.workClass === 'loop-review' && r.loop?.stage === 'review' && r.loop.item === `PR #${pr}`
+      const reviews = history.list().filter((r) => r.repo === repo && r.workClass === 'loop-review' && r.loop?.stage === 'review' && r.loop.item === `PR #${pr}`
         && r.loop.head !== undefined
         // A run the runtime never started, or whose prompt was never sent, reviewed nothing.
         && r.runtimeDispatched !== false && r.promptNotSent !== true && r.status !== 'quota-waiting')
@@ -216,7 +273,7 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
       });
     },
     retainedReviews: (repo, pr, at) => {
-      const runs = listRuns().filter((r) => r.repo === repo && r.workClass === 'loop-review' && r.loop?.stage === 'review' && r.loop.item === `PR #${pr}`
+      const runs = history.list().filter((r) => r.repo === repo && r.workClass === 'loop-review' && r.loop?.stage === 'review' && r.loop.item === `PR #${pr}`
         && r.status === 'completed' && r.loop.head?.toLowerCase() === at.head && r.loop.bodyDigest?.toLowerCase() === at.bodyDigest)
         .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
       // A recorded run started before it was recorded, so this leaves out the recorded ones as well.
@@ -235,14 +292,14 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
       });
     },
     attempts: (req) => {
-      const runs = spentAttempts(req.taskId);
+      const runs = spentAttempts(req.taskId, history.list());
       const covered = authorizeDispatch(req, { checkCapacity: false });
       const newest = [...runs].sort((a, b) => a.startedAt.localeCompare(b.startedAt)).at(-1);
       const permitted = covered.allowed ? covered.limits.maxAttempts : newest?.limits.maxAttempts;
-      return { used: runs.length, ...(permitted !== undefined ? { permitted } : {}), unconfirmed: runs.some((r) => r.status === 'remote-uncertain' || lostDispatcher(r)) };
+      return { used: runs.length, ...(permitted !== undefined ? { permitted } : {}), unconfirmed: runs.some((r) => r.status === 'remote-uncertain' || lost(r)) };
     },
     attestedDescription: (repo, pr, head) => {
-      const attested = listRuns().filter((r) => r.repo === repo && r.delivery?.status === 'delivered' &&
+      const attested = history.list().filter((r) => r.repo === repo && r.delivery?.status === 'delivered' &&
         r.delivery.source === 'operator-attested')
         .map((r) => r.loop?.attestedDelivery)
         .filter((d) => d?.kind === 'description' && d.pr === pr && d.head === head)
@@ -250,7 +307,14 @@ export function coordinatorCommands(factory: AdapterFactory = adapterFor, log: (
       return attested ? { ...(attested.reviewCommentAtAttestation ? { reviewCommentAtAttestation: attested.reviewCommentAtAttestation } : {}),
         ...(attested.round ? { round: attested.round } : {}), ...(attested.bodyDigest ? { bodyDigest: attested.bodyDigest } : {}) } : undefined;
     },
-    recordLoop: (taskId, record, runId) => guarded(`the loop record for ${taskId}`, () => recordLoop(`card_${taskId}`, record, runId)),
+    recordLoop: (taskId, record, runId) => guarded(`the loop record for ${taskId}`, () => {
+      const card = recordLoop(`card_${taskId}`, record, runId);
+      history.noteWrote(record.wrote);
+      // It wrote to the run's own record, which the pass's copy has to show.
+      const about = runId ?? card.runIds.at(-1);
+      const run = about === undefined ? undefined : getRun(about);
+      if (run) history.record(run);
+    }),
     recordReview: (taskId, input) => guarded(`the review for ${taskId}`, () => recordReview(`card_${taskId}`, input)),
     recordRepair: (taskId, input) => guarded(`the repair for ${taskId}`, () => recordRepairCycle(`card_${taskId}`, input)),
     exec: (command, args, options) => new Promise((resolve) => {
@@ -340,6 +404,13 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   let statusHome: string | undefined;
   let stallAfter = Number.POSITIVE_INFINITY;
   let ctx: PassContext | undefined;
+  let slots = DEFAULT_CONCURRENT_RUNS;
+  /** The policy's bounds were read. Without them no stage runs: a bound nobody can read is not a default. */
+  let ready = false;
+  const setupFault = (detail: string, err: unknown): void => {
+    faults.push({ stage: 'setup', kind: 'error', subject: 'pass setup', detail, evidence: err instanceof Error ? err.message : String(err) });
+  };
+
   // Every marker the pass reads must come from the account the loop posts as. Without that
   // account no marker can be trusted, so the pass reads none, acts on nothing and says why.
   let account: LoopAccount | undefined;
@@ -353,44 +424,45 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     ctx = await buildContext(deps, options, { slug, passId, startedAt, state, log, account });
     statusHome = limit(ctx.policy, 'status home').value;
     stallAfter = numericLimit(ctx.policy, 'stalled after passes');
-    if (!options.dryRun) await deps.commands.recover();
+    slots = concurrentRuns(ctx.policy);
+    ready = true;
   } catch (err) {
-    faults.push({ stage: 'setup', kind: 'error', subject: 'pass setup', detail: 'the pass could not read its policy or the store', evidence: err instanceof Error ? err.message : String(err) });
+    setupFault('the pass could not read its policy or the store, so no stage ran', err);
+  }
+  // Recovery needs neither: runs a dead process left are settled even by a pass that can start nothing.
+  if (!options.dryRun) {
+    try {
+      await deps.commands.recover();
+    } catch (err) {
+      setupFault('recovering earlier runs failed', err);
+    }
   }
 
   let ranImprove = false;
-  /** Act on a stage's plan, unless this is a dry run, and report it. */
-  const act = async (c: PassContext, plan: StagePlan): Promise<void> => {
+  /** Every stage the pass took, in order: a plan, or the report of a stage paused by the operator. */
+  const taken: Array<StagePlan | StageReport> = [];
+  const subjects = (ref: string): string[] => {
+    const pull = ctx?.pulls.find((p) => p.number === pullRefNumber(ref));
+    const ticket = pull && /^ticket\/(\d+)$/.exec(pull.headRefName)?.[1];
+    return [subjectOf(ref), ...(ticket ? [`#${ticket}`] : [])];
+  };
+  const queue = new ActQueue(slots, deps.signal, subjects, (item) => {
+    const n = Number(/#(\d+)/.exec(item.ref)?.[1]);
+    if (ctx && Number.isInteger(n)) ctx.forget(n);
+  });
+  /** Wait until the next stage may be planned, then plan it; its dispatch items start as slots allow. */
+  const take = async (c: PassContext, plan: () => Promise<StagePlan>): Promise<StagePlan> => {
+    const before = queue.taken();
+    const planned = await plan();
     if (!options.dryRun) {
-      for (const item of plan.items) {
-        if (item.decision.kind !== 'dispatch' || !item.act) continue;
-        if (deps.signal?.aborted) {
-          item.result = { produced: false, summary: 'not started: the loop was asked to stop' };
-          continue;
-        }
-        try {
-          item.result = await item.act();
-          if (item.result.decided) item.decision = { kind: 'skip', reason: item.decision.detail };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          item.result = {
-            produced: false, summary: `error: ${message}`, blocked: `error: ${message}`,
-            causes: [{ key: `error: ${causeKey(message)}`, detail: `error: ${message}` }],
-          };
-          plan.faults.push({ stage: plan.stage, kind: 'error', subject: item.ref, detail: 'acting on the item threw', evidence: err instanceof Error ? err.stack ?? message : message });
-        }
-        plan.faults.push(...(item.result.faults ?? []));
-        const n = Number(/#(\d+)/.exec(item.ref)?.[1]);
-        if (Number.isInteger(n)) c.forget(n);
-      }
-      // After the items have acted: what an operator's label came to is told on the pull request.
-      if (!deps.signal?.aborted) await answerAsks(c, plan);
+      queue.skipTaken(planned, before);
+      queue.add(planned);
     }
-    faults.push(...plan.faults);
-    stages.push(stageReport(plan));
+    taken.push(planned);
+    return planned;
   };
 
-  if (ctx) {
+  if (ctx && ready) {
     // Before any stage reads it: an acceptance is about the head the person was
     // looking at, so it is written down against that head and the label taken
     // back. Left as a label it would go on accepting whatever got pushed next.
@@ -422,30 +494,32 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
       if (!pause) return false;
       const note = `stage paused by operator ${pause.by} since ${pause.at}; nothing dispatched from it`;
       log(`pass ${passId}: ${name} ${note}`);
-      stages.push({ stage: name, rung: rungText(), counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });
+      taken.push({ stage: name, rung: rungText(), counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });
       return true;
     };
     for (const { name, rung: rungName } of STAGES) {
       if (!wanted.includes(name)) continue;
+      // A stage is planned once a slot is free and every run planned before it has one,
+      // so what it reads already shows what the stages before it did with the slots they had.
+      await queue.whenPlannable();
       if (deps.signal?.aborted) {
         log(`pass ${passId}: asked to stop; ${name} and the stages after it were not started`);
         break;
       }
       if (skipPaused(name, () => { const r = rung(policy, rungName); return `${r.number} ${r.name}`; })) continue;
-      let plan: StagePlan;
       try {
-        plan = await PLANNERS[name](ctx);
+        const plan = await take(ctx, () => PLANNERS[name](ctx!));
+        planned.push(plan);
+        for (const n of plan.unplanned ?? []) unplanned.add(n);
       } catch (err) {
         if (SPEAKS_FOR_PULLS.has(name)) for (const p of ctx.pulls) unplanned.add(p.number);
         faults.push({ stage: name, kind: 'error', subject: `${name} stage`, detail: 'planning the stage threw', evidence: err instanceof Error ? err.stack ?? err.message : String(err) });
         continue;
       }
-      planned.push(plan);
-      for (const n of plan.unplanned ?? []) unplanned.add(n);
-      await act(ctx, plan);
     }
 
     // The improve stage runs on its own, longer interval, or when named.
+    await queue.whenPlannable();
     if (!deps.signal?.aborted) {
       try {
         const settings = improveSettings(ctx.policy);
@@ -453,12 +527,40 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
           ? options.stages.includes('improve')
           : !('missing' in settings) && improveDue(settings, state.lastImprove, startedAt);
         if (wantImprove && !skipPaused('improve', () => '-')) {
-          await act(ctx, await planImprove(ctx, deps.improve));
+          await take(ctx, () => planImprove(ctx!, deps.improve));
           ranImprove = true;
         }
       } catch (err) {
         faults.push({ stage: 'improve', kind: 'error', subject: 'improve stage', detail: 'planning the stage threw', evidence: err instanceof Error ? err.stack ?? err.message : String(err) });
       }
+    }
+
+    // Every run the pass started ends before anything is recorded, and then it is
+    // recorded in plan order: what a person reads must not depend on which run finished first.
+    await queue.drain();
+    for (const entry of taken) {
+      if (!('items' in entry && 'faults' in entry)) {
+        stages.push(entry);
+        continue;
+      }
+      const plan = entry;
+      if (!options.dryRun) {
+        for (const item of plan.items) {
+          const { result } = item;
+          plan.faults.push(...(result?.faults ?? []));
+          if (item.decision.kind !== 'dispatch' || !(result?.decided || result?.unread)) continue;
+          // The status comment gives the reason of a skip that says who moves next, so that is what came of it, not the plan.
+          item.decision = result.owner ? { kind: 'skip', reason: result.summary, owner: result.owner } : { kind: 'skip', reason: item.decision.detail };
+          if (result.unread) (plan.unread ??= []).push(item.ref);
+          // With no status to give it, the pull request keeps the label and the comment it has.
+          const pull = /^PR #(\d+)/.exec(item.ref)?.[1];
+          if (pull && !result.owner) unplanned.add(Number(pull));
+        }
+        // After the items have acted: what an operator's label came to is told on the pull request.
+        if (!deps.signal?.aborted) await answerAsks(ctx, plan);
+      }
+      faults.push(...plan.faults);
+      stages.push(stageReport(plan));
     }
 
     // After every stage, because a pull request's status is the strongest thing
@@ -493,7 +595,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   // error. It keeps the streaks it found and reports only breaches, which are real
   // whenever they are seen.
   const stopped = deps.signal?.aborted === true;
-  const counted = classify(stages, faults, state.streaks, ctx && !stopped ? stallAfter : Number.POSITIVE_INFINITY, options.dryRun);
+  const counted = classify(stages, faults, state.streaks, ready && !stopped ? stallAfter : Number.POSITIVE_INFINITY, options.dryRun);
   const { classification, stalls } = counted;
   const because = stopped ? `stopped early by request — ${counted.because}` : counted.because;
   const streaks = stopped ? state.streaks : counted.streaks;
@@ -503,7 +605,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   const report: PassReport = {
     passId, repo: slug, dryRun: options.dryRun, startedAt: startedAt.toISOString(), endedAt: now().toISOString(),
     // A pass that cannot read its policy has work it cannot see; that is not idle.
-    classification: ctx ? classification : 'stalled', because: ctx ? because : `the pass could not start: ${faults[0]?.evidence ?? 'unknown'}`,
+    classification: ready ? classification : 'stalled', because: ready ? because : `the pass could not start: ${faults[0]?.evidence ?? 'unknown'}`,
     stages, faults,
   };
 
@@ -536,12 +638,13 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
         log(`notify: could not read what needs you: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    pruneUnsent(unsentDir(slug));
     let tracking: number | undefined;
     try {
       if (ctx && statusHome) {
         tracking = ctx.rules.trackingIssue(ctx.issues, statusHome).number;
         const mention = notice && deps.notify?.mention ? `@${deps.notify.mention} — ${notice}` : undefined;
-        const id = await postStatus(deps.store, tracking, renderStatus(report, next, tracking, mention), account!);
+        const id = await postStatus(deps.store, tracking, renderStatus(report, next, tracking, mention, listUnsent(unsentDir(slug))), account!);
         log(`supervisor: status comment ${id} on #${tracking} updated${mention ? `, mentioning @${deps.notify!.mention}` : ''}`);
       }
     } catch (err) {
@@ -579,7 +682,10 @@ export async function actOnStageItem(deps: PassDeps, stage: StageName, ref: stri
     if (item.decision.kind !== 'dispatch' || !item.act) {
       throw new StageRefusal(`The ${stage} stage passes over ${ref}: ${item.decision.kind === 'dispatch' ? 'nothing to act on' : item.decision.reason}`);
     }
-    const result = await item.act();
+    const result = await item.act().catch((err: unknown) => {
+      if (err instanceof CapacityWait) throw new StageRefusal(`The ${stage} stage could not start ${ref} now: ${err.reason} Try again when one of them ends.`);
+      throw err;
+    });
     if (!result.produced) throw new StageRefusal(`The ${stage} stage acted on ${ref} and produced nothing: ${result.blocked ?? result.summary}`);
     return result;
   } finally {
@@ -614,8 +720,11 @@ async function buildContext(
   const policy = parseStoreConfig(await deps.repo.show(policyRef, STORE_CONFIG_PATH), `${STORE_CONFIG_PATH} at ${policyRef} ${policyCommit}`);
   useMarkerPrefix(policy.protocol.markerPrefix.value);
   const rules = deps.rules ?? await loadQueueRules(deps.repo, policyRef, policy.protocol.markerPrefix.value);
+  // Before the first issue is read: from here on nothing in the pass can meet another account's.
+  const onlyWorkOf = onlyOwnWork(policy) ? meta.account : undefined;
+  const store = onlyWorkOf === undefined ? deps.store : ownWorkOnly(deps.store, onlyWorkOf, (line) => meta.log(`pass ${meta.passId}: ${line}`));
   const baseSha = await deps.repo.revParse(`origin/${base}`);
-  const [open, pulls] = await Promise.all([deps.store.listOpenIssues(), deps.store.listOpenPulls()]);
+  const [open, pulls] = await Promise.all([store.listOpenIssues(), store.listOpenPulls()]);
   // The loop's own fault issues are reports to a person, not tickets: shaping or
   // assessing them would have the loop working on its own complaints.
   // An issue another account opened is never one of them, whatever it carries.
@@ -626,7 +735,7 @@ async function buildContext(
   // A pull request that completes an open ticket merged after that ticket was
   // opened, so the oldest open ticket bounds how far back to look.
   const opened = tickets.map((i) => i.createdAt).filter((d): d is string => typeof d === 'string').sort();
-  for (const pr of await deps.store.mergedPulls(base, undefined, opened[0])) {
+  for (const pr of await store.mergedPulls(base, undefined, opened[0])) {
     for (const n of ticketsNamedBy(pr)) {
       const known = mergedBy.get(n);
       if (!known || Date.parse(pr.mergedAt ?? '') > Date.parse(known.mergedAt ?? '')) mergedBy.set(n, pr);
@@ -656,17 +765,20 @@ async function buildContext(
     policy,
     rules,
     repo: deps.repo,
-    store: deps.store,
+    store,
+    ...(onlyWorkOf !== undefined ? { onlyWorkOf } : {}),
     commands: deps.commands,
     issues,
     merged,
     pulls,
     triggerSource: `agentsys-loop:${slug}`,
     stateDir: loopDir(slug),
-    comments: (n) => memo(comments, n, () => deps.store.comments(n)),
-    loopComments: async (n) => loopTexts(await memo(comments, n, () => deps.store.comments(n)), meta.account),
-    commits: (n) => memo(commits, n, () => deps.store.pullCommits(n)),
-    issue: (n) => memo(issueCache, n, () => deps.store.issue(n)),
+    comments: (n) => memo(comments, n, () => store.comments(n)),
+    loopComments: async (n) => loopTexts(await memo(comments, n, () => store.comments(n)), meta.account),
+    // Read past the filter: where other accounts are left out, this is the one question about their comments.
+    outsiderCommented: async (n) => (await deps.store.comments(n)).some((c) => c.trusted !== true || (onlyWorkOf !== undefined && !wroteIt(c, onlyWorkOf))),
+    commits: (n) => memo(commits, n, () => store.pullCommits(n)),
+    issue: (n) => memo(issueCache, n, () => store.issue(n)),
     viewerLogin: () => Promise.resolve(meta.account),
     readiness: (runtime, entry) => memo(readiness, `${runtime}:${entry}`, async () => {
       const outcome = await deps.commands.readiness(runtime, entry);
@@ -690,6 +802,9 @@ function appendPassLog(slug: string, text: string): void {
   } catch { /* no log yet */ }
   appendFileSync(path, text, 'utf8');
 }
+
+/** Where a repository's loop keeps what it could not post. */
+export const unsentDir = (slug: string): string => join(loopDir(slug), 'unsent');
 
 /** Read the last pass a loop recorded for a repository, for `agentsys status --repo`. */
 export function lastPass(slug: string): PassReport | undefined {
@@ -721,7 +836,7 @@ async function pinAcceptances(ctx: PassContext): Promise<string[]> {
       await ctx.store.createComment(pr.number, loopComment({ text: [
         `The findings standing against \`${head.slice(0, 8)}\` are accepted, on the \`${ACCEPT_FINDINGS_LABEL}\` label.`,
         'They no longer hold this pull request back. A push past this head puts it back under review.',
-      ], closing: [renderAcceptedMarker(head)], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}` }));
+      ], closing: [renderAcceptedMarker(head)], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}` }), AT_ONCE);
     } else {
       try {
         await answerOnce(ctx, pr.number, ACCEPT_FINDINGS_LABEL, answerKey('accepted', head),
@@ -785,7 +900,7 @@ async function restartReviews(ctx: PassContext): Promise<string[]> {
       await ctx.store.createComment(pr.number, loopComment({ text: [
         `Reviews of this pull request start counting again from \`${short(head)}\`, on the \`${REVIEW_AGAIN_LABEL}\` label.`,
         `The loop reviews it up to ${rules.reviews} more times, each once its newest commit is ${rules.quietMinutes} minutes old, and then leaves it for a person again.`,
-      ], closing: [renderReviewAgainMarker({ head, counted })], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}` }));
+      ], closing: [renderReviewAgainMarker({ head, counted })], signature: `${LOOP_SIGNATURE} in pass ${ctx.passId}` }), AT_ONCE);
     } else {
       try {
         await answerOnce(ctx, pr.number, REVIEW_AGAIN_LABEL, answerKey('standing', standing.head, counted),

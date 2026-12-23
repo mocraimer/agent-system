@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { PiAdapter } from '../adapters/pi.js';
-import { GhStore } from './github.js';
-import { NEEDS_HUMAN_LABEL, onPull, onTicket, STATUS_READY } from './labels.js';
+import { AT_ONCE, EVERY_PASS, GhStore, LOOP_WRITE_RETRIES_MS, NotWritten } from './github.js';
+import { AUTO_LABEL, NEEDS_HUMAN_LABEL, onPull, onTicket, STATUS_READY, STATUS_WORKING } from './labels.js';
 import { loopComment } from './markers.js';
 
 /** Exercise the production gh subprocess boundary without a network or login. */
@@ -483,5 +483,171 @@ describe('which pull requests come from this repository', () => {
     answer(JSON.stringify({ baseRefName: 'dev', isCrossRepository: false }));
     await new GhStore('owner/repo').mergePull(2, 'h', { into: 'dev', never: 'main' });
     assert.equal(calls().some((c) => c.startsWith('pr merge 2')), true);
+  });
+});
+
+describe('a write GitHub turns away for its rate limit', () => {
+  let dir: string;
+  let originalPath: string | undefined;
+
+  /** A `gh` that answers each call with the next line of a script: an error to print, `ok`, or `=` and what GitHub says. */
+  const script = (...answers: string[]): void => { writeFileSync(join(dir, 'answers.json'), JSON.stringify(answers)); };
+  const calls = (): string[][] => readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentsys-gh-limit-'));
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'gh'), `#!${process.execPath}
+const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(join(dir, 'calls.jsonl'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+const file = ${JSON.stringify(join(dir, 'answers.json'))};
+const [now, ...rest] = JSON.parse(fs.readFileSync(file, 'utf8'));
+fs.writeFileSync(file, JSON.stringify(rest));
+if (now.startsWith('slow')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+if (now !== 'ok' && now[0] !== '=') { console.error(now); process.exit(1); }
+console.log(now === 'ok' ? '77' : now.slice(1));
+`, { mode: 0o700 });
+    originalPath = process.env['PATH'];
+    process.env['PATH'] = `${join(dir, 'bin')}:${originalPath ?? ''}`;
+  });
+
+  afterEach(() => {
+    if (originalPath === undefined) delete process.env['PATH']; else process.env['PATH'] = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is written once GitHub takes it, for each way GitHub says so', async () => {
+    script('gh: You have exceeded a secondary rate limit. Please wait a few minutes (HTTP 403)', 'gh: API rate limit exceeded for user ID 1. (HTTP 403)', 'HTTP 429: Too Many Requests', 'gh: was submitted too quickly (HTTP 422)', 'ok');
+    assert.equal(await new GhStore('owner/repo', { waitsMs: [1, 1, 1, 1] }).createComment(5, loopComment({ text: 'the review' })), 77);
+    assert.equal(calls().length, 5);
+    assert.equal(new Set(calls().map((c) => JSON.stringify(c))).size, 1, 'the same write each time');
+  });
+
+  it('is given up only when every wait is used, and any other failure is not tried again', async () => {
+    // A label write asks first which kind the number is.
+    script('=true', 'HTTP 429', 'HTTP 429', 'HTTP 429');
+    await assert.rejects(new GhStore('owner/repo', { waitsMs: [1, 1] }).addLabel(onPull(5), STATUS_WORKING), /429/);
+    assert.equal(calls().length, 4);
+    script('gh: Not Found (HTTP 404)', 'ok');
+    await assert.rejects(new GhStore('owner/repo', { waitsMs: [1, 1] }).createComment(5, loopComment({ text: 'x' })), /404/);
+    assert.equal(calls().length, 5);
+  });
+
+  it('fails at once for a caller a person waits on, and is retried by the loop past the hour a limit takes to reset', async () => {
+    script('HTTP 429', 'ok');
+    await assert.rejects(new GhStore('owner/repo').createComment(5, loopComment({ text: 'x' })), /429/);
+    assert.ok(LOOP_WRITE_RETRIES_MS.reduce((a, b) => a + b, 0) > 3_600_000);
+  });
+
+  it('is never tried again when it acts on what was just read, whose conditions may no longer hold', async () => {
+    const store = new GhStore('owner/repo', { waitsMs: [1, 1] });
+    // What it reads first, where it reads something.
+    const acts: Array<[string, () => Promise<unknown>, string?]> = [
+      ['merge', () => store.mergePull(5, 'abc', { into: 'dev', never: 'main' }), '={"baseRefName":"dev","isCrossRepository":false}'],
+      ['close', () => store.closeIssue(5)],
+      ['an operator\'s label', () => store.removeLabel(onPull(5), 'apply-comment'), '=true'],
+      ['a grant', () => store.addLabel(onTicket(5), AUTO_LABEL), '=false'],
+      ['a claim', () => store.createComment(5, loopComment({ text: 'claimed' }), AT_ONCE)],
+      ['a release', () => store.createPull({ base: 'main', head: 'dev', title: 't', body: 'b' }, AT_ONCE)],
+      ['a release body', () => store.updatePullBody(5, 'b', AT_ONCE)],
+    ];
+    for (const [what, act, read] of acts) {
+      script(...(read ? [read] : []), 'HTTP 429', 'ok');
+      const before = existsSync(join(dir, 'calls.jsonl')) ? calls().length : 0;
+      await assert.rejects(act, /429/, what);
+      assert.equal(calls().length - before, read ? 2 : 1, what);
+    }
+    script('=true', 'HTTP 429', 'ok');
+    await store.removeLabel(onPull(5), STATUS_WORKING);
+  });
+
+  it('is asked about before every try where it must not land late, and stays on disk when the answer is no', async () => {
+    const store = new GhStore('owner/repo', { waitsMs: [1, 1, 1], keepIn: join(dir, 'unsent') });
+    const asks = (...answers: Array<boolean | string>) => ({ left: answers, still: () => { const a = answers.shift()!; return typeof a === 'string' ? Promise.reject(new Error(a)) : Promise.resolve(a); } });
+    const before = (): number => (existsSync(join(dir, 'calls.jsonl')) ? calls().length : 0);
+    const kept = (): number => (existsSync(join(dir, 'unsent')) ? readdirSync(join(dir, 'unsent')).length : 0);
+
+    script('HTTP 429', 'HTTP 429', 'ok');
+    const yes = asks(true, true, true);
+    assert.equal(await store.createComment(5, loopComment({ text: 'a draft' }), yes), 77);
+    assert.deepEqual([calls().length, yes.left.length, kept()], [3, 0, 0]);
+
+    // A change ends it: at once with nothing written or kept, or after a wait with the text on disk and named.
+    let at = before();
+    await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), asks(false)), (e: Error) => e instanceof NotWritten && e.kept === undefined);
+    assert.deepEqual([before() - at, kept()], [0, 0]);
+    script('HTTP 429', 'ok');
+    at = before();
+    await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), asks(true, false)), (e: Error) => e instanceof NotWritten && existsSync(e.kept!) && e.message.includes(e.kept!));
+    assert.deepEqual([before() - at, kept()], [1, 1]);
+
+    // A question that got no answer is asked again, for as long as a refused write is tried.
+    script('HTTP 429', 'ok');
+    at = before();
+    assert.equal(await store.createComment(5, loopComment({ text: 'a draft' }), asks('HTTP 429', true, 'HTTP 429', true)), 77);
+    assert.deepEqual([before() - at, kept()], [2, 1]);
+    at = before();
+    await assert.rejects(store.createComment(5, loopComment({ text: 'a draft' }), asks('unreadable', 'unreadable', 'unreadable', 'unreadable')), /unreadable; .*kept in/s);
+    assert.deepEqual([before() - at, kept()], [0, 2]);
+  });
+
+  it('says in the log what waits and until when', async () => {
+    script('HTTP 429', 'ok');
+    const log: string[] = [];
+    const from = Date.now();
+    await new GhStore('owner/repo', { waitsMs: [20], log: (line) => log.push(line) }).createComment(5, loopComment({ text: 'the review' }));
+    const told = /^github: rate limited on a comment on #5; trying again at (\S+) \(try 2 of 2\)$/.exec(log.join('\n'));
+    assert.ok(told, log.join('\n'));
+    assert.ok(Date.parse(told[1]!) >= from + 20 && Date.parse(told[1]!) <= Date.now() + 20);
+  });
+
+  it('is on disk before the wait starts, and gone once GitHub took it', async () => {
+    script('HTTP 429', 'HTTP 429', 'ok');
+    const kept: string[][] = [];
+    const store = new GhStore('owner/repo', { waitsMs: [1, 1], keepIn: join(dir, 'unsent'), log: () => kept.push(readdirSync(join(dir, 'unsent'))) });
+    assert.equal(await store.createComment(5, loopComment({ text: 'the review' })), 77);
+    assert.equal(kept.length, 2);
+    assert.deepEqual([kept[0]!.length, kept[1]], [1, kept[0]], 'one file, whatever the number of waits');
+    assert.deepEqual(readdirSync(join(dir, 'unsent')), []);
+
+    // Something else going wrong after a wait loses no more than the limit does.
+    script('HTTP 429', 'HTTP 502');
+    await assert.rejects(store.createComment(5, loopComment({ text: 'the review' })), /502.*kept in .*unsent/s);
+    assert.equal(readdirSync(join(dir, 'unsent')).length, 1);
+    // What every pass writes anew is not worth a file.
+    script('=true', 'HTTP 429', 'HTTP 429', 'HTTP 429', 'HTTP 429', 'HTTP 429', 'HTTP 429');
+    await assert.rejects(store.addLabel(onPull(5), STATUS_WORKING), /429/);
+    await assert.rejects(store.updateComment(5, loopComment({ text: 'the status' }), EVERY_PASS), /429/);
+    assert.equal(readdirSync(join(dir, 'unsent')).length, 1);
+  });
+
+  it('waits no longer when the stop came while GitHub was turning it away', { timeout: 20_000 }, async () => {
+    const stopping = new AbortController();
+    const log: string[] = [];
+    script('slow HTTP 429', 'HTTP 429', 'ok');
+    const write = new GhStore('owner/repo', { waitsMs: [600_000, 600_000], signal: stopping.signal, log: (line) => log.push(line), keepIn: join(dir, 'unsent') }).createComment(5, loopComment({ text: 'the review' }));
+    while (!existsSync(join(dir, 'calls.jsonl'))) await new Promise((r) => setTimeout(r, 2));
+    stopping.abort();
+    await assert.rejects(write, /429.*kept in/s);
+    assert.deepEqual([calls().length, readdirSync(join(dir, 'unsent')).length], [2, 1]);
+  });
+
+  it('is tried once more when the loop is asked to stop, then fails with what it was to say kept on disk', async () => {
+    const stopping = new AbortController();
+    const log: string[] = [];
+    const store = new GhStore('owner/repo', { waitsMs: [600_000, 600_000], signal: stopping.signal, log: (line) => log.push(line), keepIn: join(dir, 'unsent') });
+    script('HTTP 429', 'HTTP 429', 'ok');
+    const write = store.createComment(5, loopComment({ text: 'the review' }));
+    while (log.length === 0) await new Promise((r) => setTimeout(r, 2));
+    stopping.abort();
+    await assert.rejects(write, /429.*what it was to say is kept in .*unsent/s);
+    assert.equal(calls().length, 2);
+    const [kept] = readdirSync(join(dir, 'unsent'));
+    assert.deepEqual((JSON.parse(readFileSync(join(dir, 'unsent', kept!), 'utf8')) as { what: string; input: unknown }).input, { body: 'the review' });
+    assert.match(log.at(-1)!, /gave up on a comment on #5 after 2 tries.*unsent/);
+
+    script('HTTP 429', 'ok');
+    const second = new GhStore('owner/repo', { waitsMs: [600_000], signal: AbortSignal.abort() });
+    await assert.rejects(second.createComment(6, loopComment({ text: 'x' })), /429/, 'a write begun after the stop has one try');
   });
 });

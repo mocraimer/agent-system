@@ -1,7 +1,7 @@
 # ADR: The operator declares which windows a subscription meters; a usage reading never decides it
 
 ## Status
-Accepted
+Accepted; amended by 20261223-codex-five-hour-window-is-optional: Codex stays declared weekly-only because a missing five-hour figure must not block it, not because it has no five-hour window
 
 ## Area
 Admission

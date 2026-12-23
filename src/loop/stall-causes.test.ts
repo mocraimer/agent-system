@@ -1002,8 +1002,9 @@ describe('a pull request that waits for a person, or whose lost review is recove
   it('waits when the last reviewer\'s quota goes between the plan and the dispatch, whatever the used-up one says', async () => {
     const { store, commands, d } = await oneSpent();
     let asked = 0;
-    commands.admissionPreview = () => Promise.resolve(++asked % 2 === 1 ? { admitted: true } : { admitted: false, reason: FIVE_HOUR_REFUSAL, windows: [verdict('five-hour')] });
+    commands.admissionPreview = () => Promise.resolve(++asked === 1 ? { admitted: true } : { admitted: false, reason: FIVE_HOUR_REFUSAL, windows: [verdict('five-hour')] });
     for (let i = 0; i < 3; i++) {
+      asked = 0;
       const r = await runPass(d, { ...FULL, stages: ['review'] });
       assert.equal(reviewItem(r).decision, 'dispatch');
       assert.equal(r.classification, 'waiting', r.because);

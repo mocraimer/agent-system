@@ -453,7 +453,7 @@ the declaration is yours to set:
 | Subscription | Windows | Why |
 |---|---|---|
 | `claude-max` | five-hour, weekly | Both are reported and both are enforced. |
-| `openai-codex` (local Pi and Codex cloud) | weekly | Operator ruling, 2026-09-09: "its true codex does not have hourly and has only weekly usage." |
+| `openai-codex` (local Pi and Codex cloud) | weekly | Operator ruling, 2026-12-23: the five-hour limit is checked when a reading has it, and a reading without it does not block. |
 
 ```
 agentsys policy --subscription openai-codex --as you@example.com --windows weekly
@@ -473,8 +473,9 @@ Two consequences follow, and neither is a loophole:
 - A window you did **not** declare, which the account reports anyway, is checked too.
   Your declaration narrows what must be *present*; it never licenses admitting past a
   limit the account is really enforcing, because a declaration can be a typo or a plan
-  that changed tier. Such a window is flagged `UNDECLARED` in the admission output, so
-  widen `--windows` rather than leave it to be rediscovered.
+  that changed tier. Such a window is flagged `UNDECLARED` in the admission output.
+  Widen `--windows` if a reading without it should block; leave it, as for Codex, if
+  work should go on without it.
 
 Four more behaviours are worth knowing before they surprise you.
 
@@ -959,6 +960,39 @@ an older build wrote names no boot: if its id is in use after a reboot, check wi
 runs and delete that `.pid` file. A lock file that is empty or cut off is taken over too; one that cannot
 be read stops the loop, with its path in the error. A dry run takes no lock.
 
+### What a run leaves behind
+
+A fix, sweep or shape run works in a worktree the loop removes afterwards. Whatever the run came to, the
+loop first saves what it changed as `worktree.patch` in the run's evidence folder. The patch holds every
+changed file, committed or not, and also untracked files that git does not ignore, such as a scratch file
+or an unignored credential a check wrote. It stays on this machine; read it before you share it.
+
+Commits and stashes the run made that no remote has are kept in the clone under `refs/agentsys/<run id>/`.
+That covers a rebase it did not finish and a commit it moved away from. The loop never removes a stash.
+One made meanwhile that it cannot tell from yours is mentioned, and not kept or named.
+
+The item's result names the file within the state directory and the refs, and the pass log gives the full
+path. The next attempt of a fix or sweep is told both, unless the earlier one delivered. To use the patch
+yourself, check out the commit the result names and run `git apply` on it. `git show <ref>` shows a kept
+commit, and `git update-ref -d <ref>` drops it.
+
+If saving fails, the result says so, the worktree stays, and `worktree.json` in the run's evidence folder
+names its path. The next attempt tries again, and so does the first attempt after a loop was killed during
+a run. If only the files cannot be saved, the folder is moved aside, where git no longer works, and
+`worktree.json` and the pass log say where. No patch is written when the changed files take more than 100
+MB, before and after added up; that folder is moved aside without another try. If the commits cannot be
+kept, no attempt starts until they can: from the next pass on, a fix's pull request is at `loop:needs-human`
+with a comment that says so, and a sweep or shape reports a fault. Remove the cause the pass log gives, and
+the next pass saves them and goes on. While nobody has confirmed that a run stopped, nothing else starts on
+its pull request or ticket in that stage.
+
+These worktrees are under `/var/tmp`. The loop does not delete a folder it kept or moved aside, but the
+system may: systemd's own default removes files there after 30 days, and some distributions switch that
+off (`systemd-tmpfiles --cat-config` shows the `/var/tmp` line). Copy out what you still need. Saved
+patches and kept refs are not under `/var/tmp`.
+
+Review, assess, merge-check and replay runs may only read, so nothing is saved for them.
+
 ### Deploying a merged change
 
 After a change to this repository merges into `main`, put it in front of the armed loop with:
@@ -990,7 +1024,10 @@ person merges it; the merge, release and verify stages have nothing to do, and t
 into `main` whatever a grant or stop-line says. Merging is yours. Its store configuration sets
 `shape grants | auto`, so the loop applies `shaped` and `auto` itself after a clean review, under the rule
 in its section "What the loop grants by itself" (see
-[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The loop reviews every open pull request against `main` after a quiet period, yours included.
+[When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself)). The repository is
+public, so its store configuration also sets `work opened by | loop account`: the loop works only on issues
+and pull requests your account opened (see [A public repository](#a-public-repository)). It reviews every one
+of your open pull requests against `main` after a quiet period.
 
 Set it up in this order, after the change that adds it has merged and been deployed:
 
@@ -1256,7 +1293,8 @@ and a commit with neither is read as the family of the first `sweep` row.
 
 A pass reads the store once, then takes each stage in order. For every item it
 decides *dispatch*, *skip* with a reason, or *blocked* with a reason, and in a real
-pass acts on what it decided.
+pass acts on what it decided. It runs one model at a time unless you
+[raise the limit](#how-many-model-runs-at-once).
 
 **Whose comments the loop believes.** The loop keeps its records on GitHub as hidden markers in its own
 comments and issues. Before a pass reads any of them it asks GitHub which account `gh` posts as, and from
@@ -1316,9 +1354,9 @@ decision](adr/20261222-a-grant-covers-the-text-the-person-read.md).
 |---|---|---|
 | shape | proposal, or granted where the store opts in | Drafts a shape and its Manifest (`figure-out`, then `define`) for an unshaped ticket whose proposal is missing or stale, and posts it as the proposal comment with the body's fingerprint. With the Loop limits row `shape grants` missing or `none`, that is all: it applies no label. Where the row is `shaped` or `auto`, a model of the other family reviews the proposal and the loop labels the ticket; see [When the loop shapes and grants by itself](#when-the-loop-shapes-and-grants-by-itself). |
 | assess | granted | For each effort whose assessment fingerprint moved, proposes a verdict per ungranted ticket and posts it as that effort's one assessment comment. Changes no ticket. |
-| sweep | pr-open | Picks one granted ticket — an interrupted claim first, otherwise the oldest ready one — writes the claim comment, and runs `run-ticket` in a worktree of `dev`, which opens the pull request and stops. The run is told to end every commit with a one-time attempt trailer; a pull request whose commits all carry it is credited as delivered, and any other stays unverified for you to attest. |
+| sweep | pr-open | Picks up to `sweep runs per pass` granted tickets (3 when the row is absent), interrupted claims first and then the oldest ready ones. For each it writes the claim comment and runs `run-ticket` in its own worktree of `dev`, which opens the pull request and stops. The run is told to end every commit with a one-time attempt trailer; a pull request whose commits all carry it is credited as delivered, and any other stays unverified for you to attest. |
 | review | reviewed | Tries independent review tiers against `dev` at the current head. If none can start, it may use a same-family fallback marked `independent=no`; a tier that began reviewing but failed, has used its attempts, or may still be running does not trigger that fallback. Posts the review with its marker, as a comment that opens with a one-line verdict, folds `/review-pr`'s summary away, and ends with a `Next:` line saying who acts. The marker's `findings=<N>` counts only findings at medium or above; low findings stay in the review text and never trigger a fix. A re-review — whenever the newest loop review sits at an older head, whoever pushed since — is given the previous review and its head, and counts as blocking: previous medium-or-above findings still unresolved, new medium-or-above findings in the change since that head, and new high or critical findings anywhere in the pull request. A pull request the loop did not open is reviewed only after its newest commit has aged past a quiet period, and only up to a limit; see [Pull requests the loop did not open](#pull-requests-the-loop-did-not-open). |
-| fix | clean | For a pull request the loop opened, runs one fix only when its newest review at the current head has findings and matches the current PR description digest, rechecked before dispatch. A same-family fallback review (`independent=no`) is eligible; fix does not require independence. A changed description or historical digestless review needs a fresh review before automatic fixing; an explicit operator comment instruction is a separate path. The fix pushes to the branch and replies per finding. A run that pushes nothing but answers the findings (with evidence rather than code) has its reply posted as that round, and the review stage then re-reviews the same head with the answer in hand. Stops at the round cap, or when the re-review after such an answer still has findings. Each fix run is given the ticket's title and body, as granted, as its scope; a finding outside that scope is answered `[out-of-scope]`, not done. An `apply-comment` label sends your own comment to a fix run in place of the review, and does so on a pull request the loop did not open only when its author applied it; see [Operator labels](#operator-labels). |
+| fix | clean | For a pull request the loop opened, runs one fix only when its newest review at the current head has findings and matches the current PR description digest, rechecked before dispatch. A same-family fallback review (`independent=no`) is eligible; fix does not require independence. A changed description or historical digestless review needs a fresh review before automatic fixing; an explicit operator comment instruction is a separate path. The fix pushes to the branch and replies per finding. A run that pushes nothing but answers the findings (with evidence rather than code) has its reply posted as that round, and the review stage then re-reviews the same head with the answer in hand. A run that leaves a change behind, committed or not, has not answered: nothing is posted, and the change is kept (see [What a run leaves behind](#what-a-run-leaves-behind)). Stops at the round cap, when its attempts at that head are used up, or when the re-review after such an answer still has findings. Each fix run is given the ticket's title and body, as granted, as its scope; a finding outside that scope is answered `[out-of-scope]`, not done. An `apply-comment` label sends your own comment to a fix run in place of the review, and does so on a pull request the loop did not open only when its author applied it; see [Operator labels](#operator-labels). |
 | merge | dev | See `merge-dev` above. Closed until a stop-line reaches 5. |
 | close | dev | Closes a ticket whose work has merged into `dev` — its `ticket/<n>` pull request, or one with a line starting `Closes`/`Fixes`/`Resolves #<n>` — when it carries the label the store configuration names (`auto` today): a DONE comment, its claim released, closed as completed. A merged ticket without that label, and without a human assignee or `HUMAN` label, gets a one-time warning comment and a grace period: the *Loop limits* row `close other merged tickets after days`, or 3 days when the row is absent. A reply after the warning, or a `HUMAN` label, keeps the ticket open and on the status comment for a person. If nobody replies and the grace period elapses, the loop closes it. When `close on assessment verdict: yes` is in the *Loop limits* table, the stage also acts on "should be closed" verdicts in the effort's current assessment: for each such ticket (duplicate, already done, or no longer true) it posts one comment citing the kind and the evidence, then closes the ticket as not planned. The assessment must be current; if any candidate changed since it was written, verdict closes for that effort are skipped. Tickets with a human assignee, `HUMAN`, `auto`, or `escalated` are left alone. Without the setting, only a person may close on a verdict. No model runs. |
 | release | release | When the store's release rule says one is due, opens the `dev` → `main` pull request, or refreshes the open one's body, and stops. Never merges and never runs `scripts/release.sh`. |
@@ -1336,6 +1374,147 @@ whose command the base branch does not carry, or that could not reach what it ch
 is `blocked` too. Only a check that ran and found a mismatch is `fail`, and only a
 `fail` opens an issue. No *Release checks* table, or no deploy workflow, and the
 verify stage does nothing.
+
+### How many model runs at once
+
+Two rows in the *Loop limits* table of the target's store configuration set how much one loop does at
+the same time. The loop reads them from the base branch at the start of each pass.
+
+| Row | When absent | What it bounds |
+|---|---|---|
+| `concurrent runs` | 1 | The model runs one loop has in flight at once. |
+| `sweep runs per pass` | 3 | The tickets the sweep stage works in one pass: interrupted claims first, then the oldest ready ones. |
+
+With `concurrent runs` at 1 the runs go one after another, so three sweeps make a pass longer. Set
+`sweep runs per pass` to 1 for one ticket a pass. The `shape runs per pass` row still bounds the
+proposals a pass drafts, whatever `concurrent runs` says.
+
+**The grants bound it too.** A grant's `--max-aggregate-concurrent` limits its own runs whatever the row
+says, across every loop and hand dispatch that uses it. With `concurrent runs` at 5 and one review grant
+at 1, reviews still go one at a time, and the other four slots serve stages whose grants have room.
+`agentsys grant list` shows each grant's limit. To change it, revoke the grant and create one with the
+number you want; a second grant beside a busy one does not add slots, because the first grant that covers
+a run decides. Each grant's dispatches per window, each task's
+attempts and the subscription thresholds hold as before: claims are made one at a time and count every
+run in flight.
+
+**Raising it.** Raise the grants you want to run wider first, then the row, in steps (2, then 5, then
+10), and read a few passes in between:
+
+- a run that found its grant busy says `waiting for a free slot: … already has 1 concurrent run(s); its
+  limit is 1`. It spends no attempt and leaves no run record, and a review that waits never moves to a
+  worse reviewer for it. It starts in the same pass once a run of this pass is done with that grant. It
+  waits for the next pass when only another loop or a hand dispatch holds the grant, when another loop
+  takes the freed slot first, or when a model already ran for the item;
+- a grant whose slots are all held by runs that never settled does not make anything wait. Those are runs
+  whose process was killed, whose outcome is unknown, or that another host started, so that this one cannot see
+  whether they still run. A renamed machine is such a host to its own earlier runs. The refusal names each one and what settles it.
+  Until then a review moves to its next reviewer, and other work is blocked. What settles a run depends on
+  where it ran:
+
+  | Runtime | What settles it |
+  |---|---|
+  | `claude-local` | `agentsys recover`, once its process has ended. The next pass does this itself. |
+  | `pi-local` | `agentsys recover` only if its log shows it stopped. A killed Pi run's log does not: stop what is left of it and use [`agentsys resolve-pi`](#after-an-interruption). |
+  | `claude-web`, `codex-cloud` | No command. Open the session at claude.ai/code, or the task in the Codex web UI. |
+
+- a stage that only waits for a busy grant is `waiting`, never stalled: the run that holds it is alive and will end;
+- `a run for this subject is in flight` means an earlier stage of this pass is still working that pull
+  request or ticket. The next pass looks again.
+
+**Taking work back while it waits.** An item can wait an hour for its turn. When it comes, and before it claims,
+posts or starts anything, the stage reads the ticket or pull request again. It starts nothing where a person
+closed it, put `HUMAN` on it, or lowered its stop-line, and nothing on a ticket whose labels, assignees, text or
+grant changed at all. An assessment asks this of its tracking ticket only: the tickets it covers may change, and
+the next pass then assesses again. Taking `auto` off a queued ticket is therefore enough to stop it. The pass log says
+`not started:` with the reason, and the next pass plans the item as it then is. What GitHub does not answer about
+is not started either. A run that has started goes on: `agentsys status` finds it.
+
+The pass writes its results, labels and status comments after its last run has ended, in the order it
+planned them. A long run therefore delays the labels of the runs that finished before it. Reviews, fixes and
+proposals are posted as each run ends.
+
+**Lowering it after a problem.** Lower `concurrent runs` on the base branch; 1 is one run at a time. The
+next pass takes the new value, and runs already in flight finish under the old one. To hold back one stage
+without a merge, revoke its grant: nothing new starts from it, and its runs in flight finish.
+
+**Stopping a busy loop.** After a stop request no further model run starts. The runs in flight finish, their
+results are posted and recorded, and the rest is listed as `not started: the loop was asked to stop`. A review
+between two reviewers says which one already ran. `systemctl --user restart` and `loop disarm` send that
+request, but systemd kills the service 30 seconds later, and every run still in flight with it. To put a new
+build in place, use `scripts/deploy.sh --restart`. It leaves a loop alone while the loop has a child process,
+which every run on this machine is. It cannot see a run on a vendor's servers, or a loop that is only waiting
+for GitHub's rate limit to end; what that loop was waiting to post is on disk by then.
+
+**When GitHub limits the loop's writes.** What a run produced, such as a review or a fix's reply, is tried
+again when GitHub turns it away for its rate limit: first after 2 seconds and then less often, for a little
+over an hour. So are status labels and fault issues. A shape proposal is tried again only while its ticket is
+still undecided, which the loop reads before each try; while GitHub does not answer that, it waits too. If a
+person decided the ticket meanwhile, the pass log names the file that holds the draft. The log names each wait, what it is for and when it
+ends. A stop request ends the wait: the write is tried once more, and a write that first comes after the
+request is tried once. A write that acts on what the loop has just read is never tried again: a merge, a
+close, a ticket claim, `shaped` or `auto` on a ticket, a release pull request, or taking back your label. It fails at once, and the next pass
+checks its conditions again. More runs at once make more writes at once, so lower the row if passes keep
+waiting there.
+
+**When a result was not posted.** Its text is saved under `loop/<repository>/unsent/` in the state directory
+before the first wait, so a killed loop does not lose it, and the file goes once GitHub takes the text.
+`agentsys loop status`, `agentsys status --repo <path>` and the loop's status comment say how many files wait
+there and name the newest. The loop keeps the 50 newest, for 30 days, and never posts them itself: by then
+someone may have pushed or answered. Nothing depends on them either. A lost review is not among them: the next
+pass posts it from what its run left, with no new run (see
+[When a finished review was lost](#pull-request-status-labels)). Other work is done again where it is still
+wanted, at the cost of another run. To save that run, or to publish a fix's reply (its commits are already
+pushed), check that the pull request or ticket has not moved since. Then post the file from the loop's own
+GitHub account, since the loop reads its records only from there, and delete it:
+
+```
+jq .input "$FILE" | eval "gh $(jq -r '.request | @sh' "$FILE")" && rm "$FILE"
+```
+
+**What is different with both rows at 1.** Runs go one after another, in the order they always did. These
+things changed with this feature all the same:
+
+- a run whose grant is busy waits, where it used to be refused, so a review no longer moves to a worse
+  reviewer and the pull request is not labelled blocked;
+- results, label answers and faults are recorded once the pass's last run has ended, not after each stage;
+- a stop request that arrives while a run is being set up keeps that run from starting;
+- a rate-limited result is tried again for up to an hour, and the pass waits for it;
+- each stage reads its ticket or pull request again right before it starts a run, and starts none on one that
+  changed;
+- a pass that cannot read one of its limits rows runs no stage. It still recovers earlier runs, and its fault
+  names the row;
+- a git command that finds the clone locked by another is tried again;
+- the pass plans from one reading of the run history, so a run another loop starts meanwhile is seen only when
+  a run is claimed. One that ended meanwhile is seen before anything is refused because of it.
+
+### A public repository
+
+Anyone can open an issue or a pull request on a public repository, and comment on yours. The store
+configuration's *Loop limits* table says whose work the loop takes:
+
+| `work opened by` | What the loop works on |
+|---|---|
+| missing or `anyone` | Every open issue and pull request, each under its stage's own rules. |
+| `loop account` | Only what the account the loop posts as opened. A pull request also has to come from a branch of the repository itself. |
+
+Any other value is a policy error, and the pass runs no stage. With `loop account`:
+
+- **Everything else is left out of every stage**: no shape, assessment, sweep, review, fix, merge or answer,
+  no label and no comment. A label on it changes nothing, whoever applied it. An author GitHub does not
+  name counts as someone else, and so do a fork's pull request and an app's.
+- **Other people's comments and reviews on your items are left out too.** They reach no prompt the loop writes and
+  decide nothing, with one exception: the loop does not put `auto` on a ticket another account has commented on.
+- **What you link still counts.** A ticket of yours that says `Depends on: #12` waits until issue #12 is closed,
+  whoever opened it. A pull request somebody else opened closes no ticket through the loop, even once you merge it.
+- **The pass log names what was left out**, by number: `left out 1 open issue(s) not opened by <account> in this
+  repository: #12`. The console shows those items as **not in play**.
+
+To have the loop work on something another person reported, open an issue of your own that says what you want done.
+
+A model run reads GitHub itself, with your `gh` login. Every prompt tells it to use only your account's words
+and gives it commands that filter out the rest, but nothing stops a run that ignores that. To keep other people's
+text off the repository altogether, limit who can interact with it in GitHub's settings, under *Moderation options*.
 
 ### Pull requests the loop did not open
 
@@ -1395,7 +1574,7 @@ Every whole real pass leaves each open pull request against the loop's base with
 |---|---|---|
 | `loop:working` | A stage dispatched it, or has it queued. | The loop. |
 | `loop:blocked` | A stage wanted to act and was refused: quota, concurrency, authority, or no reachable tier. | The loop retries; the status comment says when it needs you. |
-| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
+| `loop:needs-human` | The loop cannot advance it: every independent reviewer's attempts used up, a run nobody has confirmed stopped (one left by a killed loop included), a fix round that made no progress, the fix round cap, fix attempts used up at that head, commits of an earlier fix that could not be kept, the review limit of a pull request the loop did not open, a review of an older description that nothing will redo, or no stage had a plan for it. | You. |
 | `loop:ready` | It is at its stop-line. The loop is done, which does not mean the change is good: below the fix stage, findings may stand. | You review and merge it. |
 | `loop:skipped` | The loop does not act on it: a draft, `HUMAN`, or another author's. | Nobody, unless you want the loop to take it. |
 

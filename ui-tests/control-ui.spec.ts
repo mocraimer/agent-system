@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createCoordinatorCommands } from '../dist/commands.js';
 import { Feed } from '../dist/console/feed.js';
+import { savePolicy } from '../dist/core/admission.js';
 import { startUiServer } from '../dist/ui/server.js';
 import { stopConsole } from './console-fixture.js';
 import { go, noSideways } from './console-page.js';
@@ -17,6 +18,10 @@ import type { UsageResult } from '../src/core/usage.js';
 const run = promisify(execFile);
 const root = process.cwd();
 const operator = 'ui-e2e@example.test';
+const POLICY = {
+  subscriptionId: 'ui-test-subscription', fiveHourThresholdPercent: 60, weeklyThresholdPercent: 70, safetyMarginPercent: 5, maxReadingAgeSeconds: 300,
+  applicableWindows: ['five-hour', 'weekly'] as ('five-hour' | 'weekly')[], weeklyRampHours: 24,
+};
 
 type ApiPayload = {
   approvals?: { id: string }[];
@@ -169,7 +174,7 @@ async function fillDispatch(page: Page, values: Record<string, string>): Promise
     'Trigger source (optional)': values.triggerSource ?? '',
     Prompt: 'run the isolated browser task',
     'Estimate: five-hour %': '1',
-    'Estimate: weekly %': '1',
+    'Estimate: weekly %': values.weeklyPercent ?? '1',
     'Uncertainty %': '1',
     'Estimate basis detail': 'bounded browser test estimate',
     'Estimate basis': 'operator-bound',
@@ -264,6 +269,7 @@ test('drives the control workflow with isolated fake adapters and survives resta
   const fake = new BrowserFakeAdapter();
   const commands = createCoordinatorCommands(() => fake);
   await initState(state);
+  savePolicy(POLICY);
   let server = await serveNoProjects(commands);
   try {
     await page.goto(server.url);
@@ -274,6 +280,11 @@ test('drives the control workflow with isolated fake adapters and survives resta
     await expect(started(page)).toContainText('Adapter invoked: no');
     expect(fake.usageCalls).toBe(0);
     expect(fake.dispatchCalls).toBe(0);
+
+    // An estimate left blank is refused, not taken as a run that costs nothing.
+    await fillDispatch(page, { taskId: 'task-blank-estimate', weeklyPercent: '' });
+    await expect(page.getByText('estimate.weeklyPercent must be between 0 and 100.', { exact: true })).toBeVisible();
+    expect((await apiJson(page, '/api/status?taskId=task-blank-estimate')).runs).toEqual([]);
 
     const approvalId = await createApproval(page);
 
@@ -314,6 +325,15 @@ test('drives the control workflow with isolated fake adapters and survives resta
     await expect(page.getByRole('heading', { name: 'Can each runtime start work?' })).toBeVisible();
     await expect(page.locator('.readiness li')).not.toHaveCount(0);
     expect(fake.readinessCalls).toBeGreaterThan(0);
+    const policy = await openForm(page, 'limits', 'Set the policy of ui-test-subscription');
+    await expect(policy.getByLabel('Weekly threshold %, now 70 (blank keeps it)')).toHaveValue('');
+    await policy.getByLabel('Five-hour threshold %').fill('45');
+    await policy.getByRole('button', { name: 'Set policy for ui-test-subscription', exact: true }).click();
+    await expect(policy.locator('pre')).toContainText('"fiveHourThresholdPercent": 45');
+    // Only the field that was filled in changed: the blank ones and the ramp the form does not show are as they were.
+    expect(JSON.parse((await policy.locator('pre').textContent())!)).toEqual({ ok: true, data: { ...POLICY, fiveHourThresholdPercent: 45 } });
+    await expect(policy.getByLabel('Five-hour threshold %, now 45 (blank keeps it)')).toBeVisible();
+    savePolicy(POLICY);
     const ledger = await openForm(page, 'limits', 'Set the allowance');
     await ledger.getByLabel('Allowance USD').fill('25');
     await ledger.getByRole('button', { name: 'Set paid-call allowance', exact: true }).click();

@@ -279,7 +279,10 @@ The coordinator's controls, grouped by what you want to do:
   unsettled work; operations and jobs.
 - **Permissions**: standing grants (create, narrow, revoke) and approvals.
 - **Limits and safety**: runtime readiness, subscription windows and policy, the
-  paid-call allowance, required checks, versions.
+  paid-call allowance, required checks, versions. Each subscription has its own
+  policy form, which shows the current values and changes only the fields you fill
+  in. The metered windows and the weekly ramp are set with `agentsys policy`, and
+  the form leaves them as they are.
 - **Records**: find any item, loop runs, coordinator runs and their evidence
   files (listed under the run), scorecard feedback.
 
