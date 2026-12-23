@@ -404,7 +404,8 @@ async function trials(ctx: PassContext, deps: ImproveDeps, row: KnobRow, templat
     : { ...before, runtime: draft.tier.runtime, model: draft.tier.model, effort: draft.tier.effort };
   const replay = {
     repo: ctx.repo, dispatch: (input: DispatchTaskInput) => dispatchWaiting(ctx, input), scratch: join(ctx.stateDir, 'replay'), triggerSource: ctx.triggerSource,
-    pull: deps.pull,
+    // A frozen case can name a pull request from before the store took only its own account's.
+    pull: ctx.onlyWorkOf === undefined ? deps.pull : (n: number) => ctx.store.pull(n),
   };
   await replaySuite(replay, suite, before);
   await replaySuite(replay, suite, after, draft.kind === 'prompt' ? draft.template : promptTemplate(template));

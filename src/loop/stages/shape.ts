@@ -322,7 +322,7 @@ async function askPerson(ctx: PassContext, number: number, blockers: string[], q
 /** Whether only the repository's owner, members and collaborators have written on the issue. */
 async function collaboratorsOnly(ctx: PassContext, issue: number): Promise<boolean> {
   if (!await ctx.store.openedByCollaborator(issue)) return false;
-  return (await ctx.store.comments(issue)).every((c) => c.trusted === true);
+  return !await ctx.outsiderCommented(issue);
 }
 
 /** A proposal comment: the loop's markers, with the state line where the loop acts on it, then what the run wrote. */

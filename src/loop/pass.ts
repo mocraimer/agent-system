@@ -32,7 +32,8 @@ import { readPauses } from '../console/pauses.js';
 import type { SnapshotSource } from '../console/snapshot.js';
 import { ACCOUNT_OUTAGE, deliver, renderMessage, transition } from './notify.js';
 import type { Messenger } from './notify.js';
-import { concurrentRuns, DEFAULT_CONCURRENT_RUNS, limit, namesRuntime, numericLimit, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
+import { ownWorkOnly } from './own-work.js';
+import { concurrentRuns, DEFAULT_CONCURRENT_RUNS, limit, namesRuntime, numericLimit, onlyOwnWork, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
 import { loadQueueRules } from './queues.js';
 import type { QueueRules } from './queues.js';
 import { planAssess } from './stages/assess.js';
@@ -708,8 +709,11 @@ async function buildContext(
   const policy = parseStoreConfig(await deps.repo.show(policyRef, STORE_CONFIG_PATH), `${STORE_CONFIG_PATH} at ${policyRef} ${policyCommit}`);
   useMarkerPrefix(policy.protocol.markerPrefix.value);
   const rules = deps.rules ?? await loadQueueRules(deps.repo, policyRef, policy.protocol.markerPrefix.value);
+  // Before the first issue is read: from here on nothing in the pass can meet another account's.
+  const onlyWorkOf = onlyOwnWork(policy) ? meta.account : undefined;
+  const store = onlyWorkOf === undefined ? deps.store : ownWorkOnly(deps.store, onlyWorkOf, (line) => meta.log(`pass ${meta.passId}: ${line}`));
   const baseSha = await deps.repo.revParse(`origin/${base}`);
-  const [open, pulls] = await Promise.all([deps.store.listOpenIssues(), deps.store.listOpenPulls()]);
+  const [open, pulls] = await Promise.all([store.listOpenIssues(), store.listOpenPulls()]);
   // The loop's own fault issues are reports to a person, not tickets: shaping or
   // assessing them would have the loop working on its own complaints.
   // An issue another account opened is never one of them, whatever it carries.
@@ -720,7 +724,7 @@ async function buildContext(
   // A pull request that completes an open ticket merged after that ticket was
   // opened, so the oldest open ticket bounds how far back to look.
   const opened = tickets.map((i) => i.createdAt).filter((d): d is string => typeof d === 'string').sort();
-  for (const pr of await deps.store.mergedPulls(base, undefined, opened[0])) {
+  for (const pr of await store.mergedPulls(base, undefined, opened[0])) {
     for (const n of ticketsNamedBy(pr)) {
       const known = mergedBy.get(n);
       if (!known || Date.parse(pr.mergedAt ?? '') > Date.parse(known.mergedAt ?? '')) mergedBy.set(n, pr);
@@ -750,17 +754,19 @@ async function buildContext(
     policy,
     rules,
     repo: deps.repo,
-    store: deps.store,
+    store,
+    ...(onlyWorkOf !== undefined ? { onlyWorkOf } : {}),
     commands: deps.commands,
     issues,
     merged,
     pulls,
     triggerSource: `agentsys-loop:${slug}`,
     stateDir: loopDir(slug),
-    comments: (n) => memo(comments, n, () => deps.store.comments(n)),
-    loopComments: async (n) => loopTexts(await memo(comments, n, () => deps.store.comments(n)), meta.account),
-    commits: (n) => memo(commits, n, () => deps.store.pullCommits(n)),
-    issue: (n) => memo(issueCache, n, () => deps.store.issue(n)),
+    comments: (n) => memo(comments, n, () => store.comments(n)),
+    loopComments: async (n) => loopTexts(await memo(comments, n, () => store.comments(n)), meta.account),
+    outsiderCommented: async (n) => (await deps.store.comments(n)).some((c) => c.trusted !== true),
+    commits: (n) => memo(commits, n, () => store.pullCommits(n)),
+    issue: (n) => memo(issueCache, n, () => store.issue(n)),
     viewerLogin: () => Promise.resolve(meta.account),
     readiness: (runtime, entry) => memo(readiness, `${runtime}:${entry}`, async () => {
       const outcome = await deps.commands.readiness(runtime, entry);

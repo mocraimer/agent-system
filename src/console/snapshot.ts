@@ -71,6 +71,8 @@ export type CheckState = 'success' | 'failure' | 'pending' | 'none';
 export interface PullFact {
   number: number;
   title: string;
+  /** The login that opened it; absent where the read did not say, which no reader trusts. */
+  author?: string;
   headRefName: string;
   /** True when the head branch is in this repository; absent from a snapshot saved before it was read, where the pull request counts as a fork's. */
   sameRepo?: boolean;
@@ -132,6 +134,7 @@ const ISSUE_FIELDS = `
 
 const PULL_FIELDS = `
   number title body headRefName isCrossRepository headRefOid baseRefName baseRefOid isDraft state mergedAt mergeable createdAt updatedAt
+  author { __typename login }
   labels(first: 50) { nodes { name } }
   mergedBy { login }
   commits(last: 1) { nodes { commit { message statusCheckRollup { state } } } }
@@ -176,6 +179,7 @@ export function toPullFact(raw: Raw): PullFact {
   return {
     number: Number(raw['number']),
     title: String(raw['title'] ?? ''),
+    ...(raw['author'] ? { author: login(raw['author']) } : {}),
     headRefName: String(raw['headRefName'] ?? ''),
     sameRepo: raw['isCrossRepository'] === false,
     headRefOid: String(raw['headRefOid'] ?? ''),

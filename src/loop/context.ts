@@ -13,6 +13,7 @@ import type { PullRequest } from './github.js';
 import type { Family, ResolvedStopLine, Tier } from './policy.js';
 import { familyOf, resolveStopLine, stageOptions, tierLabel } from './policy.js';
 import { loopName, ticketOf } from './markers.js';
+import { ownWorkRule } from './own-work.js';
 import { promptDigest } from './prompts.js';
 import type { PromptStage } from './prompts.js';
 import { rankOptions, renderChoice, weeklyRoom } from './ranking.js';
@@ -255,7 +256,7 @@ export async function runModel(ctx: PassContext, run: ModelRun): Promise<ModelRe
     actions: run.actions,
     triggerSource: ctx.triggerSource,
     ...(run.actions.includes('open-pr') ? { prBase: ctx.base } : {}),
-    prompt: run.prompt,
+    prompt: ctx.onlyWorkOf === undefined ? run.prompt : `${run.prompt}\n\n${ownWorkRule(ctx.slug, ctx.onlyWorkOf)}`,
     repoPath: run.cwd,
     ...(run.outputPath ? { outputPath: run.outputPath } : {}),
     loop: run.loop ?? { stage: run.stage, item: run.taskId, workType: 'unknown' },
