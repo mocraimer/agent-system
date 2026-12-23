@@ -31,8 +31,8 @@ closed items are read again, a gateway error is asked once more, and the first v
 ### lines
 Run: `npm run --silent build && npx playwright test ui-tests/lines.spec.ts`
 Proves: the map over the real server at 1440 and 400 px, keyboard from the map to a finished decision,
-working runs kept apart from old ones that share a mark, and records and usage windows drawn as being
-read.
+working runs kept apart from old ones that share a mark, a capsule for each of several runs at once,
+nothing offered for another account's items, and records and usage windows drawn as being read.
 
 ### views
 Run: `npm run --silent build && npx playwright test ui-tests/views.spec.ts`
@@ -63,11 +63,12 @@ updates when the read ends without losing typed text, focus or the selection. It
 meanwhile.
 
 ### acting
-Run: `npm run --silent build && npx playwright test ui-tests/console-acting.spec.ts`
+Run: `npm run --silent build && npx playwright test ui-tests/console-acting.spec.ts ui-tests/console-outcomes.spec.ts`
 Proves: while the board moves under an open page, an inbox action carries the token of the row that
 was clicked and a changed row is refused and read again, the open decision stays without buttons
 when it leaves the queue and its refusal stays its own, the other grants are read again after an
-action, and the freshness line says when the server cannot be reached.
+action, and the freshness line says when the server cannot be reached. "Nothing changed" is said only of
+an action the server refused; a lost answer is "not known", and a re-dispatch is followed to its end.
 
 ### mistakes
 Run: `npm run --silent build && npx playwright test ui-tests/review.spec.ts`
