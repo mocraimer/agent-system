@@ -453,7 +453,7 @@ the declaration is yours to set:
 | Subscription | Windows | Why |
 |---|---|---|
 | `claude-max` | five-hour, weekly | Both are reported and both are enforced. |
-| `openai-codex` (local Pi and Codex cloud) | weekly | Operator ruling, 2026-09-09: "its true codex does not have hourly and has only weekly usage." |
+| `openai-codex` (local Pi and Codex cloud) | weekly | Operator ruling, 2026-12-23: the five-hour limit is checked when a reading has it, and a reading without it does not block. |
 
 ```
 agentsys policy --subscription openai-codex --as you@example.com --windows weekly
@@ -473,8 +473,9 @@ Two consequences follow, and neither is a loophole:
 - A window you did **not** declare, which the account reports anyway, is checked too.
   Your declaration narrows what must be *present*; it never licenses admitting past a
   limit the account is really enforcing, because a declaration can be a typo or a plan
-  that changed tier. Such a window is flagged `UNDECLARED` in the admission output, so
-  widen `--windows` rather than leave it to be rediscovered.
+  that changed tier. Such a window is flagged `UNDECLARED` in the admission output.
+  Widen `--windows` if a reading without it should block; leave it, as for Codex, if
+  work should go on without it.
 
 Four more behaviours are worth knowing before they surprise you.
 

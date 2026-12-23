@@ -8,7 +8,7 @@
 | 2026-10-14 | [Prompt proposals open only in a repository the floor names](20261014-prompt-proposals-need-a-named-repository.md) | Accepted | Ticket loop |
 | 2026-10-15 | [A build becomes the running system only through a reviewed merge and an explicit operator activation](20261015-activation-needs-merge-and-operator.md) | Accepted | Release and configuration |
 | 2026-10-15 | [The loop's policy lives in the target repository's store configuration, read from the fetched base branch on every pass](20261015-loop-policy-read-from-target-base.md) | Accepted | Ticket loop |
-| 2026-10-15 | [The operator declares which windows a subscription meters; a usage reading never decides it](20261015-subscription-windows-are-declared.md) | Accepted | Admission |
+| 2026-10-15 | [The operator declares which windows a subscription meters; a usage reading never decides it](20261015-subscription-windows-are-declared.md) | Accepted; amended by [20261223-codex-five-hour-window-is-optional](20261223-codex-five-hour-window-is-optional.md): Codex stays declared weekly-only because a missing five-hour figure must not block it, not because it has no five-hour window | Admission |
 | 2026-10-15 | [What a runtime does not confirm is recorded as unknown, and requested, resolved and observed settings are kept apart](20261015-unconfirmed-run-settings-are-unknown.md) | Accepted | Run evidence |
 | 2026-10-15 | [Merge, auto-merge, force-push, release and production deploy are refused before authority is consulted](20261015-unsafe-actions-refused-before-authority.md) | Accepted | Authority |
 | 2026-11-06 | [Why a pull request is blocked or stopped is told in one comment the loop edits in place](20261106-pull-request-status-is-one-editable-comment.md) | Accepted; amended by [20261221-needs-human-and-ready-replace-stopped](20261221-needs-human-and-ready-replace-stopped.md): `loop:needs-human` and `loop:ready` replace `loop:stopped`, and the comment covers both | Ticket loop |
@@ -25,3 +25,4 @@
 | 2026-12-22 | [A grant covers only the ticket text the person read](20261222-a-grant-covers-the-text-the-person-read.md) | Accepted | Ticket loop |
 | 2026-12-22 | [A review's effort follows the size of the pull request](20261222-review-effort-follows-size.md) | Accepted | Ticket loop |
 | 2026-12-22 | [The console answers from what it holds, and decides only on a read begun after the request](20261222-the-console-answers-from-what-it-holds-and-decides-on-a-fresh-read.md) | Accepted | Operator console |
+| 2026-12-23 | [The Codex five-hour window is checked when a reading has it, and never required](20261223-codex-five-hour-window-is-optional.md) | Accepted | Admission |
