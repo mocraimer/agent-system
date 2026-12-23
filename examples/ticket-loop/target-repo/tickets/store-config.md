@@ -143,6 +143,7 @@ one option per model family; the loop ranks them by weekly room on every pass.
 | close other merged tickets after days | 3 |
 | close on assessment verdict | yes |
 | shape grants | none |
+| work opened by | anyone |
 | reviews per outside pull request | 3 |
 | outside pull request quiet minutes | 30 |
 | improve minimum sample | 10 |
