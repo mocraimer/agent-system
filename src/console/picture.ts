@@ -43,9 +43,9 @@ const DOES: Record<StageName, string> = {
   sweep: 'builds a granted ticket',
   review: 'reviews a pull request',
   fix: 'repairs what a review found',
-  merge: 'merges into dev',
+  merge: 'merges into the base branch',
   close: 'closes merged tickets',
-  release: 'releases what is in dev',
+  release: 'releases what was merged',
   verify: 'checks a deployed release',
 };
 
