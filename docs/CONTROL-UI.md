@@ -258,8 +258,10 @@ One axis over the last 3 hours, 12 hours, 3 days or 2 weeks: per project, runs a
 bars (one lane per stage when the project is opened) with the loop's passes under
 them, and below them the subscription windows with limits and resets. A bar's
 colour and shape say how the run ended. Runs too many to draw one by one become
-columns, and a column opens the hours around it. Filter by project, stage, model
-or only trouble. A hatched stretch has no record, which is not the same as idle.
+columns, and a column opens the hours around it. Amber is only a run that waits
+for you, lost or with an unknown end; one that ended unconfirmed or was stopped
+is not. Filter by project, stage, model or only trouble, which keeps the amber
+ones. A hatched stretch has no record, which is not the same as idle.
 
 ### Improve
 

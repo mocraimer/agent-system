@@ -1,6 +1,6 @@
 /** The project, time, improve and More views and an item's record, against the real server over an invented store. */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCoordinatorCommands } from '../dist/commands.js';
@@ -187,6 +187,32 @@ test('time draws more runs at once than its rows hold as columns, not as bars ov
     await expect(page.locator('#time-view .t-column').first()).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('#time-view .t-run')).toHaveCount(0);
   }, crowdedRuns);
+});
+
+/** Forty runs that ended with nothing to confirm them, one of them stopped by the operator: none waits for anyone. */
+function unconfirmedRuns(f: ConsoleFixture): void {
+  crowdedRuns(f);
+  mkdirSync(join(f.state, 'scorecards'), { recursive: true });
+  writeFileSync(join(f.state, 'scorecards', 'card_stopped.json'), JSON.stringify(card('card_stopped', { stage: 'sweep', item: '#636', workType: 'chore' },
+    { repo: FIXTURE_SLUG, runIds: ['run_crowd_0'], stops: [{ runId: 'run_crowd_0', by: OPERATOR, at: new Date().toISOString() }] })));
+}
+
+test('time paints amber only what waits for you: a run not confirmed or stopped is not in trouble', async ({ page }) => {
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    await page.getByRole('button', { name: '12 h', exact: true }).click();
+    const view = page.locator('#time-view');
+    await expect(view.locator('.t-column').first()).toBeVisible({ timeout: 20_000 });
+    await expect(view.locator('.t-column .trouble')).toHaveCount(0);
+    await expect(view.locator('.t-column[aria-label*="in trouble"]')).toHaveCount(0);
+    // In a column they look as their bars do, not as confirmed ones.
+    await expect(view.locator('.t-column .unconfirmed').first()).toBeAttached();
+    await expect(view.locator('.t-column .stopped')).toHaveCount(1);
+    await expect(view.locator('.t-column .done')).toHaveCount(0);
+    await view.getByRole('button', { name: 'only trouble' }).click();
+    await expect(view.locator('.t-column, .t-run')).toHaveCount(0);
+    await expect(view).toContainText('No run shown is lost or of unknown end');
+  }, unconfirmedRuns);
 });
 
 test('improve draws a column too tall for marks as a bar of one slice per run, and lists the settings run too few times', async ({ page }) => {

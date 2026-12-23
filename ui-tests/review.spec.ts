@@ -786,8 +786,8 @@ for (const theme of ['light', 'dark'] as const) {
     }, { seed: finishedAndWaiting });
     await consoleOn(page, async () => {
       await go(page, 'time');
-      expect.soft(await contrast(page, '#time-view .t-column .done'), 'a column').toBeGreaterThanOrEqual(3);
-    }, { seed: crowdedRuns });
+      for (const mark of ['#time-view .t-column .done', '#time-view .t-column .unconfirmed']) expect.soft(await contrast(page, mark), mark).toBeGreaterThanOrEqual(3);
+    }, { seed: (f) => crowdedRuns(f, 20) });
   });
 }
 

@@ -11,7 +11,8 @@ import { END_WORDS, glyph, itemNumber, PROVIDERS, shortModel, STAGES, windowName
 
 const DAY = 24 * HOUR;
 const RANGES = [[3, '3 h'], [12, '12 h'], [72, '3 days'], [336, '2 weeks']];
-const TROUBLE = new Set(['unconfirmed', 'stopped', 'lost', 'uncertain']);
+/** The ends that wait for you. Amber says that and nothing else. */
+const TROUBLE = new Set(['lost', 'uncertain']);
 const BAD_PASS = new Set(['blocked', 'breach']);
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** A row of bars and a window's step line, grown into what the screen has to give. */
@@ -215,10 +216,10 @@ function density(project, runs, height, scale, now, current) {
   const columns = new Map();
   for (const run of runs) {
     const at = Math.floor(run.from / slice) * slice;
-    const column = columns.get(at) || { at, all: 0, trouble: 0, running: 0 };
+    const column = columns.get(at) || { at, all: 0, trouble: 0, running: 0, stopped: 0, unconfirmed: 0 };
     column.all++;
     if (TROUBLE.has(run.end)) column.trouble++;
-    if (run.end === 'running') column.running++;
+    else if (run.end !== 'confirmed') column[run.end]++;
     columns.set(at, column);
   }
   const most = Math.max(1, ...[...columns.values()].map((c) => c.all));
@@ -228,16 +229,23 @@ function density(project, runs, height, scale, now, current) {
     const x = Math.max(0, scale.x(c.at));
     const width = Math.max(2, Math.min(scale.now, scale.x(c.at + slice)) - x - 0.8);
     const words = `${c.all} run${c.all === 1 ? '' : 's'}${c.trouble ? `, ${c.trouble} in trouble` : ''} · ${stamp(c.at, now)}, ${span(slice)}. Press to look closer`;
-    const trouble = c.trouble * unit;
-    const running = c.running * unit;
+    // One part for each way of ending, from the top, in the colours their bars have.
+    let y = height - c.all * unit;
+    const part = (cls, runs, more) => {
+      if (!runs) return null;
+      y += runs * unit;
+      return s('rect', { class: cls, 'data-key': cls, x, y: y - runs * unit, width, height: runs * unit, ...more });
+    };
     return s('g', {
       class: 't-column', 'data-key': `d${c.at}`, 'data-mark': `d${c.at}`, 'data-from': c.at, 'data-do': 'zoom', 'data-at': c.at,
       tabindex: `d${c.at}` === current || (!current && c.at === last) ? 0 : -1, role: 'button', 'aria-label': words, 'data-tip': words,
     },
     s('rect', { class: 't-hit', x, y: 0, width, height }),
-    s('rect', { class: 'done', x, y: height - c.all * unit, width, height: c.all * unit }),
-    c.trouble ? s('rect', { class: 'trouble', x, y: height - c.all * unit, width, height: trouble }) : null,
-    c.running ? s('rect', { class: 'going', x, y: height - c.all * unit + trouble, width, height: running }) : null);
+    part('trouble', c.trouble),
+    part('going', c.running),
+    part('stopped', c.stopped, { fill: 'url(#t-stopped)' }),
+    part('unconfirmed', c.unconfirmed),
+    part('done', c.all - c.trouble - c.running - c.stopped - c.unconfirmed));
   });
 }
 
@@ -504,7 +512,7 @@ function filters(picture, history, stacked) {
 /** Every colour and shape the view uses, and no other. Columns of many runs sum the endings up. */
 const legend = (dense) => h('p', { class: 't-legend', 'data-key': 'legend' },
   ['confirmed', 'unconfirmed', 'stopped', 'lost', 'uncertain', 'running'].map((end) => h('span', { 'data-key': end }, h('i', { class: `past ${end}`, 'aria-hidden': 'true' }), END_WORDS[end])),
-  dense ? h('span', { 'data-key': 'trouble' }, h('i', { class: 'key-trouble' }), 'in columns: any trouble') : null,
+  dense ? h('span', { 'data-key': 'trouble' }, h('i', { class: 'key-trouble' }), 'in columns: lost or end unknown') : null,
   h('span', { 'data-key': 'p' }, h('i', { class: 'key-pass' }), 'pass with progress'), h('span', { 'data-key': 'i' }, h('i', { class: 'key-pass p-idle' }), 'idle'), h('span', { 'data-key': 'w' }, h('i', { class: 'key-pass p-waiting' }), 'waiting'),
   h('span', { 'data-key': 'b' }, h('i', { class: 'key-pass p-bad' }), 'blocked or breach'), h('span', { 'data-key': 's' }, h('i', { class: 'key-pass p-stalled' }), 'stall'), h('span', { 'data-key': 'g' }, h('i', { class: 'key-gap' }), 'no record'));
 
@@ -541,6 +549,7 @@ export function draw(width) {
     open.error ? h('p', { class: 'view-note bad', 'data-key': 'error', role: 'status' }, `The history could not be read again: ${open.error}. What is shown ends ${age(ctx.now() - Date.parse(history.to))} ago.`) : null,
     h('div', { class: `t-body${stacked ? ' stacked' : ''}`, 'data-key': 'body', style: { '--t-label': `${label}px` } },
       h('div', { class: 't-axis-row', 'data-key': 'axis' }, stacked ? null : h('span'), axis(scale)),
+      open.trouble && prepared.every((p) => !p.runs.length) ? h('p', { class: 'view-note', 'data-key': 'no-trouble', role: 'status' }, 'No run shown is lost or of unknown end.') : null,
       prepared.map((p) => group(p, scale, now, stacked)),
       picture.windowsError ? h('p', { class: 'view-note bad', 'data-key': 'windows-error', role: 'status' }, `Subscription windows can’t all be read: ${picture.windowsError}`) : null,
       windows.length ? h('div', { class: 't-windows', 'data-key': 'windows' }, windows.map((w) => windowRow(w, live(w), scale, now))) : null,

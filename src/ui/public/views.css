@@ -330,6 +330,8 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-column .done { fill: var(--ok-fill); stroke: var(--ok); stroke-width: 1; }
 .t-column .trouble { fill: var(--you); }
 .t-column .going { fill: var(--run-fill); }
+.t-column .stopped { stroke: var(--edge); }
+.t-column .unconfirmed { fill: var(--raise); stroke: var(--edge); stroke-width: 1; }
 .t-column:hover .done { fill: var(--ok); }
 .t-pass.p-progress { fill: var(--ok); }
 .t-pass.p-waiting { fill: var(--edge); fill-opacity: .4; stroke: var(--edge); stroke-width: 1; }
