@@ -92,6 +92,8 @@ export class Feed {
   private readonly files = new StampedFiles();
   private readonly options: Required<Omit<FeedOptions, 'projects' | 'headroom'>>;
   private records: Records = { runs: [], scorecards: [] };
+  /** Counts the reads that found a run or a scorecard added, removed or written over. */
+  private recordsRevision = 0;
   private recordsReady = false;
   private recordsError: string | undefined;
   private usual = new Map<string, UsualTimes>();
@@ -334,7 +336,10 @@ export class Feed {
   private async readRecords(): Promise<void> {
     try {
       const next = await this.options.records();
-      if (!this.recordsReady || !same(next.runs, this.records.runs) || !same(next.scorecards, this.records.scorecards)) this.usual.clear();
+      if (!this.recordsReady || !same(next.runs, this.records.runs) || !same(next.scorecards, this.records.scorecards)) {
+        this.usual.clear();
+        this.recordsRevision++;
+      }
       this.records = next;
       this.recordsReady = true;
       this.recordsError = undefined;
@@ -371,10 +376,9 @@ export class Feed {
       const now = this.options.now().getTime();
       const due = now - this.polled < this.options.watchedMs && !freshness.refreshing && now - held.lastStore >= this.options.storeMs;
       const key = JSON.stringify([
-        freshness.revision, this.recordsReady, this.recordsError !== undefined, this.records.runs.length, this.records.scorecards.length,
+        freshness.revision, this.recordsRevision, this.recordsError !== undefined,
         ...['state.json', 'paused.json'].map((f) => this.files.stamp(join(loopDir(project.repo), f))),
         this.files.stamp(currentPath(project.repo)),
-        this.runsOf(project.repo).map((r) => r.status).join(),
       ]);
       held.freshness = freshness;
       if (due || key !== held.key) {

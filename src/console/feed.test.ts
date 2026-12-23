@@ -212,6 +212,18 @@ describe('the live picture is kept in memory', () => {
     assert.deepEqual(runs.map((r) => r.id), ['run_new']);
   });
 
+  it('reads a project again when one of its scorecards is written over in place', async () => {
+    const asked: string[] = [];
+    const recorded = card('card_1', { stage: 'review', item: 'PR #1', workType: 'bug' });
+    saveScorecard(recorded);
+    const feed = open({ projects: [noting(asked)], armed: async () => [] });
+    await until(() => feed.live() as LivePicture, (p) => p.projects[0]!.records === 'ready');
+    let before = -1;
+    await until(async () => { const settled = asked.length === before; before = asked.length; await sleep(300); return settled && asked.length === before; }, Boolean);
+    saveScorecard({ ...recorded, blockers: ['found on a second look'] });
+    await until(() => asked.length, (n) => n > before, 6000);
+  });
+
   it('shows a project\'s own board, runs and history, through its thread', async () => {
     const root = join(dir, 'w');
     mkdirSync(root);
