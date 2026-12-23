@@ -1,16 +1,20 @@
 /* The Run panel: one run, live or ended, against the past runs of its stage and model. */
 /* global document */
-import { api, post, projectPath, refused } from './api.js';
+import { api, follow, post, projectPath, refused } from './api.js';
 import { armed, fresh } from './arm.js';
 import { age, clock, clockDay, h, initial, s, span } from './draw.js';
 import { evidenceUrl, fileList, toggleFile } from './files.js';
 import { freezeForm } from './forms.js';
 import { lineClass } from './map.js';
 import { END_WORDS, ENDED_AWAY, endDot, glyph, PROVIDERS, spinner } from './marks.js';
+import { OUTCOMES } from './more.js';
 import * as notices from './notices.js';
 
 let ctx;
 let open;
+/** What became of each dispatch asked for here, said in its run's panel whenever that is open. */
+const again = new Map();
+const runKey = (at) => `${at.project}|${at.run}`;
 
 export function start(context) { ctx = context; }
 export const isOpen = () => Boolean(open);
@@ -41,17 +45,41 @@ export function polled() {
   if (open && (!open.detail || open.error || open.detail.end === 'running')) void read();
 }
 
+/** What an ended dispatch says: one the server accepted may still have been refused. */
+function ending(run, { state, error, result }) {
+  const what = `Dispatching ${run} again`;
+  if (state === 'unknown') return { bad: true, words: `Not known what became of dispatching ${run} again. ${error} Look at the runs before asking once more.` };
+  if (state === 'failed') return { bad: true, words: `${what} ended in an error: ${error}` };
+  const { outcome, runtimeDispatched } = result;
+  const unstarted = runtimeDispatched === false;
+  if (outcome.kind === 'completed') return { words: `${unstarted ? `Nothing was started for ${run}` : `Dispatched ${run} again`}: ${outcome.summary}` };
+  return { bad: true, words: `${what}: ${OUTCOMES[outcome.kind] || outcome.kind}. ${outcome.summary} Next: ${outcome.nextAction}${unstarted ? ' No runtime was started.' : ''}` };
+}
+
+/** The server has only accepted the dispatch; what became of it is heard later. */
+function asked(at, operation) {
+  again.set(runKey(at), { words: 'Asked to dispatch this run again. What became of it is not known yet.' });
+  notices.done(`Asked to dispatch ${at.run} again`);
+  follow(operation, (now) => {
+    const end = ending(at.run, now);
+    again.set(runKey(at), end);
+    (end.bad ? notices.bad : notices.done)(end.words);
+    void ctx.poll();
+    if (open && runKey(open) === runKey(at)) { void read(); ctx.render(); }
+  });
+}
+
 async function send(kind) {
   const at = open;
   if (at.busy) return;
   at.busy = kind;
   at.back = undefined;
+  again.delete(runKey(at));
   ctx.render();
   try {
     const result = await post(projectPath(at.project, `console/runs/${encodeURIComponent(at.run)}/${kind}`));
-    notices.done(kind === 'stop'
-      ? `Stopped ${at.run} (${result.data.taskId}), recorded as stopped by ${result.data.stoppedBy}`
-      : `Dispatched ${at.run} again (${result.id})`);
+    if (kind === 'stop') notices.done(`Stopped ${at.run} (${result.data.taskId}), recorded as stopped by ${result.data.stoppedBy}`);
+    else asked(at, result);
     void ctx.poll();
   } catch (error) {
     at.back = { message: error.message, known: refused(error) };
@@ -229,7 +257,9 @@ export function draw() {
       run.canStop ? act('secondary danger-text', 'ask-stop', 'Stop run') : null,
       run.canRedispatch ? act('secondary', 'redispatch', open.busy === 'redispatch' ? 'Dispatching…' : 'Re-dispatch') : null));
   }
+  const told = again.get(runKey(open));
   const footer = [
+    told ? h('p', { class: told.bad ? 'refusal' : 'action-note', 'data-key': 'again', role: told.bad ? 'alert' : 'status', dir: 'auto' }, told.words) : null,
     open.back?.known ? h('p', { class: 'refusal', 'data-key': 'refused', role: 'alert' }, `Refused, nothing changed: ${open.back.message}`) : null,
     unsure ? h('div', { class: 'refusal', 'data-key': 'unsure', role: 'alert' }, h('strong', null, 'Not known whether this happened'), h('p', null, open.back.message),
       h('button', { class: 'secondary', type: 'button', 'data-do': 'reread' }, 'Read again')) : null,

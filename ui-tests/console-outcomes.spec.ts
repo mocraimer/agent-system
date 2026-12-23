@@ -1,7 +1,13 @@
 /** What the page says of something it asked for: it claims no more than it was told. */
-import { expect, test, type Route } from '@playwright/test';
-import { runRecord, type ConsoleFixture } from './console-fixture.js';
-import { action, consoleOn, decide, stored } from './console-page.js';
+import { expect, test, type Page, type Route } from '@playwright/test';
+import { createCoordinatorCommands } from '../dist/commands.js';
+import { createGrant, revokeGrant } from '../dist/core/authority.js';
+import { listRuns } from '../dist/core/run.js';
+import { FIXTURE_SLUG } from '../dist/console/testkit.js';
+import { JourneyAdapter, OPERATOR, runRecord, type ConsoleFixture } from './console-fixture.js';
+import { action, consoleOn, decide, go, inProcess, stored } from './console-page.js';
+
+const ACTOR = { kind: 'operator' as const, id: OPERATOR };
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -80,4 +86,87 @@ test('a stop whose answer cannot be read is not offered again before the run is 
     await page.locator('#panel [data-do="stop"]').click();
     await expect(page.locator('#panel .refusal')).toContainText('Refused, nothing changed');
   }, { seed });
+});
+/** One finished run under a grant, opened from the time view. */
+async function finishedRun(page: Page, f: ConsoleFixture, url: string, fake: JourneyAdapter): Promise<{ run: string; grant: string }> {
+  const grant = createGrant(ACTOR, {
+    repos: [FIXTURE_SLUG], workClasses: ['loop-sweep'], triggerSources: [`agentsys-loop:${FIXTURE_SLUG}`], actions: ['author-changes', 'push-branch', 'open-pr'],
+    runtimes: ['claude-local'], profiles: ['default'], perTask: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1 },
+    aggregate: { maxDispatchesPerWindow: 20, windowHours: 24, maxConcurrentRuns: 1 }, reason: 'outcomes fixture',
+  });
+  await createCoordinatorCommands(() => fake).dispatch({
+    taskId: 'loop-sweep-900', repo: FIXTURE_SLUG, workClass: 'loop-sweep', runtime: 'claude-local', profile: 'default',
+    actions: ['author-changes', 'push-branch', 'open-pr'], prBase: 'dev', triggerSource: `agentsys-loop:${FIXTURE_SLUG}`,
+    prompt: 'Invoke run-ticket for ticket 900.', repoPath: f.repo, settings: { model: 'model-sweep', effort: 'low' },
+    estimate: { fiveHourPercent: 1, weeklyPercent: 1, basis: 'operator-bound', uncertaintyPercent: 1, detail: 'outcomes bound' }, entry: 'prompt',
+  });
+  const run = listRuns().find((r) => r.taskId === 'loop-sweep-900')!.id;
+  await page.goto(url);
+  await expect(page.locator('.line-head, .strip-head').first()).toBeAttached({ timeout: 30_000 });
+  await go(page, 'time');
+  const bar = page.locator(`#time-view .t-run[data-run="${run}"]`);
+  await expect(bar).toBeVisible({ timeout: 30_000 });
+  await bar.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#panel [data-do="redispatch"]')).toBeEnabled({ timeout: 30_000 });
+  return { run, grant: grant.id };
+}
+
+test('a re-dispatch that is refused says so, and never that it was dispatched', async ({ page }) => {
+  test.setTimeout(90_000);
+  await inProcess(async (f, url, fake) => {
+    const { run, grant } = await finishedRun(page, f, url, fake);
+    revokeGrant(ACTOR, grant, 'withdrawn in the test');
+    await page.locator('#panel [data-do="redispatch"]').click();
+    await expect(page.locator('#notices')).toContainText(`Asked to dispatch ${run} again`);
+    const bad = page.locator('#notices [role="alert"]');
+    await expect(bad).toContainText(`Dispatching ${run} again: `);
+    await expect(bad).toContainText('Next: ');
+    await expect(bad).toContainText('No runtime was started');
+    await expect(page.locator('#panel .refusal')).toContainText(`Dispatching ${run} again: `);
+    await expect(page.locator('#notices')).not.toContainText('Dispatched');
+    await expect(page.locator('#panel')).not.toContainText('Dispatched');
+    expect(fake.dispatched).toHaveLength(1);
+  });
+});
+
+test('a poll that fails is not a failed dispatch: it is asked again until the end is known', async ({ page }) => {
+  test.setTimeout(90_000);
+  await inProcess(async (f, url, fake) => {
+    const { run } = await finishedRun(page, f, url, fake);
+    let dropped = 0;
+    await page.route('**/api/operations/*', (route) => (dropped++ < 2 ? route.abort() : route.continue()));
+    await page.locator('#panel [data-do="redispatch"]').click();
+    // The panel is closed: the page goes on asking.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#notices')).toContainText(`Dispatched ${run} again`, { timeout: 30_000 });
+    await expect(page.locator('#notices')).not.toContainText('failed');
+    expect(dropped).toBeGreaterThan(2);
+
+    // More's list of what was started here goes by the same rule.
+    dropped = 0;
+    await go(page, 'more/start');
+    await page.getByRole('button', { name: 'Recover unsettled work' }).click();
+    const started = page.locator('[data-key="operations"] li', { has: page.locator('b', { hasText: 'recover' }) });
+    await expect(started).toContainText('Completed', { timeout: 30_000 });
+    await expect(page.locator('#notices')).not.toContainText('failed');
+    expect(dropped).toBeGreaterThan(2);
+  });
+});
+
+test('a console that no longer knows of a dispatch leaves it not known what became of it', async ({ page }) => {
+  test.setTimeout(90_000);
+  await inProcess(async (f, url, fake) => {
+    const { run } = await finishedRun(page, f, url, fake);
+    await page.route('**/api/operations/*', (route) => route.fulfill({ status: 404, json: { ok: false, error: { code: 'not-found', message: 'No UI operation with that id.' } } }));
+    await page.locator('#panel [data-do="redispatch"]').click();
+    await expect(page.locator('#notices [role="alert"]')).toContainText(`Not known what became of dispatching ${run} again`);
+    await expect(page.locator('#panel .refusal')).toContainText('Not known what became of');
+
+    // An operation that failed may have started a run before it did: only the error is claimed.
+    await page.unroute('**/api/operations/*');
+    await page.route('**/api/operations/*', (route) => route.fulfill({ json: { id: 'op_x', kind: 'dispatch', state: 'failed', error: 'whether it happened is not known' } }));
+    await page.locator('#panel [data-do="redispatch"]').click();
+    await expect(page.locator('#panel .refusal')).toContainText(`Dispatching ${run} again ended in an error: whether it happened is not known`);
+  });
 });

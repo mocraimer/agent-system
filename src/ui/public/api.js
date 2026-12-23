@@ -1,4 +1,4 @@
-/* global window, history, fetch */
+/* global window, history, fetch, AbortSignal */
 /* The session and every request. */
 
 let csrf = null;
@@ -58,6 +58,29 @@ export async function connect() {
   csrf = payload.csrfToken;
   operator = payload.operator;
   if (match) history.replaceState(null, '', window.location.pathname);
+}
+
+/**
+ * Ask after an operation until its end is known, whoever is still looking: a dispatch lasts as long as its run.
+ * A poll that fails says nothing of the operation, so it is asked again, more slowly.
+ */
+export function follow(operation, heard) {
+  let wait = 500;
+  const ask = async () => {
+    let now;
+    let most = 5000;
+    try {
+      now = await api(`/api/operations/${encodeURIComponent(operation.id)}`, { signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      // A restarted console has neither the session nor the operation: what became of it went with them.
+      if (error.status === 401 || error.status === 404) now = { ...operation, state: 'unknown', error: `The console no longer knows of this ${operation.kind}.` };
+      most = 30_000;
+    }
+    if (now && now.state !== 'running') return heard(now);
+    wait = Math.min(wait * 2, most);
+    window.setTimeout(ask, wait);
+  };
+  window.setTimeout(ask, wait);
 }
 
 /** A route of one project the server named at startup. */

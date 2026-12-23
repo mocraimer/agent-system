@@ -4,8 +4,7 @@
  * Each opens with a picture of where things stand; raw answers are behind
  * "Show raw".
  */
-/* global window */
-import { api, operator, post, projectPath } from './api.js';
+import { api, follow, operator, post, projectPath } from './api.js';
 import { age, clamp, h, keep } from './draw.js';
 import { fileList, toggleFile } from './files.js';
 import { drawGauges } from './gauges.js';
@@ -20,11 +19,11 @@ const READS = {
   records: { overview: '/api/overview' },
 };
 const ACTIONS = ['author-changes', 'open-pr', 'review', 'run-verification', 'deploy-dev'];
-const OUTCOMES = {
+export const OUTCOMES = {
   completed: 'Completed', refused: 'Refused', 'awaiting-approval': 'Awaiting approval', 'ready-to-dispatch': 'Authorized, ready to dispatch',
   'quota-waiting': 'Waiting on subscription allowance', 'attempts-exhausted': 'Attempt limit reached', 'unsupported-settings': 'Unsupported model or effort',
   'setup-blocked': 'Setup incomplete', 'remote-uncertain': 'Remote state uncertain', 'native-unavailable': 'Native runner unavailable',
-  'checks-failed': 'No confirmed success', running: 'Running', ready: 'Ready', active: 'Active', revoked: 'Revoked', open: 'Open', settled: 'Settled', abandoned: 'Abandoned',
+  'checks-failed': 'No confirmed success', running: 'Running', unknown: 'Not known', ready: 'Ready', active: 'Active', revoked: 'Revoked', open: 'Open', settled: 'Settled', abandoned: 'Abandoned',
 };
 
 let ctx;
@@ -170,19 +169,15 @@ function fold(id, title, build) {
 
 const operations = new Map();
 
-function follow(operation) {
+/** List an operation started here and, while it runs, hear how it ends. */
+function track(operation) {
   operations.set(operation.id, operation);
   ctx.render();
   if (operation.state !== 'running') return void readAll();
-  window.setTimeout(async () => {
-    try {
-      follow(await api(`/api/operations/${encodeURIComponent(operation.id)}`));
-    } catch (error) {
-      operations.set(operation.id, { ...operation, state: 'failed', error: error.message });
-      notices.failed(`${operation.kind} ${operation.id}`, error.message);
-      ctx.render();
-    }
-  }, 500);
+  follow(operation, (now) => {
+    if (now.state === 'unknown') notices.bad(`Not known what became of ${now.kind} ${now.id}. ${now.error}`);
+    track(now);
+  });
 }
 
 function operationList(read_) {
@@ -190,7 +185,7 @@ function operationList(read_) {
   if (!known.size) return nothing('No dispatch or recovery was started from this console.');
   return h('ul', { class: 'rows', 'data-key': 'ops' }, [...known.values()].reverse().map((op) => {
     const outcome = op.result?.outcome;
-    const word = outcome?.kind || (op.state === 'running' ? 'running' : op.state === 'failed' ? 'failed' : 'completed');
+    const word = outcome?.kind || op.state;
     return h('li', { 'data-key': op.id },
       h('p', null, state(word), h('b', null, ` ${op.kind} `), h('span', { class: 'mono' }, op.id), op.taskId ? ` · ${op.taskId}` : ''),
       typeof op.result?.runtimeDispatched === 'boolean' ? h('p', { class: 'dim' }, `Adapter invoked: ${op.result.runtimeDispatched ? 'yes' : 'no'}`) : null,
@@ -230,7 +225,7 @@ function dispatch() {
     ['fiveHourPercent', 'Estimate: five-hour %', { type: 'number', min: 0, step: 0.1 }], ['weeklyPercent', 'Estimate: weekly %', { type: 'number', min: 0, step: 0.1 }],
     ['uncertaintyPercent', 'Uncertainty %', { type: 'number', min: 0, step: 0.1 }], ['estimateBasis', 'Estimate basis'], ['estimateDetail', 'Estimate basis detail'],
   ], 'Dispatch', async (v, node) => {
-    follow(await post('/api/dispatch', {
+    track(await post('/api/dispatch', {
       taskId: v.taskId, repo: v.repo, workClass: v.workClass, runtime: v.runtime, profile: v.profile,
       approvalId: v.approvalId || undefined, jobId: v.jobId || undefined, triggerSource: v.triggerSource || undefined, repoPath: v.repoPath || undefined, prompt: v.prompt,
       actions: [...node.querySelectorAll('input[name=action]:checked')].map((input) => input.value),
@@ -243,7 +238,7 @@ function dispatch() {
 
 async function recover() {
   try {
-    follow(await post('/api/recover'));
+    track(await post('/api/recover'));
   } catch (error) {
     notices.missed('Recovering unsettled work', error);
   }

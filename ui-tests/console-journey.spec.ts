@@ -166,6 +166,7 @@ test('pause a stage on the project, then stop a run from its panel and dispatch 
 
     fake.block = false;
     await page.locator('#panel [data-do="redispatch"]').click({ timeout: 30_000 });
+    await expect(page.locator('#notices')).toContainText(`Dispatched ${first.id} again`, { timeout: 30_000 });
     await expect.poll(() => listRuns().filter((r) => r.taskId === 'loop-sweep-900').map((r) => r.status).sort()).toEqual(['checks-failed', 'completed']);
     expect(fake.dispatched.filter((d) => d.taskId === 'loop-sweep-900').map((d) => d.task)).toEqual(['Invoke run-ticket for ticket 900.', 'Invoke run-ticket for ticket 900.']);
     // The same task under the same grant, as a new run.

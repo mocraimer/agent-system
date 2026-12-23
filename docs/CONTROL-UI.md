@@ -125,6 +125,13 @@ happened**, and a decision or a stop is offered again only after **Read again**.
 Where an action writes twice and the second write fails, the reason says what the
 first one did, so it is not done twice.
 
+A re-dispatch the server accepts is only asked for. The page says so, follows it
+until its end is known, with the run panel open or closed, and then says what
+became of it: dispatched, or why not (refused, waiting for approval or allowance,
+and so on), which stays until dismissed. A dispatch lasts as long as its run. A
+poll that fails is asked again; after a restart of the console what became of it
+is not known.
+
 ### Map
 
 ![The map: one line per project across the stages, with flags, runs and usage windows](console-screens/map.png)
