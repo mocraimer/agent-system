@@ -195,7 +195,7 @@ describe('a reading that carries an unread window line', () => {
   });
 });
 
-describe('a usage command that prints nothing', () => {
+describe('a `claude` read that prints nothing', () => {
   const report = JSON.stringify({ result: 'Current session: 20% used · resets Dec 21, 11:30pm (Asia/Jerusalem)' });
 
   it('is asked once more', async () => {
@@ -203,10 +203,15 @@ describe('a usage command that prints nothing', () => {
     assert.equal(result.ok && result.reading.windows[0]?.usedPercent, 20);
   });
 
+  it('is asked once more for the account too', async () => {
+    const adapter = new ClaudeWebAdapter(fakeClaude(JSON.stringify({ orgId: 'org-1' }), 0, 1));
+    assert.equal((await adapter.accountIdentity())?.id, 'org-1');
+  });
+
   it('leaves the usage unknown when the second answer is empty too', async () => {
     const result = await new ClaudeWebAdapter(fakeClaude(report, 0, 2)).readUsage();
     assert.equal(result.ok, false);
-    assert.equal(!result.ok && result.unavailable.reason, 'it printed nothing, twice');
+    assert.equal(!result.ok && result.unavailable.reason, '"claude -p /usage --output-format json" printed nothing, twice');
   });
 });
 
@@ -236,15 +241,16 @@ function tempDir(prefix: string): string {
 }
 
 /** A stand-in `claude` that retains argv and returns a controlled CLI response. */
-function fakeClaude(stdout: string, code = 0, emptyUsage = 0): string {
+function fakeClaude(stdout: string, code = 0, emptyAnswers = 0): string {
   const bin = join(tempDir('claude-web-test-'), 'claude');
   writeFileSync(bin, [
     '#!/usr/bin/env node',
     "const { appendFileSync, readFileSync } = require('node:fs');",
     'const args = process.argv.slice(2);',
     `appendFileSync(${JSON.stringify(`${bin}.argv.jsonl`)}, JSON.stringify(args) + '\\n');`,
-    `const asked = readFileSync(${JSON.stringify(`${bin}.argv.jsonl`)}, 'utf8').split('"/usage"').length - 1;`,
-    `if (args.includes('/usage') && asked <= ${emptyUsage}) process.exit(0);`,
+    // The first answers to each command are empty.
+    `const asked = readFileSync(${JSON.stringify(`${bin}.argv.jsonl`)}, 'utf8').split('\\n').filter((l) => l === JSON.stringify(args)).length;`,
+    `if (asked <= ${emptyAnswers}) process.exit(0);`,
     `process.stdout.write(${JSON.stringify(stdout)});`,
     `process.exit(args[0] === 'auth' ? 0 : ${code});`,
   ].join('\n'), 'utf8');

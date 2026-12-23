@@ -27,7 +27,7 @@ export async function readClaudeJson(
     const { stdout } = await run(bin, args, options);
     if (stdout.trim() !== '') return JSON.parse(stdout);
   }
-  throw new Error('it printed nothing, twice');
+  throw new Error(`"claude ${args.join(' ')}" printed nothing, twice`);
 }
 
 /** Claude Code resolves plugin skills by plugin-qualified name. */

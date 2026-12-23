@@ -200,7 +200,7 @@ describe('claude-local dispatch', () => {
     const { adapter } = fakeClaude({ emptyAuth: 2 });
     const ready = await adapter.checkReadiness();
     assert.equal(ready?.kind, 'setup-blocked');
-    assert.match(ready!.summary, /auth status" failed: it printed nothing, twice/);
+    assert.match(ready!.summary, /"claude auth status" printed nothing, twice/);
   });
 
   it('reports a signed-out CLI as a setup gap', async () => {
