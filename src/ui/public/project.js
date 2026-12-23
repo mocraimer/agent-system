@@ -167,7 +167,7 @@ function propose(kind, key, anchor) {
       await read();
     } catch (error) {
       result.replaceChildren(h('p', { class: 'refusal', role: 'alert' }, error.message));
-      notices.failed(`Proposing ${title} on ${project.name}`, error.message);
+      notices.missed(`Proposing ${title} on ${project.name}`, error);
     }
     submit.disabled = false;
   });

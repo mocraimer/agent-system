@@ -12,6 +12,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Only a 4xx that was read says the server refused before acting. No answer, an unreadable one or a 5xx leaves it not known. */
+export const refused = (error) => error instanceof ApiError && error.code !== 'unreadable' && error.status >= 400 && error.status < 500;
+
 const EXPIRED = 'The UI session expired. Start a new local UI server and use its printed URL.';
 
 export async function api(path, options = {}) {
@@ -21,15 +24,16 @@ export async function api(path, options = {}) {
   const payload = await response.json().catch((error) => {
     // Cut off by a time limit is no answer at all, not an answer that cannot be read.
     if (options.signal?.aborted) throw error;
-    return { ok: false, error: { message: `HTTP ${response.status}` } };
+    return undefined;
   });
   if (response.status === 401) {
     // Name the real cause: a bootstrap link that was already used or belongs to another server is not an expired session.
-    const code = payload.error?.code;
+    const code = payload?.error?.code;
     throw new ApiError(code === 'bootstrap-used' ? 'This link was already used. Restart the UI server for a new one, or open the page without the #bootstrap part if this browser already has a session.'
       : code === 'bootstrap-invalid' ? 'This link is not from the running UI server. Use the URL it printed most recently.'
         : EXPIRED, 401, code || 'unauthorized');
   }
+  if (!payload) throw new ApiError(`The answer could not be read (HTTP ${response.status}).`, response.status, 'unreadable');
   if (!response.ok && !payload.outcome && !payload.stdout) {
     throw new ApiError(payload.error?.message || `Request failed (${response.status}).`, response.status, payload.error?.code);
   }

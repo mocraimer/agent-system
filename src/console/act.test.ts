@@ -10,6 +10,10 @@ import type { Sandbox } from '../core/testkit.js';
 import { getScorecard, saveScorecard } from '../eval/scorecard.js';
 import { GitRepo } from '../loop/git.js';
 import { NEEDS_HUMAN_LABEL } from '../loop/labels.js';
+import { saveRun } from '../core/run.js';
+import type { RunRecord } from '../core/run.js';
+import { StageRefusal } from '../loop/pass.js';
+import type { RuntimeAdapter } from '../adapters/types.js';
 import { renderFaultMarker, SHAPE_QUESTIONS_MARKER } from '../loop/markers.js';
 import { fixtureStoreConfig, SHA } from '../loop/testkit.js';
 import type { ActResult } from '../loop/types.js';
@@ -40,12 +44,13 @@ async function world(merge: (ref: string) => Promise<ActResult> = () => Promise.
   const store = new FileStore(storePath);
   const repo = new GitRepo(path);
   const merges: string[] = [];
+  const coordinator = createCoordinatorCommands();
   const c = createConsoleCommands({
-    target: await consoleTarget(repo, store), store, git: repo, coordinator: createCoordinatorCommands(),
+    target: await consoleTarget(repo, store), store, git: repo, coordinator,
     mergeStage: (ref) => { merges.push(ref); return merge(ref); },
   });
   const writes = (): StoreFile['writes'] => (JSON.parse(readFileSync(storePath, 'utf8')) as StoreFile).writes;
-  return { c, writes, merges, storePath, store, repo };
+  return { c, writes, merges, storePath, store, repo, coordinator };
 }
 
 async function assessed(w: Awaited<ReturnType<typeof world>>, text: string, stale = false): Promise<void> {
@@ -387,6 +392,78 @@ describe('console actions go through the command layer', () => {
     const success = (await world(() => Promise.resolve({ produced: true, summary: 'merged PR #102' }))).c;
     const ok = await success.act(OPERATOR, { ref: 'PR #102', action: 'merge', expected: (await success.inspect('PR #102', FRESH)).actionToken! });
     assert.equal(ok.did, 'merged PR #102');
+  });
+});
+
+describe('a write that was under way is not called a refusal', () => {
+  const lost = () => Promise.reject(new Error('gh did not answer'));
+
+  async function acting() {
+    const w = await world();
+    const data = JSON.parse(readFileSync(w.storePath, 'utf8')) as StoreFile;
+    data.issues.push(issue(4, { labels: ['escalated', 'shaped', 'auto'] }), issue(5, { author: 'octocat', body: `${renderFaultMarker('ab'.repeat(16))}\nThe sweep stage waited.` }));
+    writeFileSync(w.storePath, JSON.stringify(data));
+    const act = async (ref: string, action: 'apply-shaped' | 'answer-escalation' | 'dismiss-fault', more: object = {}) =>
+      w.c.act(OPERATOR, { ref, action, expected: (await w.c.inspect(ref, FRESH)).actionToken!, ...more });
+    return { ...w, act };
+  }
+
+  it('says of a single write that what became of it is not known', async () => {
+    const w = await acting();
+    w.store.addLabels = lost;
+    await assert.rejects(w.act('#1', 'apply-shaped'), { name: 'OutcomeUnknown', message: 'gh did not answer' });
+  });
+
+  it('says which of two writes was made, so nothing is posted twice', async () => {
+    const w = await acting();
+    w.store.removeOperatorLabel = lost;
+    await assert.rejects(w.act('#4', 'answer-escalation', { text: 'Use the fixture.' }), { name: 'OutcomeUnknown', message: /^The answer was posted on #4, but removing `escalated` was not confirmed: gh did not answer/ });
+    w.store.closeIssue = lost;
+    await assert.rejects(w.act('#5', 'dismiss-fault'), { name: 'OutcomeUnknown', message: /^The dismissal note was posted on #5, but closing it was not confirmed: gh did not answer/ });
+    assert.deepEqual(w.writes().map((x) => [x.kind, x.target]), [['comment', 4], ['comment', 5]]);
+  });
+
+  it('says the action was made where only the verdict after it failed', async () => {
+    const w = await acting();
+    w.coordinator.feedbackRecord = () => { throw new Error('the scorecard is locked'); };
+    await assert.rejects(w.act('#1', 'apply-shaped', { verdict: { cardId: 'card_loop-shape-1-aa', verdict: 'accepted', reason: 'clear' } }),
+      { name: 'OutcomeUnknown', message: /^The action was done \(labeled #1 shaped\), but your verdict was not recorded: the scorecard is locked/ });
+    assert.equal(w.writes().length, 1);
+  });
+
+  it('keeps a stage that would not merge a refusal, and a merge that broke off not known', async () => {
+    const merge = async (stage: () => Promise<ActResult>) => {
+      const { c } = await world(stage);
+      return c.act(OPERATOR, { ref: 'PR #102', action: 'merge', expected: (await c.inspect('PR #102', FRESH)).actionToken! });
+    };
+    await assert.rejects(merge(() => Promise.reject(new StageRefusal('The merge stage passes over it'))), { name: 'StageRefusal' });
+    await assert.rejects(merge(() => Promise.resolve({ produced: false, summary: 'not ready' })), { name: 'ConsoleRefusal' });
+    await assert.rejects(merge(lost), { name: 'OutcomeUnknown', message: 'gh did not answer' });
+  });
+
+  it('refuses a stop only where no signal was sent', async () => {
+    const running = (id: string): RunRecord => ({
+      id, taskId: id, attempt: 1, repo: 'example-org/larkspur', authority: { type: 'grant', id: 'grant_x', version: 1 }, limits: { maxAttempts: 1, maxConcurrentRuns: 1, maxPaidCallUsd: 0 },
+      runtime: 'claude-local', profile: 'default', actions: ['review'], settings: { requested: {}, resolved: {}, observed: {} }, sessionId: id, startedAt: new Date().toISOString(), status: 'running',
+    }) as unknown as RunRecord;
+    const stop = async (id: string, signal: () => Promise<boolean>, run = running(id)) => {
+      saveRun(run);
+      const { path } = fixtureTargetRepo(mkdtempSync(join(dir, 'w-')), fixtureStoreConfig());
+      const storePath = join(dir, `${id}.json`);
+      writeStoreFile(storePath, snapshot({}));
+      const store = new FileStore(storePath);
+      const repo = new GitRepo(path);
+      const c = createConsoleCommands({
+        target: await consoleTarget(repo, store), store, git: repo, mergeStage: () => Promise.reject(new Error('unused')),
+        coordinator: createCoordinatorCommands(() => ({ stop: signal }) as unknown as RuntimeAdapter),
+      });
+      return c.stopRun(OPERATOR, id);
+    };
+    await assert.rejects(stop('run_a', async () => true, { ...running('run_a'), status: 'completed' }), { name: 'CommandInputError' });
+    await assert.rejects(stop('run_b', async () => false), { name: 'CommandInputError' });
+    await assert.rejects(stop('run_c', () => lost()), { name: 'OutcomeUnknown', message: 'gh did not answer' });
+    await assert.rejects(stop('run_d', async () => { saveRun({ ...running('run_d'), status: 'completed' }); return true; }),
+      { name: 'OutcomeUnknown', message: /Stop signal acknowledged for run_d/ });
   });
 });
 

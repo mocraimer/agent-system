@@ -118,6 +118,13 @@ of its own above an open panel on a narrower one. A button that has just appeare
 after a moment, and the second click of a double click never acts, so that a
 click aimed at what stood there before does nothing.
 
+The page says an action was refused only when the server said so before acting.
+When no answer comes, the answer cannot be read, or a write breaks off under way
+(the server answers 502 `outcome-unknown`), it says **Not known whether this
+happened**, and a decision or a stop is offered again only after **Read again**.
+Where an action writes twice and the second write fails, the reason says what the
+first one did, so it is not done twice.
+
 ### Map
 
 ![The map: one line per project across the stages, with flags, runs and usage windows](console-screens/map.png)

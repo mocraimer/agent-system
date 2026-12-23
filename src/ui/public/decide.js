@@ -3,7 +3,7 @@
  * Every action goes inspect -> decision token -> act, as it always has; the
  * server says what is allowed and this draws what it said.
  */
-import { api, post, projectPath } from './api.js';
+import { api, post, projectPath, refused } from './api.js';
 import { armed, fresh } from './arm.js';
 import { age, h, HOUR, initial, keep, MINUTE, s, since } from './draw.js';
 import { freezeForm, verdictFields } from './forms.js';
@@ -17,8 +17,10 @@ const EVIDENCE_HEADING = { review: 'Review and findings', proposal: 'Proposed sc
 
 let ctx;
 let open;
-/** What the server refused, kept with its item. */
+/** What a decision that did not go through came back with, kept with its item. */
 const refusals = new Map();
+/** Items whose answer may have been posted: it is never called unsent after. */
+const perhapsSent = new Set();
 const itemKey = (project, ref) => `${project}|${ref}`;
 /** Answers typed and not yet sent, for as long as the page lives. */
 const drafts = new Map();
@@ -149,8 +151,10 @@ async function act(action) {
     select(rest[Math.min(Math.max(0, refs.indexOf(ref)), rest.length - 1)]);
   } catch (error) {
     at.busy = undefined;
-    refusals.set(key, error.message);
-    notices.failed(what, error.message);
+    const known = refused(error);
+    refusals.set(key, { message: error.message, known, action });
+    if (answers && !known) perhapsSent.add(key);
+    notices.missed(what, error);
     if (open === at) ctx.render();
   }
 }
@@ -175,7 +179,10 @@ export function click(element) {
 }
 
 export function input(element) {
-  if (element.dataset.draft) drafts.set(itemKey(open.project, element.dataset.draft), element.value);
+  if (!element.dataset.draft) return;
+  const key = itemKey(open.project, element.dataset.draft);
+  drafts.set(key, element.value);
+  perhapsSent.delete(key);
 }
 
 /** J and K move through the pile from anywhere; the arrows only in its list, since elsewhere they scroll. */
@@ -305,9 +312,10 @@ export function documents(data, item) {
     h('button', { type: 'button', class: 'link', 'data-do': 'refresh' }, 'Read the store again'))];
 }
 
-function refusal(message) {
+function refusal({ message, known, action }) {
   return h('div', { class: 'refusal', role: 'alert', 'data-key': 'refusal' },
-    h('strong', null, 'Action refused · nothing changed'),
+    // A merge that is refused may still have run its check, so only the merge itself is denied.
+    h('strong', null, known ? `Action refused · ${action === 'merge' ? 'nothing was merged' : 'nothing changed'}` : 'Not known whether this happened'),
     h('p', null, `${message} Read it again and try only if it is still current.`),
     h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again'));
 }
@@ -330,29 +338,31 @@ const button = (cls, ask, action, disabled) => {
 
 /** The box an answer is typed in; kept, to read and copy, once it can no longer be sent. */
 const answerBox = (unsent) => h('textarea', {
-  'data-key': `answer-${open.ref}`, 'data-draft': open.ref, 'aria-label': unsent ? 'Your answer, not sent' : 'Answer posted on the ticket', placeholder: 'Your answer, posted on the ticket', rows: 3, dir: 'auto',
+  'data-key': `answer-${open.ref}`, 'data-draft': open.ref, 'aria-label': unsent ? 'Your answer, kept here' : 'Answer posted on the ticket', placeholder: 'Your answer, posted on the ticket', rows: 3, dir: 'auto',
   readonly: unsent, value: draft(open.project, open.ref),
 });
 
 const unsentAnswer = () => (draft(open.project, open.ref)
-  ? [h('p', { class: 'action-note', 'data-key': 'unsent' }, 'Your answer is not sent. It is kept here to read and copy.'), answerBox(true)]
+  ? [h('p', { class: 'action-note', 'data-key': 'unsent' },
+    perhapsSent.has(itemKey(open.project, open.ref)) ? 'Not known whether your answer was posted.' : 'Your answer is not sent.', ' It is kept here to read and copy.'), answerBox(true)]
   : []);
 
 function actions(project, viewItem) {
   const { data, ref, busy } = open;
+  const back = refusals.get(itemKey(open.project, ref));
   const left = gone();
   if (left) {
-    return [h('p', { class: 'action-note gone', 'data-key': 'gone', role: 'status' }, 'No longer waiting for you.', left.stage ? ` It now waits at ${left.stage}.` : ''), ...unsentAnswer()];
+    // An item usually leaves because the action happened, so what is not known is still said.
+    return [back && !back.known ? refusal(back) : null, h('p', { class: 'action-note gone', 'data-key': 'gone', role: 'status' }, 'No longer waiting for you.', left.stage ? ` It now waits at ${left.stage}.` : ''), ...unsentAnswer()].filter(Boolean);
   }
-  if (!data) return [h('p', { class: 'action-note', 'data-key': 'wait' }, open.error ? 'No action was taken.' : 'Reading the current evidence…'), ...unsentAnswer()];
+  if (!data) return [h('p', { class: 'action-note', 'data-key': 'wait' }, open.error ? 'Nothing can be decided until it is read.' : 'Reading the current evidence…'), ...unsentAnswer()];
   const item = data.item;
   const why = unavailable(project);
   const required = item.action === 'apply-shaped' ? 'proposal' : item.action === 'apply-auto' ? 'assessment' : null;
   const missing = required && !(data.evidence || []).some((e) => e.kind === required && e.text && e.current === true);
   const url = item.url || viewItem?.url;
-  const refused = refusals.get(itemKey(open.project, ref));
   const out = [];
-  if (refused) out.push(refusal(refused));
+  if (back) out.push(refusal(back));
   if (why) out.push(h('p', { class: 'action-note bad', 'data-key': 'stale' }, why));
   else if (missing) {
     out.push(h('p', { class: 'action-note bad', 'data-key': 'missing' }, item.action === 'apply-auto'
@@ -362,13 +372,13 @@ function actions(project, viewItem) {
   if (!item.action) out.push(h('p', { class: 'action-note', 'data-key': 'none' }, `Nothing to decide here now: ${item.because}`));
   if (item.action === 'answer-escalation') out.push(answerBox(false));
   else out.push(...unsentAnswer());
-  if (open.form?.node && item.action !== 'open' && !refused) out.push(keep(`verdict-${ref}`, open.form.node));
+  if (open.form?.node && item.action !== 'open' && !back) out.push(keep(`verdict-${ref}`, open.form.node));
   const ask = item.ask ?? viewItem?.ask ?? pileOf(project)?.ask;
   const buttons = [];
   if (item.action === 'open') {
     const { label, note } = actionWords(ask, 'open');
     buttons.push(h('a', { class: 'primary', 'data-key': 'open', href: url, target: '_blank', rel: 'noopener noreferrer' }, h('span', null, label), ' ', h('small', null, note)));
-  } else if (item.action && !refused) {
+  } else if (item.action && !back) {
     buttons.push(button('primary', ask, item.action, Boolean(why || missing || busy)));
     const other = ALTERNATIVE[item.action];
     if (other) buttons.push(button('secondary', ask, other, Boolean(why || busy)));
@@ -439,7 +449,7 @@ export function draw() {
     h('ul', { class: 'facts', 'data-key': 'facts', 'aria-label': 'Evidence' }, facts(data, viewItem, now)),
     next ? h('div', { class: 'look', 'data-key': 'look' }, h('h2', null, ask === 'look' ? 'What to look at' : 'What to do'), h('p', { dir: 'auto' }, next)) : null,
     item?.because && item.because !== next ? h('p', { class: 'because', 'data-key': 'because', dir: 'auto' }, item.because) : null,
-    open.error ? h('div', { class: 'refusal', role: 'alert', 'data-key': 'error' }, h('p', null, `Evidence unavailable: ${open.error}. No action was taken.`), h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again')) : null,
+    open.error ? h('div', { class: 'refusal', role: 'alert', 'data-key': 'error' }, h('p', null, `Evidence unavailable: ${open.error}.`), h('button', { class: 'secondary', type: 'button', 'data-do': 'refresh' }, 'Read again')) : null,
     data ? documents(data, item) : h('div', { class: 'loading', 'data-key': 'loading', 'aria-label': 'Reading the evidence' }, h('i'), h('i'), h('i')),
     data ? h('div', { class: 'more-about', 'data-key': `about-${open.ref}` },
       h('details', { 'data-key': 'freeze' }, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project, data.item))),

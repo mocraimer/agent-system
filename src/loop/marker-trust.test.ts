@@ -495,7 +495,8 @@ describe('a pass that cannot resolve the account the loop posts as', () => {
     const d = world({ config: FIXABLE });
     d.store.addComment(40, reviewOf(ticketPull(d, 40, 'type:chore'), 0));
     d.store.accountError = 'gh: HTTP 401';
-    await assert.rejects(actOnStageItem(d, 'merge', 'PR #40'), /account the loop posts as could not be resolved/);
+    // A refusal: nothing is written before the item's own act.
+    await assert.rejects(actOnStageItem(d, 'merge', 'PR #40'), { name: 'StageRefusal', message: /account the loop posts as could not be resolved/ });
     assert.deepEqual(d.store.writes, []);
   });
 

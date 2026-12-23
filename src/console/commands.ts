@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Actor } from '../core/authority.js';
 import { assertOperator } from '../core/authority.js';
 import { reviewSummary } from '../loop/review-comment.js';
+import { CommandInputError, StopSentError } from '../commands.js';
 import type { CoordinatorCommands, DispatchCommandResult, RunStopResult } from '../commands.js';
 import { attemptEvidencePins, getRun, listRuns } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
@@ -18,7 +19,7 @@ import type { LoopText } from '../loop/markers.js';
 import { promptDigest } from '../loop/prompts.js';
 import { freezeIncidentCase } from '../eval/cases.js';
 import type { EvalCase } from '../eval/oracle.js';
-import { loopDir } from '../loop/pass.js';
+import { loopDir, StageRefusal } from '../loop/pass.js';
 import type { LoopPolicy } from '../loop/policy.js';
 import { parseStoreConfig, resolveStopLine, STORE_CONFIG_PATH } from '../loop/policy.js';
 import type { TrustRow } from '../loop/trust.js';
@@ -54,6 +55,16 @@ import { countVerdicts } from './verdicts.js';
 export class ConsoleRefusal extends Error {
   override readonly name = 'ConsoleRefusal';
 }
+
+/** A write broke off under way: nobody may say that nothing changed. Told apart by name, which crosses the worker thread. */
+export class OutcomeUnknown extends Error {
+  override readonly name = 'OutcomeUnknown';
+}
+
+const said = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const unknown = (err: unknown): OutcomeUnknown => new OutcomeUnknown(said(err));
+/** For a second write that fails: says what the first one did, so it is not done twice. */
+const after = (done: string) => (err: unknown): never => { throw new OutcomeUnknown(`${done}: ${said(err)}`); };
 
 export interface ConsoleDeps {
   target: ConsoleTarget;
@@ -557,10 +568,22 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
         if (!current) throw new ConsoleRefusal('No current assessment names this ticket. Refresh Inspect and read the current queue verdict before granting auto; no action was taken.');
       }
       const n = numberOf(item.ref);
-      const did = await perform(deps, actor, item, input, n);
+      let did: string;
+      try {
+        did = await perform(deps, actor, item, input, n);
+      } catch (err) {
+        // Both are said before any write: the console's own refusal, and a stage that did not act.
+        if (err instanceof ConsoleRefusal || err instanceof StageRefusal) throw err;
+        throw unknown(err);
+      }
       // The verdict is recorded after the act it accompanies succeeded, so a refused
       // act never leaves a verdict about work the operator did not act on.
-      const verdict = input.verdict ? deps.coordinator.feedbackRecord(actor, input.verdict.cardId, { verdict: input.verdict.verdict, reason: input.verdict.reason }) : undefined;
+      let verdict: Scorecard | undefined;
+      try {
+        verdict = input.verdict ? deps.coordinator.feedbackRecord(actor, input.verdict.cardId, { verdict: input.verdict.verdict, reason: input.verdict.reason }) : undefined;
+      } catch (err) {
+        after(`The action was done (${did}), but your verdict was not recorded`)(err);
+      }
       return { ref: item.ref, action: input.action, did, buildIdentity: deps.coordinator.version().identity,
         ...(verdict && input.verdict ? { verdict: { cardId: verdict.id, verdict: input.verdict.verdict } } : {}) };
     },
@@ -579,7 +602,15 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       return setPaused(deps.target.slug, stage, paused, actor.id);
     },
 
-    stopRun: async (actor, runId) => { await ownRun(runId); return deps.coordinator.runStop(actor, runId); },
+    async stopRun(actor, runId) {
+      await ownRun(runId);
+      try {
+        return await deps.coordinator.runStop(actor, runId);
+      } catch (err) {
+        if (err instanceof CommandInputError && !(err instanceof StopSentError)) throw err;
+        throw unknown(err);
+      }
+    },
     redispatchRun: async (actor, runId) => { await ownRun(runId); return deps.coordinator.runRedispatch(actor, runId); },
 
     async freezeCase(actor, input) {
@@ -885,13 +916,13 @@ async function perform(deps: ConsoleDeps, actor: Actor, item: BoardItem, input: 
     }
     case 'dismiss-fault':
       await store.createComment(n, loopComment({ text: `Read and dismissed by ${actor.id} from the agentsys console.` }));
-      await store.closeIssue(n, 'completed');
+      await store.closeIssue(n, 'completed').catch(after(`The dismissal note was posted on #${n}, but closing it was not confirmed`));
       return `closed fault issue #${n}`;
     case 'answer-escalation': {
       const text = input.text?.trim();
       if (!text) throw new ConsoleRefusal('An answer to an escalation needs its text.');
       await store.createComment(n, loopComment({ text: `${text}\n\n— ${actor.id}, answering the escalation from the agentsys console.` }));
-      await store.removeOperatorLabel(n, 'escalated');
+      await store.removeOperatorLabel(n, 'escalated').catch(after(`The answer was posted on #${n}, but removing \`escalated\` was not confirmed`));
       return `answered #${n} and removed \`escalated\``;
     }
     case 'open':

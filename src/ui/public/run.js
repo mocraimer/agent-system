@@ -1,6 +1,6 @@
 /* The Run panel: one run, live or ended, against the past runs of its stage and model. */
 /* global document */
-import { api, post, projectPath } from './api.js';
+import { api, post, projectPath, refused } from './api.js';
 import { armed, fresh } from './arm.js';
 import { age, clock, clockDay, h, initial, s, span } from './draw.js';
 import { evidenceUrl, fileList, toggleFile } from './files.js';
@@ -45,7 +45,7 @@ async function send(kind) {
   const at = open;
   if (at.busy) return;
   at.busy = kind;
-  at.refused = undefined;
+  at.back = undefined;
   ctx.render();
   try {
     const result = await post(projectPath(at.project, `console/runs/${encodeURIComponent(at.run)}/${kind}`));
@@ -54,19 +54,29 @@ async function send(kind) {
       : `Dispatched ${at.run} again (${result.id})`);
     void ctx.poll();
   } catch (error) {
-    at.refused = error.message;
-    notices.failed(`${kind === 'stop' ? 'Stopping' : 'Dispatching again'} ${at.run}`, error.message);
+    at.back = { message: error.message, known: refused(error) };
+    notices.missed(`${kind === 'stop' ? 'Stopping' : 'Dispatching again'} ${at.run}`, error);
   }
   at.busy = undefined;
   at.confirm = false;
   if (open === at) { await read(); ctx.render(); }
 }
 
+/** After an answer that leaves it open, nothing is offered again until the run has been read. */
+async function reread() {
+  const at = open;
+  if (at.reading) return;
+  await read();
+  if (!at.error) at.back = undefined;
+  if (open === at) ctx.render();
+}
+
 export function click(element) {
   const what = element.dataset.do;
-  if (what === 'ask-stop') { open.confirm = true; open.refused = undefined; open.focusConfirm = true; }
+  if (what === 'ask-stop') { open.confirm = true; open.back = undefined; open.focusConfirm = true; }
   else if (what === 'keep') { open.confirm = false; open.focusStop = true; }
   else if (what === 'stop' || what === 'redispatch') return void send(what);
+  else if (what === 'reread') return void reread();
   else if (what === 'file') return void readFile(element.dataset);
   ctx.render();
 }
@@ -200,7 +210,8 @@ export function draw() {
       h('details', null, h('summary', null, 'Freeze as case'), h('div', { 'data-keep': true }, freezeForm(project, { ref: run.ref }, run.id)))) : null);
 
   // What can be done is offered only on a run that has just been read; the row arms afresh whenever its buttons change.
-  const offered = !old && !ctx.offline();
+  const unsure = open.back && !open.back.known;
+  const offered = !old && !ctx.offline() && !unsure;
   const asking = open.confirm && offered && run.canStop;
   const row = `run ${open.shown} ${asking ? 'ask' : 'row'} ${Boolean(run.canStop)} ${Boolean(run.canRedispatch)}`;
   const shut = Boolean(open.busy) || !armed(row);
@@ -219,7 +230,9 @@ export function draw() {
       run.canRedispatch ? act('secondary', 'redispatch', open.busy === 'redispatch' ? 'Dispatching…' : 'Re-dispatch') : null));
   }
   const footer = [
-    open.refused ? h('p', { class: 'refusal', 'data-key': 'refused', role: 'alert' }, `Refused, nothing changed: ${open.refused}`) : null,
+    open.back?.known ? h('p', { class: 'refusal', 'data-key': 'refused', role: 'alert' }, `Refused, nothing changed: ${open.back.message}`) : null,
+    unsure ? h('div', { class: 'refusal', 'data-key': 'unsure', role: 'alert' }, h('strong', null, 'Not known whether this happened'), h('p', null, open.back.message),
+      h('button', { class: 'secondary', type: 'button', 'data-do': 'reread' }, 'Read again')) : null,
     buttons,
   ].flat().filter(Boolean);
   return [top, h('div', { class: 'panel-body', 'data-key': 'body' },

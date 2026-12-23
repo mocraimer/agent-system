@@ -149,7 +149,7 @@ function form(id, fields, button, submit, { note, extra } = {}) {
         void readAll();
       } catch (error) {
         result.replaceChildren(h('p', { class: 'refusal', role: 'alert' }, error.message));
-        notices.failed(button, error.message);
+        notices.missed(button, error);
       }
       send.disabled = false;
     });
@@ -245,7 +245,7 @@ async function recover() {
   try {
     follow(await post('/api/recover'));
   } catch (error) {
-    notices.failed('Recovering unsettled work', error.message);
+    notices.missed('Recovering unsettled work', error);
   }
 }
 

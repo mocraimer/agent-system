@@ -55,7 +55,7 @@ export function freezeForm(project, item, runId) {
       notices.done(`Frozen ${d.caseId} from ${item.ref} on ${project.name}`);
     } catch (error) {
       result.replaceChildren(h('p', { class: 'refusal' }, error.message));
-      notices.failed(`Freezing ${item.ref} on ${project.name} as a case`, error.message);
+      notices.missed(`Freezing ${item.ref} on ${project.name} as a case`, error);
     }
   });
   return form;

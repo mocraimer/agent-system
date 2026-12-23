@@ -63,7 +63,7 @@ async function act() {
   } catch (error) {
     at.busy = false;
     at.refused = error.message;
-    notices.failed(`${paused ? 'Resume' : 'Pause'} ${stage} on ${name}`, error.message);
+    notices.missed(`${paused ? 'Resume' : 'Pause'} ${stage} on ${name}`, error);
   }
   ctx.render();
 }

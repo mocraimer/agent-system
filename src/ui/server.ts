@@ -604,6 +604,8 @@ async function sendMutation<T>(res: ServerResponse, action: () => T | Promise<T>
   } catch (err) {
     if (err instanceof HttpError) throw err;
     if (isUnavailable(err)) throw new HttpError(503, 'project-unavailable', err.message);
+    // By name, as it crosses from the project's thread (`console/commands.ts`).
+    if (err instanceof Error && err.name === 'OutcomeUnknown') throw new HttpError(502, 'outcome-unknown', err.message);
     throw new HttpError(409, 'mutation-refused', err instanceof Error ? err.message : String(err));
   }
 }

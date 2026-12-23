@@ -395,6 +395,17 @@ describe('console routes act only through the console command layer', () => {
     assert.deepEqual(acted, ['larkspur', 'larkspur']);
   });
 
+  it('answers 502 outcome-unknown, not a refusal, where a write was under way', async () => {
+    const unknown = async (): Promise<never> => { throw Object.assign(new Error('gh did not answer'), { name: 'OutcomeUnknown' }); };
+    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: feedOf({ ...fakeConsole(), act: unknown, stopRun: unknown }) });
+    const current = await session();
+    for (const [path, body] of [WRITES[0]!, WRITES[4]!]) {
+      const response = await request(path, mutationInit(current, body));
+      assert.equal(response.status, 502, path);
+      assert.deepEqual(await response.json(), { ok: false, error: { code: 'outcome-unknown', message: 'gh did not answer' } });
+    }
+  });
+
   it('passes the browser only the choice of how fresh an answer must be', async () => {
     await startConsole();
     const current = await session();

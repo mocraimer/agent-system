@@ -15,6 +15,7 @@ test('a click carries the token of what is on screen: a changed item is refused,
     await reread(page);
     await action(page, 'apply-shaped').click();
     await expect(page.locator('#panel .refusal')).toContainText('changed since Inspect');
+    await expect(page.locator('#panel .refusal')).toContainText('Action refused · nothing changed');
     expect(stored(f).writes).toEqual([]);
     await page.unroute('**/api/live*');
 
