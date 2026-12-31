@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,7 +14,7 @@ import { admit, savePolicy } from '../core/admission.js';
 import type { UsageEstimate } from '../core/admission.js';
 import { createGrant } from '../core/authority.js';
 import { authorizeDispatch, GRANT_AT_CAPACITY } from '../core/authorize.js';
-import { thisMachine } from '../core/proc.js';
+import { alive, processRecord, startTicks, thisMachine } from '../core/proc.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import type { Sandbox } from '../core/testkit.js';
 import type { DispatchCommandResult, DispatchTaskInput } from '../commands.js';
@@ -1684,7 +1684,7 @@ describe('the loop lock', () => {
   const noBootId = thisMachine().boot === undefined && 'this host has no boot id';
   const lock = () => join(box.root, 'locks', 'loop-example-org_larkspur.pid');
   /** A lock left by a holder whose number a living process other than this one has now. */
-  const left = (over: { host?: string; boot?: string }) => {
+  const left = (over: { host?: string; boot?: string; pid?: number; startTicks?: number }) => {
     mkdirSync(join(box.root, 'locks'), { recursive: true });
     writeFileSync(lock(), JSON.stringify({ pid: process.ppid, host: hostname(), startedAt: 'earlier', ...over }));
   };
@@ -1694,13 +1694,45 @@ describe('the loop lock', () => {
     const release = acquireLoopLock('example-org/larkspur');
     const { startedAt, ...held } = JSON.parse(readFileSync(lock(), 'utf8')) as Record<string, unknown>;
     assert.notEqual(startedAt, 'earlier');
-    assert.deepEqual(held, { ...thisMachine(), pid: process.pid }, 'the new lock names this boot');
+    assert.deepEqual(held, processRecord(), 'the new lock names this boot and this process');
     release();
     assert.equal(existsSync(lock()), false);
   });
 
-  it('still refuses beside a holder of this boot, and beside one whose lock names no boot', () => {
-    for (const over of [thisMachine(), {}]) {
+  const noStartTicks = startTicks(process.pid) === undefined && 'this host does not say when a process started';
+
+  it('takes over a lock of this boot whose number a thread or another process has now', { skip: noStartTicks }, () => {
+    // As after a WSL distribution restarts: the boot id is the same, and the numbers are given out again.
+    const thread = readdirSync('/proc/self/task').map(Number).find((id) => id !== process.pid)!;
+    for (const pid of [thread, process.ppid]) {
+      assert.ok(alive(pid), 'the number is in use');
+      left({ ...processRecord(pid), startTicks: startTicks(pid)! - 1 });
+      const release = acquireLoopLock('example-org/larkspur');
+      assert.equal((JSON.parse(readFileSync(lock(), 'utf8')) as { pid: number }).pid, process.pid);
+      release();
+    }
+  });
+
+  it('refuses beside a running loop, and takes over once that loop is killed', { timeout: 60_000 }, async () => {
+    const loop = spawn(process.execPath, ['--input-type=module', '-e', `
+      const { acquireLoopLock } = await import(${JSON.stringify(new URL('./pass.js', import.meta.url).href)});
+      acquireLoopLock('example-org/larkspur');
+      console.log('held');
+      setInterval(() => {}, 1000);
+    `], { env: { ...process.env, AGENTSYS_STATE: box.root }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const exit = once(loop, 'exit');
+    try {
+      await once(loop.stdout, 'data');
+      assert.throws(() => acquireLoopLock('example-org/larkspur'), (err: Error) => err instanceof LoopBusyError && err.message.includes(`process ${loop.pid} `));
+    } finally {
+      loop.kill('SIGKILL');
+      await exit;
+    }
+    acquireLoopLock('example-org/larkspur')();
+  });
+
+  it('still refuses beside a holder of this boot, and beside one whose lock names no boot or no start', () => {
+    for (const over of [processRecord(process.ppid), thisMachine(), {}]) {
       left(over);
       assert.throws(() => acquireLoopLock('example-org/larkspur'), LoopBusyError);
       assert.equal((JSON.parse(readFileSync(lock(), 'utf8')) as { pid: number }).pid, process.ppid, 'its lock is untouched');

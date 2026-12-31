@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { processRecord } from '../core/proc.js';
 import { dirname, join } from 'node:path';
 import { it } from 'node:test';
 import type { RuntimeAdapter } from '../adapters/types.js';
@@ -93,7 +94,7 @@ it('real fix worktree/dispatch retains interruption and refuses unverified descr
     await pausedAtProvider;
     const inFlight = listRuns()[0]!;
     assert.equal(inFlight.status, 'running');
-    assert.deepEqual(inFlight.dispatchOwner, { ...HERE, pid: process.pid });
+    assert.deepEqual(inFlight.dispatchOwner, { ...processRecord(), ...HERE });
     assert.ok(listReservations().some((reservation) => reservation.state === 'held' && reservation.runId === inFlight.id),
       'the unsettled run retains its reservation');
     await assert.rejects(attestDelivery(OPERATOR, store, { runId: inFlight.id, pr: 1, head, bodyDigest: '0'.repeat(64), reason: 'Checked the partial output' }),

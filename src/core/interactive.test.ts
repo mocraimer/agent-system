@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { processRecord } from './proc.js';
 import { join } from 'node:path';
 import { saveRun } from './run.js';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -44,7 +45,7 @@ describe('public guarded interactive submission/lookup/current authority contrac
     const running = core.interactiveSubmit(input);
     while (adapter.calls === 0) await new Promise(resolve => setImmediate(resolve));
     const duplicate = await core.interactiveSubmit(input);
-    assert.deepEqual(duplicate?.run?.dispatchOwner, { ...HERE, pid: process.pid });
+    assert.deepEqual(duplicate?.run?.dispatchOwner, { ...processRecord(), ...HERE });
     assert.equal(duplicate?.run?.status, 'running'); assert.equal(adapter.calls, 1); assert.equal(listReservations().filter(item => item.state !== 'released').length, 1);
     assert.equal(core.currentAuthoritySettings(duplicate!.run!.id, 'task-tools').allowed, true);
     release(); const settled = await running;
