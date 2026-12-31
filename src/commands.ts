@@ -20,7 +20,7 @@ import {
 import { authorizeDispatch, FORBIDDEN_ACTIONS } from './core/authorize.js';
 import { authorityPreviewForOperator, authorityConfirmationRecord } from './core/interactive-authority.js';
 import type { Outcome } from './core/outcome.js';
-import { thisMachine } from './core/proc.js';
+import { processRecord } from './core/proc.js';
 import { activeRuns, endedBlocked, getRun, listRuns, lostDispatcher, newRunId, saveRun, spentAttempts } from './core/run.js';
 import type { RunRecord } from './core/run.js';
 import { attachRun, getJob, listJobs, mayDispatchAgain, reconcileUnsettled } from './core/intake.js';
@@ -1114,7 +1114,7 @@ function claimDispatch(
       repo: input.repo,
       workClass: input.workClass,
       runtimeDispatched: false,
-      dispatchOwner: { ...thisMachine(), pid: process.pid },
+      dispatchOwner: processRecord(),
       ...(input.loop ? { loop: input.loop } : {}),
       ...(attemptOutput ? { outputPath: attemptOutput } : {}),
       promptDigest: createHash('sha256').update(attemptInput.prompt).digest('hex'),

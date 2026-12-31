@@ -6,7 +6,8 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { thisMachine } from '../core/proc.js';
+import { processRecord, startTicks, thisMachine } from '../core/proc.js';
+import type { ProcessRecord } from '../core/proc.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
 import { createCoordinatorCommands } from '../commands.js';
 import { ClaudeWebAdapter } from './claude-web.js';
@@ -369,7 +370,7 @@ describe('claude-local recovery', () => {
   const EARLIER = '22222222-2222-4222-8222-222222222222';
   const noBootId = thisMachine().boot === undefined && 'this host has no boot id';
   /** A session file naming a process that lives now, with a finished run's evidence beside it. */
-  function session(id: string, pid: number, machine: { host?: string; boot?: string }): string {
+  function session(id: string, pid: number, machine: { host?: string; boot?: string; startTicks?: number }): string {
     const evidenceDir = join(box.root, 'evidence', id);
     mkdirSync(evidenceDir, { recursive: true });
     mkdirSync(join(box.root, 'claude-local'), { recursive: true });
@@ -391,13 +392,18 @@ describe('claude-local recovery', () => {
     }
   }
 
-  it('records which boot a session\'s process belongs to', async () => {
+  const noStartTicks = startTicks(process.pid) === undefined && 'this host does not say when a process started';
+  /** What a session of this boot recorded, when a WSL restart gave its number to the process that has it now. */
+  const beforeWslRestart = (pid: number) => ({ ...thisMachine(), startTicks: startTicks(pid)! - 1 });
+
+  it('records which boot a session\'s process belongs to, and when it started', async () => {
     const { adapter, input } = fakeClaude({ stdout: success, sleepMs: 700 });
     const running = adapter.dispatch({ ...input, sessionId: 'mine' });
     const file = join(box.root, 'claude-local', 'mine.json');
     while (!existsSync(file) || readFileSync(file, 'utf8') === '') await delay(5);
-    const { host, boot } = JSON.parse(readFileSync(file, 'utf8')) as { host?: string; boot?: string };
+    const { pid, host, boot, startTicks: ticks } = JSON.parse(readFileSync(file, 'utf8')) as ProcessRecord;
     assert.deepEqual({ host, ...(boot !== undefined ? { boot } : {}) }, thisMachine());
+    assert.equal(ticks, startTicks(pid));
     await running;
   });
 
@@ -408,9 +414,16 @@ describe('claude-local recovery', () => {
     assert.equal(existsSync(file), false);
   });
 
+  it('settles a session from before a WSL restart, though another process of the same boot has its number', { skip: noStartTicks }, async () => {
+    const { adapter } = fakeClaude({});
+    const file = session('restarted', process.pid, beforeWslRestart(process.pid));
+    assert.equal((await adapter.reconcile('restarted')).kind, 'completed');
+    assert.equal(existsSync(file), false);
+  });
+
   it('keeps a session of this boot, or one that names no boot, uncertain while its process lives', async () => {
     const { adapter } = fakeClaude({});
-    for (const machine of [thisMachine(), {}, { host: 'another-host', boot: EARLIER }]) {
+    for (const machine of [processRecord(), thisMachine(), {}, { host: 'another-host', boot: EARLIER }]) {
       const file = session('live', process.pid, machine);
       assert.equal((await adapter.reconcile('live')).kind, 'remote-uncertain');
       assert.equal(existsSync(file), true);
@@ -429,11 +442,21 @@ describe('claude-local recovery', () => {
     });
   });
 
+  it('stop signals nothing for a session from before a WSL restart', { skip: noStartTicks }, async () => {
+    const { adapter } = fakeClaude({});
+    await withGroupLeader(async (pid, ended, exit) => {
+      session('restarted', pid, beforeWslRestart(pid));
+      assert.equal(await adapter.stop('restarted'), false);
+      await Promise.race([exit, delay(300)]);
+      assert.equal(ended(), false, 'the stranger with that number is left alone');
+    });
+  });
+
   it('stop still ends a session of this boot, and one that names no boot', async () => {
     const { adapter } = fakeClaude({});
-    for (const machine of [thisMachine(), {}]) {
+    for (const machine of [processRecord, thisMachine, () => ({})]) {
       await withGroupLeader(async (pid, ended, exit) => {
-        session('live', pid, machine);
+        session('live', pid, machine(pid));
         assert.equal(await adapter.stop('live'), true);
         await Promise.race([exit, delay(5_000)]);
         assert.equal(ended(), true, 'its process group was signalled');

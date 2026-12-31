@@ -8,8 +8,8 @@ import type { RuntimeId } from '../core/authority.js';
 import { authorizeDispatch } from '../core/authorize.js';
 import { getRun, listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
-import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
-import type { Machine } from '../core/proc.js';
+import { alive, killGroup, pidReassigned, processRecord } from '../core/proc.js';
+import type { ProcessRecord } from '../core/proc.js';
 import { newId, readJson, stateRoot, withLock, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
 import { adapterFor, authorizeFrom, dispatchTask, recoverUnsettled } from '../commands.js';
@@ -94,7 +94,7 @@ export class LoopBusyError extends Error {
 const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
 
 /** The lock as it stands. One that is empty or cut off, as a power cut leaves it, names no holder. */
-function readLock(path: string): (Machine & { pid: number; startedAt: string }) | undefined {
+function readLock(path: string): (ProcessRecord & { startedAt: string }) | undefined {
   try {
     return readJson(path);
   } catch (err) {
@@ -107,23 +107,24 @@ function readLock(path: string): (Machine & { pid: number; startedAt: string }) 
  * One loop per target repository, held for the life of the loop process.
  *
  * Separate from the store's short-section admission locks: a pass can run for
- * an hour. This lock names its holder's pid, and a holder that
- * is no longer running, or was running in an earlier boot, has no claim to it —
- * which is how a loop killed mid-pass leaves nothing that blocks the next one.
+ * an hour. This lock names its holder's pid and when it started, and a holder that
+ * is no longer running, was running in an earlier boot, or whose pid something else
+ * has now, has no claim to it — which is how a loop killed mid-pass leaves nothing
+ * that blocks the next one.
  * Reading it and taking it over are one step, so of two starts only one gets it.
  */
 export function acquireLoopLock(slug: string): () => void {
   const path = lockPath(slug);
   mkdirSync(join(stateRoot(), 'locks'), { recursive: true });
-  const here = thisMachine();
+  const here = processRecord();
   withLock(`loop-${slugDir(slug)}`, () => {
     const held = readLock(path);
-    if (held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid)) {
+    if (held && held.pid !== process.pid && held.host === here.host && !pidReassigned(held, here) && alive(held.pid)) {
       throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
     }
     // What a crashed loop noted is believed again once this process, which may have its id, holds the lock.
     noteCurrent(slug, undefined);
-    writeJson(path, { ...here, pid: process.pid, startedAt: new Date().toISOString() });
+    writeJson(path, { ...here, startedAt: new Date().toISOString() });
   });
   return () => {
     const current = readLock(path);

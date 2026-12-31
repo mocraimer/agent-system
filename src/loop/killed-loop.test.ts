@@ -10,7 +10,7 @@ import type { DispatchTaskInput } from '../commands.js';
 import { createGrant } from '../core/authority.js';
 import { listReservations } from '../core/admission.js';
 import { writeFloor } from '../core/floor.js';
-import { thisMachine } from '../core/proc.js';
+import { processRecord, startTicks } from '../core/proc.js';
 import { getRun, listRuns, saveRun } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { OPERATOR, sandbox } from '../core/testkit.js';
@@ -32,10 +32,14 @@ const HEAD = SHA('head-1');
 const task = (order: number): string => `loop-review-pr20-${HEAD.slice(0, 8)}-t${order}`;
 /** The process that dispatched a run: one that has exited, or this one. */
 const gone = () => ({ host: hostname(), pid: spawnSync(process.execPath, ['-e', '']).pid });
-const alive = () => ({ ...thisMachine(), pid: process.pid });
+const alive = () => processRecord();
 /** A dispatcher of an earlier boot whose number another process, here this one, has now. */
 const beforeReboot = () => ({ host: hostname(), pid: process.pid, boot: '22222222-2222-4222-8222-222222222222' });
 const noBootId = !existsSync('/proc/sys/kernel/random/boot_id') && 'this host has no boot id';
+/** The same after a WSL restart: the boot is still this one, and what has the number started later. */
+const beforeWslRestart = () => ({ ...processRecord(), startTicks: (startTicks(process.pid) ?? 0) - 1 });
+const noStartTicks = startTicks(process.pid) === undefined && 'this host does not say when a process started';
+const RESTARTS = [['a reboot', beforeReboot, noBootId], ['a WSL restart', beforeWslRestart, noStartTicks]] as const;
 
 /** The loop's own comments on the pull request. */
 const own = (store: FakeStore) => loopTexts(store.commentsBy.get(20) ?? [], LOOP_ACCOUNT);
@@ -177,36 +181,38 @@ describe('a review the loop was killed during waits for a person, not for itself
     }
   });
 
-  it('asks for a person after a reboot too, when another process has the dispatcher\'s number', { skip: noBootId }, async () => {
-    const t = setup(2);
-    put('run_killed', 1, { dispatchOwner: beforeReboot() });
-    for (const n of [0, 1]) put(`run_spent${n}`, 2, ended());
-    for (let n = 1; n <= 5; n++) {
-      const r = await t.pass();
-      assert.equal(t.item(r).decision, 'skip', `pass ${n}`);
-      assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
-      assert.match(t.visible(), new RegExp(`agentsys status --task ${task(1)}.*agentsys resolve-pi`));
-      assert.doesNotMatch(t.visible(), /Nothing is needed from you|still going/);
-    }
-    assert.equal(t.fake.dispatched.length, 0);
-    assert.equal(listReservations().find((r) => r.runId === 'run_killed')?.state, 'outstanding');
-    assert.deepEqual(coordinatorFacts(REPO).runsInFlight.map((r) => [r.runId, r.lost]), [['run_killed', true]]);
-  });
+  for (const [restart, left, skip] of RESTARTS) {
+    it(`asks for a person after ${restart} too, when another process has the dispatcher's number`, { skip }, async () => {
+      const t = setup(2);
+      put('run_killed', 1, { dispatchOwner: left() });
+      for (const n of [0, 1]) put(`run_spent${n}`, 2, ended());
+      for (let n = 1; n <= 5; n++) {
+        const r = await t.pass();
+        assert.equal(t.item(r).decision, 'skip', `pass ${n}`);
+        assert.deepEqual(t.label(), [STATUS_NEEDS_HUMAN]);
+        assert.match(t.visible(), new RegExp(`agentsys status --task ${task(1)}.*agentsys resolve-pi`));
+        assert.doesNotMatch(t.visible(), /Nothing is needed from you|still going/);
+      }
+      assert.equal(t.fake.dispatched.length, 0);
+      assert.equal(listReservations().find((r) => r.runId === 'run_killed')?.state, 'outstanding');
+      assert.deepEqual(coordinatorFacts(REPO).runsInFlight.map((r) => [r.runId, r.lost]), [['run_killed', true]]);
+    });
 
-  it('settles a local Claude run left from before a reboot, with no person', { skip: noBootId }, async () => {
-    const t = setup(2, 'gpt');
-    put('run_claude', 1, { dispatchOwner: beforeReboot() }, 'claude-local');
-    // The session's own number belongs to an unrelated live process now as well.
-    mkdirSync(join(box.root, 'claude-local'), { recursive: true });
-    writeFileSync(join(box.root, 'claude-local', 'session-run_claude.json'), JSON.stringify(beforeReboot()));
-    await t.pass();
-    assert.notEqual(getRun('run_claude')!.status, 'running');
-    assert.equal(getRun('run_claude')!.dispatchOwner, undefined);
-    assert.equal(listReservations().find((r) => r.id === 'res_run_claude')!.state, 'released');
-    assert.doesNotMatch(t.label().join(), new RegExp(STATUS_NEEDS_HUMAN));
-    assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
-    assert.equal(newestReview(own(t.store))?.findings, 0);
-  });
+    it(`settles a local Claude run left from before ${restart}, with no person`, { skip }, async () => {
+      const t = setup(2, 'gpt');
+      put('run_claude', 1, { dispatchOwner: left() }, 'claude-local');
+      // The session's own number belongs to an unrelated live process now as well.
+      mkdirSync(join(box.root, 'claude-local'), { recursive: true });
+      writeFileSync(join(box.root, 'claude-local', 'session-run_claude.json'), JSON.stringify(left()));
+      await t.pass();
+      assert.notEqual(getRun('run_claude')!.status, 'running');
+      assert.equal(getRun('run_claude')!.dispatchOwner, undefined);
+      assert.equal(listReservations().find((r) => r.id === 'res_run_claude')!.state, 'released');
+      assert.doesNotMatch(t.label().join(), new RegExp(STATUS_NEEDS_HUMAN));
+      assert.deepEqual(t.fake.dispatched.map((i) => i.taskId), [task(1)]);
+      assert.equal(newestReview(own(t.store))?.findings, 0);
+    });
+  }
 
   it('leaves a run an older build claimed as it was: its number in use still counts as its dispatcher', async () => {
     const t = setup(2);

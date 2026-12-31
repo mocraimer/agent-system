@@ -5,8 +5,8 @@ import type { BuildIdentity } from './build.js';
 import type { LoopRecord } from '../eval/scorecard.js';
 import type { ActionId, AuthorityRef, PerTaskLimits, RuntimeId } from './authority.js';
 import type { OutcomeKind } from './outcome.js';
-import { otherBoot, thisMachine } from './proc.js';
-import type { Machine } from './proc.js';
+import { pidReassigned, thisMachine } from './proc.js';
+import type { Machine, ProcessRecord } from './proc.js';
 import { listRecords, newId, readRecord, stateRoot, writeJson } from './store.js';
 
 /**
@@ -84,10 +84,10 @@ export interface RunRecord {
   workClass?: string;
   runtimeDispatched?: boolean;
   /**
-   * Fences recovery while a dispatcher can still publish or start this attempt. `boot` is absent on
-   * records an older build claimed and on hosts that have no boot id.
+   * Fences recovery while a dispatcher can still publish or start this attempt. `boot` and
+   * `startTicks` are absent on records an older build claimed and on hosts that do not have them.
    */
-  dispatchOwner?: Machine & { pid: number };
+  dispatchOwner?: ProcessRecord;
   /** Proven before the task prompt was sent. Absent means unknown, not false. */
   promptNotSent?: true;
   loop?: LoopRecord;
@@ -148,7 +148,7 @@ export function dispatchOwnerPresent(run: RunRecord, here: Machine = thisMachine
   if (!owner) return false;
   // A shared store on another host cannot prove that process stopped.
   if (owner.host !== here.host) return true;
-  if (otherBoot(owner, here)) return false;
+  if (pidReassigned(owner, here)) return false;
   try { process.kill(owner.pid, 0); return true; } catch (err) {
     return (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
