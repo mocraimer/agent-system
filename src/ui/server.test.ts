@@ -434,6 +434,18 @@ describe('console routes act only through the console command layer', () => {
     end();
   });
 
+  it('hands an open re-dispatch only to the project it was asked of', async () => {
+    let end = (): void => {};
+    const mine: ConsoleCommands['redispatchRun'] = () => new Promise((done) => { end = () => done({ outcome: outcome(), recovered: [], runtimeDispatched: true }); });
+    const theirs: ConsoleCommands['redispatchRun'] = async () => { throw new Error('not a run of this project'); };
+    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: { ...feedOf(fakeConsole()), project: (id) => ({ console: { ...fakeConsole(), redispatchRun: id === 'larkspur' ? mine : theirs } }) } });
+    const current = await session();
+    const ask = async (project: string) => ((await (await request(`/api/projects/${project}/console/runs/run_abc/redispatch`, mutationInit(current, {}))).json()) as { id: string }).id;
+    const first = await ask('larkspur');
+    assert.notEqual(await ask('heron'), first);
+    end();
+  });
+
   it('answers 502 outcome-unknown, not a refusal, where a write was under way', async () => {
     const unknown = async (): Promise<never> => { throw Object.assign(new Error('gh did not answer'), { name: 'OutcomeUnknown' }); };
     handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: feedOf({ ...fakeConsole(), act: unknown, stopRun: unknown }) });

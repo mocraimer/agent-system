@@ -91,8 +91,9 @@ interface Operation {
   startedAt: string;
   state: 'running' | 'completed' | 'failed';
   taskId?: string;
-  /** The run a re-dispatch is for. */
+  /** The run a re-dispatch is for, and the project it was asked of. */
   runId?: string;
+  project?: string;
   result?: unknown;
   error?: string;
 }
@@ -462,9 +463,9 @@ async function consoleMutation(ctx: RequestContext, options: HandlerOptions, bod
     const runId = runMatch[1]!;
     if (runMatch[2] === 'stop') return send(() => target.stopRun(actor, runId));
     // Asked again while that is still open (a reload, another tab), it is the same request, not a second run.
-    const operation = [...options.operations.values()].find((o) => o.runId === runId && o.state === 'running')
+    const operation = [...options.operations.values()].find((o) => o.project === id && o.runId === runId && o.state === 'running')
       ?? Object.assign(startOperation(options.operations, 'dispatch', undefined,
-        async () => { try { return await target.redispatchRun(actor, runId); } finally { reread(); } }), { runId });
+        async () => { try { return await target.redispatchRun(actor, runId); } finally { reread(); } }), { project: id, runId });
     sendJson(ctx.res, 202, publicOperation(operation));
     return true;
   }

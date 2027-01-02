@@ -67,10 +67,11 @@ export const notConfirmed = (done: string) => (err: unknown): never => {
  *
  * A branch with an open pull request gets a further commit on top, so its pull
  * request is the one that changes. A branch left behind by a closed or merged
- * one is deleted first and started again from the base: extending it would need
- * a forced push. If opening the pull request fails, a branch this call created is
+ * one is started again from the base: extending it would need a forced push. It
+ * is deleted just before the push, once nothing is left that could refuse the
+ * change. If opening the pull request fails, a branch this call created is
  * deleted again, so a failure leaves nothing half-made behind. A failure that may
- * have left something on GitHub is an `OutcomeUnknown`, never a refusal.
+ * have changed something on GitHub is an `OutcomeUnknown`, never a refusal.
  */
 export async function proposeFileChange(
   deps: { git: ProposalGit; store: Pick<Store, 'openPulls' | 'createPull' | 'updatePullBody'>; worktree: string },
@@ -81,9 +82,9 @@ export async function proposeFileChange(
   const open = (await store.openPulls(p.base, p.branch))[0];
   const exists = await git.remoteBranchExists(p.branch);
   if (exists && open) await git.fetch([`+refs/heads/${p.branch}:refs/remotes/origin/${p.branch}`]);
-  if (exists && !open) await git.deleteRemoteBranch(p.branch);
   await git.addWorktree(deps.worktree, open ? `origin/${p.branch}` : `origin/${p.base}`, p.branch);
   let pushedNew = false;
+  let deleted = ''; // Said by every later failure, once the old branch is gone.
   try {
     const path = join(deps.worktree, p.file);
     const before = readFileSync(path, 'utf8');
@@ -99,7 +100,11 @@ export async function proposeFileChange(
     p.validate?.(after);
     writeFileSync(path, after, 'utf8');
     const commit = await git.commitFile(deps.worktree, p.file, p.commitMessage);
-    await git.push(deps.worktree, p.branch).catch(notConfirmed(`Pushing ${p.branch} was not confirmed`));
+    if (exists && !open) {
+      await git.deleteRemoteBranch(p.branch).catch(notConfirmed(`Deleting the old ${p.branch} was not confirmed`));
+      deleted = `The old ${p.branch} was deleted. `;
+    }
+    await git.push(deps.worktree, p.branch).catch(notConfirmed(`${deleted}Pushing ${p.branch} was not confirmed`));
     pushedNew = !open;
     if (open) {
       await store.updatePullBody(open.number, p.body)
@@ -111,8 +116,9 @@ export async function proposeFileChange(
   } catch (err) {
     if (pushedNew) {
       await git.deleteRemoteBranch(p.branch).catch(() =>
-        notConfirmed(`${p.branch} was pushed and could not be deleted again, and opening its pull request was not confirmed`)(err));
+        notConfirmed(`${deleted}${p.branch} was pushed and could not be deleted again, and opening its pull request was not confirmed`)(err));
     }
+    if (deleted && !(err instanceof OutcomeUnknown)) notConfirmed(`${deleted}Opening its new pull request was not confirmed`)(err);
     throw err;
   } finally {
     // A cleanup failure must not replace the error that ended the proposal.
