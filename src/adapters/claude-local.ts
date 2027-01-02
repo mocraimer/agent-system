@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import type { ActionId } from '../core/authority.js';
 import type { Outcome } from '../core/outcome.js';
 import type { SkillEvidence } from '../core/run.js';
-import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
-import type { Machine } from '../core/proc.js';
+import { alive, killGroup, pidReassigned, thisMachine, processRecord } from '../core/proc.js';
+import type { ProcessRecord } from '../core/proc.js';
 import { stateRoot } from '../core/store.js';
 import type { UsageResult } from '../core/usage.js';
 import { CLAUDE_WEB_CAPABILITIES, ClaudeWebAdapter, readClaudeJson } from './claude-web.js';
@@ -62,8 +62,8 @@ interface ClaudeResult {
 /** Where a live local session's process id is kept, so recovery can ask whether it still runs. */
 const sessionsDir = (): string => join(stateRoot(), 'claude-local');
 
-/** What is kept of a session while its process runs. An older build recorded no host or boot. */
-interface SessionFile extends Partial<Machine> { pid?: number; evidenceDir?: string }
+/** What is kept of a session while its process runs. An older build recorded no host, boot or start. */
+interface SessionFile extends Partial<ProcessRecord> { evidenceDir?: string }
 
 /**
  * Claude Code on this machine, run with `claude -p`.
@@ -286,7 +286,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
       proc.on('exit', (code, signal) => finish({ code, signal }));
       if (proc.pid !== undefined) {
         mkdirSync(sessionsDir(), { recursive: true });
-        writeFileSync(pidFile, JSON.stringify({ ...thisMachine(), pid: proc.pid, runId: input.runId, evidenceDir: input.evidenceDir }), 'utf8');
+        writeFileSync(pidFile, JSON.stringify({ ...processRecord(proc.pid), runId: input.runId, evidenceDir: input.evidenceDir }), 'utf8');
         const pid = proc.pid;
         timer = setTimeout(() => {
           timedOut = true;
@@ -299,7 +299,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
 
   /**
    * Stop a running session's whole process group, found by the pid recorded under its id. One recorded
-   * in another boot, under any host name, is never signalled: that number is a stranger's now.
+   * before a reboot or a WSL restart, under any host name, is never signalled: that number is a stranger's now.
    */
   stop(sessionId: string): Promise<boolean> {
     let session: SessionFile | null;
@@ -308,7 +308,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
     } catch {
       return Promise.resolve(false);
     }
-    if (session?.pid === undefined || otherBoot(session) || !alive(session.pid)) return Promise.resolve(false);
+    if (session?.pid === undefined || pidReassigned(session) || !alive(session.pid)) return Promise.resolve(false);
     killGroup(session.pid);
     return Promise.resolve(true);
   }
@@ -317,7 +317,7 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
    * Say whether a session whose result was never recorded is still running.
    *
    * A local session has one place to look: the process recorded under its id. A
-   * live one is still working; a gone one, or one this host ran in an earlier boot,
+   * live one is still working; a gone one, or one of this host's whose number is another process's now,
    * ended, and its output file says how.
    */
   reconcile(sessionId: string, evidenceDir?: string): Promise<Outcome> {
@@ -332,8 +332,8 @@ export class ClaudeLocalAdapter implements RuntimeAdapter {
       rmSync(pidFile, { force: true });
       record = undefined;
     }
-    const rebooted = record?.host === here.host && otherBoot(record, here);
-    if (record?.pid !== undefined && !rebooted && alive(record.pid)) {
+    const reassigned = record?.host === here.host && pidReassigned(record, here);
+    if (record?.pid !== undefined && !reassigned && alive(record.pid)) {
       return Promise.resolve({
         kind: 'remote-uncertain',
         summary: `Local Claude session ${sessionId} is still running as process ${record.pid}.`,

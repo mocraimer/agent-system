@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { bootId, thisMachine } from './proc.js';
+import { bootId, processRecord, startTicks, thisMachine } from './proc.js';
 import { dispatchOwnerPresent, dispatchOwnerSeen } from './run.js';
 import type { RunRecord } from './run.js';
 import { sandbox } from './testkit.js';
@@ -39,6 +39,23 @@ describe('whether a run\'s dispatcher is still there', () => {
   it('asks this machine when nobody says which it is', () => {
     assert.equal(dispatchOwnerPresent(ownedBy({ ...thisMachine(), pid: process.pid })), true);
     if (thisMachine().boot) assert.equal(dispatchOwnerPresent(ownedBy({ ...thisMachine(), boot: EARLIER, pid: process.pid })), false);
+  });
+});
+
+describe('when a process started', () => {
+  const skip = startTicks(process.pid) === undefined && 'this host does not say when a process started';
+
+  it('is the same on every read, and nothing for a number nobody has', { skip }, () => {
+    assert.equal(startTicks(process.pid), startTicks(process.pid));
+    assert.equal(startTicks(deadPid()), undefined);
+  });
+
+  it('shows a dispatcher gone within one boot, as after a WSL restart, though its number is in use', { skip }, () => {
+    const owner = processRecord(process.ppid);
+    assert.equal(dispatchOwnerPresent(ownedBy(owner)), true, 'the process that was recorded is present');
+    const left = { ...owner, startTicks: owner.startTicks! - 1 };
+    assert.equal(dispatchOwnerPresent(ownedBy(left)), false);
+    assert.equal(dispatchOwnerPresent(ownedBy({ ...left, host: 'another-host' })), true, 'another host is never compared');
   });
 });
 

@@ -4,7 +4,6 @@ import { lostDispatcher } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
 import { digest, stateRoot } from '../core/store.js';
 import { currentPath, readCurrent } from '../loop/current.js';
-import { alive } from '../core/proc.js';
 import { loopDir, lockPath, loopHolder, readState } from '../loop/pass.js';
 import { slugDir } from '../loop/context.js';
 import { legacyArmedPath, listArmed } from '../loop/runner.js';
@@ -479,9 +478,8 @@ export class Feed {
       const state = guarded.read(() => this.files.read([join(dir, 'state.json')], () => readState(project.repo)), 'state.json');
       const paused = guarded.read(() => this.files.read([join(dir, 'paused.json')], () => readPauses(project.repo)), 'paused.json');
       const armed = this.armedFor(project);
-      // Who held the lock when it was last written, and whether that process is still there.
-      const holder = guarded.read(() => this.files.read([lockPath(project.repo)], () => loopHolder(project.repo)));
-      const pid = holder !== undefined && alive(holder) ? holder : undefined;
+      // Asked each time: its number can go to another process while the lock stands unchanged.
+      const pid = guarded.read(() => loopHolder(project.repo));
       const current = this.files.read([currentPath(project.repo)], () => readCurrent(project.repo, pid), String(pid));
       const unreadable = this.damagedArmedFor(project) ?? guarded.failure().error;
       return projectPicture({

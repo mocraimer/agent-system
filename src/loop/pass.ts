@@ -8,8 +8,8 @@ import type { RuntimeId } from '../core/authority.js';
 import { authorizeDispatch } from '../core/authorize.js';
 import { getRun, listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
-import { alive, killGroup, otherBoot, thisMachine } from '../core/proc.js';
-import type { Machine } from '../core/proc.js';
+import { alive, killGroup, pidReassigned, processRecord, thisMachine } from '../core/proc.js';
+import type { Machine, ProcessRecord } from '../core/proc.js';
 import { newId, readJson, stateRoot, withLock, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
 import { adapterFor, authorizeFrom, dispatchTask, recoverUnsettled } from '../commands.js';
@@ -37,6 +37,7 @@ import { ownWorkOnly } from './own-work.js';
 import { concurrentRuns, DEFAULT_CONCURRENT_RUNS, limit, namesRuntime, numericLimit, onlyOwnWork, parseStoreConfig, rung, STORE_CONFIG_PATH } from './policy.js';
 import { loadQueueRules } from './queues.js';
 import type { QueueRules } from './queues.js';
+import { noteCurrent } from './current.js';
 import { planAssess } from './stages/assess.js';
 import { planFix } from './stages/fix.js';
 import { planClose } from './stages/close.js';
@@ -93,7 +94,7 @@ export class LoopBusyError extends Error {
 export const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
 
 /** The lock as it stands. One that is empty or cut off, as a power cut leaves it, names no holder. */
-function readLock(path: string): (Machine & { pid: number; startedAt: string }) | undefined {
+function readLock(path: string): (ProcessRecord & { startedAt: string }) | undefined {
   try {
     return readJson(path);
   } catch (err) {
@@ -102,25 +103,32 @@ function readLock(path: string): (Machine & { pid: number; startedAt: string }) 
   }
 }
 
+/** Whether a lock's holder is a process of this machine, still live, other than this one. */
+const heldByAnother = (held: ProcessRecord, here: Machine): boolean =>
+  held.pid !== process.pid && held.host === here.host && !pidReassigned(held, here) && alive(held.pid);
+
 /**
  * One loop per target repository, held for the life of the loop process.
  *
  * Separate from the store's short-section admission locks: a pass can run for
- * an hour. This lock names its holder's pid, and a holder that
- * is no longer running, or was running in an earlier boot, has no claim to it —
- * which is how a loop killed mid-pass leaves nothing that blocks the next one.
+ * an hour. This lock names its holder's pid and when it started, and a holder that
+ * is no longer running, was running in an earlier boot, or whose pid something else
+ * has now, has no claim to it — which is how a loop killed mid-pass leaves nothing
+ * that blocks the next one.
  * Reading it and taking it over are one step, so of two starts only one gets it.
  */
 export function acquireLoopLock(slug: string): () => void {
   const path = lockPath(slug);
   mkdirSync(join(stateRoot(), 'locks'), { recursive: true });
-  const here = thisMachine();
+  const here = processRecord();
   withLock(`loop-${slugDir(slug)}`, () => {
     const held = readLock(path);
-    if (held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid)) {
+    if (held && heldByAnother(held, here)) {
       throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
     }
-    writeJson(path, { ...here, pid: process.pid, startedAt: new Date().toISOString() });
+    // What a crashed loop noted is believed again once this process, which may have its id, holds the lock.
+    noteCurrent(slug, undefined);
+    writeJson(path, { ...here, startedAt: new Date().toISOString() });
   });
   return () => {
     const current = readLock(path);
@@ -135,7 +143,7 @@ export function acquireLoopLock(slug: string): () => void {
 export function loopHolder(slug: string): number | undefined {
   const held = readLock(lockPath(slug));
   const here = thisMachine();
-  return held && held.pid !== process.pid && held.host === here.host && !otherBoot(held, here) && alive(held.pid) ? held.pid : undefined;
+  return held && heldByAnother(held, here) ? held.pid : undefined;
 }
 
 /**
@@ -399,6 +407,11 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
   const log = (line: string): void => { lines.push(line); deps.log?.(line); };
   const slug = await deps.repo.slug();
   const state = readState(slug);
+  /** For a reader while the pass runs, which otherwise sees nothing of it until it ends. A dry run writes nothing. */
+  const noteStage = (stage?: PassStage): void => {
+    if (!options.dryRun) noteCurrent(slug, { state: 'pass', passId, startedAt: startedAt.toISOString(), ...(stage ? { stage, stageAt: now().toISOString() } : {}) }, log);
+  };
+  noteStage();
   const stages: StageReport[] = [];
   const faults: Fault[] = [];
   let statusHome: string | undefined;
@@ -491,7 +504,7 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
     /** Report a paused stage as not run; false when the operator has not paused it. */
     const skipPaused = (name: PassStage, rungText: () => string): boolean => {
       const pause = paused[name];
-      if (!pause) return false;
+      if (!pause) { noteStage(name); return false; }
       const note = `stage paused by operator ${pause.by} since ${pause.at}; nothing dispatched from it`;
       log(`pass ${passId}: ${name} ${note}`);
       taken.push({ stage: name, rung: rungText(), counts: { queue: 0, dispatched: 0, produced: 0, blocked: 0, waiting: 0 }, items: [], notes: [note], notRun: true });

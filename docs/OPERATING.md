@@ -51,10 +51,10 @@ After a dispatcher dies, a claim recorded before the dispatch boundary can be
 released without spending an attempt. Once dispatch is recorded, an unknown effect
 stays uncertain even if the worker died before returning a session id. Recovered
 never-dispatched claims remain in job history but do not block a safe redelivery.
-A dispatcher's claim also records the kernel's boot id, so a claim from before a reboot is known to be
-dead even when another process now has its PID. A PID reused within one boot, a claim without a boot id
-(an older build's, or a host that has none) and an owner on another host cannot prove death; recovery
-fails closed.
+A dispatcher's claim also records the kernel's boot id and when the dispatcher started, so a claim from
+before a reboot or a WSL restart is known to be dead even when another process now has its PID. A claim
+that names neither (an older build's, or a host that has none) and an owner on another host cannot prove
+death while that PID is in use; recovery fails closed.
 
 Store locks use `fs-native-extensions` 1.5.1 descriptor-owned kernel locks. Files in
 `locks/*.lock` are stable namespace files, **not stale work**: never delete, replace,
@@ -692,11 +692,11 @@ while any run still blocks a new attempt, and `reconcile` exits non-zero unless
 that one session is settled — so a script can branch on either.
 
 A local Claude session is settled once its process is gone, from the result it left on disk. After a
-reboot its process is gone even when another process now has its id: `recover` settles the run, and
-stopping it signals nothing. `recover` does this only if the host's name is unchanged. A session file from
-an older build, or from a host without a boot id, cannot show the reboot: a live process with that id still
-counts as the session, and stopping the run signals it. After a reboot, check first with `ps -p` what has
-that id.
+reboot or a WSL restart its process is gone even when another process now has its id: `recover` settles the
+run, and stopping it signals nothing. `recover` does this only if the host's name is unchanged. A session
+file from an older build, or from a host that gives neither a boot id nor a process's start, cannot show the
+restart: a live process with that id still counts as the session, and stopping the run signals it. After a
+restart, check first with `ps -p` what has that id.
 
 Pi-local recovery reads the retained event log, not a vendor settlement query.
 The public readiness check reports missing setup as `setup-blocked`. If Pi
@@ -958,11 +958,19 @@ agentsys loop --repo ~/src/larkspur --stage review,fix  # only some stages
 Only one loop runs per repository. The armed service holds a lock under
 `locks/` in the state directory for as long as it runs; a second loop is refused
 with the holder's process id. A lock whose process has died is taken over, so a
-loop killed mid-pass never blocks the next one. So is a lock from before a reboot, even when another
-process now has that id. If two loops start together, one gets the lock and the other is refused. A lock
-an older build wrote names no boot: if its id is in use after a reboot, check with `ps -p` that no loop
-runs and delete that `.pid` file. A lock file that is empty or cut off is taken over too; one that cannot
+loop killed mid-pass never blocks the next one. So is a lock from before a reboot or a WSL restart, even
+when another process or thread now has that id: the lock records the boot and when its process started. If
+two loops start together, one gets the lock and the other is refused. A lock an older build wrote may name
+no start time: if its id is in use after a restart, check with `ps -p` that no loop runs and delete that
+`.pid` file. A lock file that is empty or cut off is taken over too; one that cannot
 be read stops the loop, with its path in the error. A dry run takes no lock.
+
+While it runs, a loop also keeps `loop/<repo>/current.json`: when the pass started and the stage it
+last took up, or, between passes, when the next one starts. Runs go on side by side, so earlier stages
+may still have some in flight. It is for a reader only, it is believed only while the process that wrote
+it holds the lock, and a failure to write it stops nothing. A `--once` pass removes it when it ends, an
+armed loop when it stops, and the next loop removes what a crash left before it takes the lock. A dry run
+writes none.
 
 ### What a run leaves behind
 
