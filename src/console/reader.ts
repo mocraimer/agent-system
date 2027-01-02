@@ -68,11 +68,25 @@ export class BoardReader<T extends { read: SnapshotRead }> {
     let failure: unknown;
     if (refresh === 'wait') await this.refresh().catch((err: unknown) => { failure = err; });
     else if (refresh === 'behind') this.behind();
-    if (!this.held && !this.disk) this.disk = await this.source.saved().catch(() => undefined);
+    await this.fromDisk();
     if (!this.held && !this.disk) {
       if (failure !== undefined) throw failure;
       await (this.load.pending() ?? this.refresh());
     }
+    return this.current();
+  }
+
+  /** What is held or saved, as `answer` would give it, without ever starting a read; undefined with neither. */
+  async peek(): Promise<{ inputs: T; freshness: Freshness } | undefined> {
+    await this.fromDisk();
+    return this.held ?? this.disk ? this.current() : undefined;
+  }
+
+  private async fromDisk(): Promise<void> {
+    if (!this.held && !this.disk) this.disk = await this.source.saved().catch(() => undefined);
+  }
+
+  private current(): { inputs: T; freshness: Freshness } {
     const inputs = (this.held ?? this.disk)!;
     // A read that failed leaves the older inputs marked stale: they are not the latest.
     const stale = this.failed ? { ...this.failed, ...this.age(inputs) } : undefined;

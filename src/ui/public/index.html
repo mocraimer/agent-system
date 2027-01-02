@@ -4,35 +4,65 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent system control</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" href="/fonts/barlow-semi-condensed-600.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/map.css">
+  <link rel="stylesheet" href="/panels.css">
+  <link rel="stylesheet" href="/views.css">
+  <script src="/theme.js"></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <svg class="loop-mark" id="loop-mark" viewBox="0 0 32 32" aria-hidden="true"><circle class="ring" cx="16" cy="16" r="11" /><circle class="dot" cx="27" cy="16" r="2.6" /></svg>
-      <div>
-        <p class="eyebrow">Local operator workspace</p>
-        <h1>Agent system control</h1>
-      </div>
-    </div>
-    <div id="state-line" class="state-line" aria-live="polite"></div>
-    <div class="header-meta">
-      <div id="session-status" class="session-status">Connecting…</div>
-      <p id="freshness" class="freshness" role="status" hidden></p>
-    </div>
+  <header class="bar">
+    <h1 class="brand">
+      <svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="9" /><rect x="0" y="10.8" width="26" height="4.4" /></svg>
+      <span class="brand-name">Agent system<span class="sr"> control</span></span>
+    </h1>
+    <nav class="views" aria-label="Views">
+      <button type="button" data-go="map" aria-current="page">Map</button>
+      <button type="button" data-go="time">Time</button>
+      <button type="button" data-go="improve">Improve</button>
+      <button type="button" data-go="more">More</button>
+    </nav>
+    <div class="spacer"></div>
+    <button type="button" id="waiting" class="waiting" data-act="oldest" data-key="waiting" hidden></button>
+    <button type="button" class="theme" data-act="theme" aria-label="Switch between light and dark" data-tip="Light or dark">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5" /><path d="M9 2.5a6.5 6.5 0 0 1 0 13Z" /></svg>
+    </button>
   </header>
-  <nav class="nav" aria-label="Primary">
-    <button data-view="board" class="nav-button active">Board</button>
-    <button data-view="inbox" class="nav-button">Inbox <span id="inbox-count" class="nav-count" hidden></span></button>
-    <button data-view="activity" class="nav-button">Activity</button>
-    <button data-view="steer" class="nav-button">Steer</button>
-    <button data-view="inspect" class="nav-button">Inspect</button>
-    <button data-view="advanced" class="nav-button">Advanced</button>
-  </nav>
-  <main id="app" class="content" aria-live="polite">
-    <section class="panel loading" role="status"><p>Loading local coordinator state…</p></section>
+  <!-- What is said above the page: where this has a height, an open panel starts under it. -->
+  <div id="shelf" class="shelf">
+    <p id="offline" class="offline" role="status" hidden></p>
+    <div id="notices" class="notices" aria-live="polite"></div>
+  </div>
+  <section id="connect" class="connect" hidden></section>
+  <main id="main">
+    <div id="map-view">
+      <div class="home">
+        <div id="map" class="map">
+          <!-- The frame and two empty lines, before any data. -->
+          <svg class="skeleton" data-key="skeleton" width="100%" height="100%" aria-hidden="true">
+            <line x1="18%" x2="96%" y1="38%" y2="38%" /><line x1="18%" x2="96%" y1="78%" y2="78%" />
+            <circle cx="22%" cy="38%" r="8" /><circle cx="31%" cy="38%" r="8" /><circle cx="40%" cy="38%" r="8" /><circle cx="49%" cy="38%" r="8" /><circle cx="58%" cy="38%" r="8" /><circle cx="67%" cy="38%" r="8" /><circle cx="76%" cy="38%" r="8" /><circle cx="85%" cy="38%" r="8" /><circle cx="94%" cy="38%" r="8" />
+            <circle cx="22%" cy="78%" r="8" /><circle cx="31%" cy="78%" r="8" /><circle cx="40%" cy="78%" r="8" /><circle cx="49%" cy="78%" r="8" /><circle cx="58%" cy="78%" r="8" /><circle cx="67%" cy="78%" r="8" /><circle cx="76%" cy="78%" r="8" /><circle cx="85%" cy="78%" r="8" /><circle cx="94%" cy="78%" r="8" />
+          </svg>
+        </div>
+        <aside id="rail" class="rail" aria-label="Subscription windows" hidden></aside>
+      </div>
+      <section id="band" class="band" aria-label="Runs of the last hours" hidden></section>
+      <button type="button" id="key-button" class="key-button" data-act="key" data-key="key-button" aria-expanded="false">What the marks mean</button>
+    </div>
+    <div id="project-view" class="view project-view" hidden></div>
+    <div id="time-view" class="view time-view" hidden></div>
+    <div id="improve-view" class="view improve-view" hidden></div>
+    <div id="more-view" class="view more-view" hidden></div>
   </main>
-  <div id="toast" class="toast" role="status" hidden></div>
-  <script src="/app.js" defer></script>
+  <aside id="panel" class="side-panel" aria-label="Details" hidden></aside>
+  <button type="button" id="below" class="below" hidden></button>
+  <div id="pop" class="pop-host" hidden></div>
+  <div id="key" class="key-host" hidden></div>
+  <div id="tip" class="tip" role="tooltip" hidden></div>
 </body>
 </html>

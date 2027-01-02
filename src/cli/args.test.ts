@@ -3,6 +3,12 @@ import { describe, it } from 'node:test';
 import { flag, list, optionalNumber, parseArgs, requireString, UsageError } from './args.js';
 
 describe('flag parsing', () => {
+  it('keeps every value of a repeated flag, in order, beside the last one', () => {
+    const { flags, values } = parseArgs(['ui', '--repo', 'a', '--repo=b', '--store-file', 's.json']);
+    assert.equal(flags.get('repo'), 'b');
+    assert.deepEqual([values.get('repo'), values.get('store-file'), values.get('port')], [['a', 'b'], ['s.json'], undefined]);
+  });
+
   it('splits the subcommand path from the flags', () => {
     const { command, flags } = parseArgs(['grant', 'create', '--repos', 'a/b']);
     assert.deepEqual(command, ['grant', 'create']);

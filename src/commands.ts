@@ -106,8 +106,11 @@ export const DISPATCH_LIMITS = {
 } as const;
 
 export class CommandInputError extends Error {
-  override readonly name = 'CommandInputError';
+  override readonly name: string = 'CommandInputError';
 }
+
+/** A stop that was signalled and then could not be recorded: unlike the other refusals, the run may well have stopped. */
+export class StopSentError extends CommandInputError {}
 
 export interface StatusInput {
   taskId?: string;
@@ -867,9 +870,9 @@ export async function runStop(actor: Actor, runId: string, adapterFactory: Adapt
     // The stop was already sent. A delayed acknowledgement cannot append to a
     // settled/archived inventory or claim that a fresh stop audit was recorded.
     const latest = getRun(runId);
-    if (!latest) throw new CommandInputError(`Stop signal acknowledged for ${runId}, but its record is missing; no stop audit was published. Recover its retained history.`);
-    if (archivedTarget({ taskId: latest.taskId, runId: latest.id, ...latest.interactive })) throw new CommandInputError(`Stop signal acknowledged for ${runId}, but its family is archived/prepared; acknowledgement is stale and no stop audit was published. History remains read-only.`);
-    if (latest.status !== 'running') throw new CommandInputError(`Stop signal acknowledged for ${runId}, but it is now ${latest.status}; acknowledgement is stale and no stop audit was published. Inspect the retained result.`);
+    if (!latest) throw new StopSentError(`Stop signal acknowledged for ${runId}, but its record is missing; no stop audit was published. Recover its retained history.`);
+    if (archivedTarget({ taskId: latest.taskId, runId: latest.id, ...latest.interactive })) throw new StopSentError(`Stop signal acknowledged for ${runId}, but its family is archived/prepared; acknowledgement is stale and no stop audit was published. History remains read-only.`);
+    if (latest.status !== 'running') throw new StopSentError(`Stop signal acknowledged for ${runId}, but it is now ${latest.status}; acknowledgement is stale and no stop audit was published. Inspect the retained result.`);
     const at = new Date().toISOString();
     const id = `card_${latest.taskId}`;
     // The dispatch may not have created its card yet; ordinary finalization keeps the stop.

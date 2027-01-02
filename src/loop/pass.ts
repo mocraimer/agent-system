@@ -8,8 +8,8 @@ import type { RuntimeId } from '../core/authority.js';
 import { authorizeDispatch } from '../core/authorize.js';
 import { getRun, listRuns, lostDispatcher, spentAttempts } from '../core/run.js';
 import type { RunRecord } from '../core/run.js';
-import { alive, killGroup, pidReassigned, processRecord } from '../core/proc.js';
-import type { ProcessRecord } from '../core/proc.js';
+import { alive, killGroup, pidReassigned, processRecord, thisMachine } from '../core/proc.js';
+import type { Machine, ProcessRecord } from '../core/proc.js';
 import { newId, readJson, stateRoot, withLock, writeJson } from '../core/store.js';
 import type { AdapterFactory } from '../commands.js';
 import { adapterFor, authorizeFrom, dispatchTask, recoverUnsettled } from '../commands.js';
@@ -91,7 +91,7 @@ export class LoopBusyError extends Error {
   override readonly name = 'LoopBusyError';
 }
 
-const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
+export const lockPath = (slug: string): string => join(stateRoot(), 'locks', `loop-${slugDir(slug)}.pid`);
 
 /** The lock as it stands. One that is empty or cut off, as a power cut leaves it, names no holder. */
 function readLock(path: string): (ProcessRecord & { startedAt: string }) | undefined {
@@ -102,6 +102,10 @@ function readLock(path: string): (ProcessRecord & { startedAt: string }) | undef
     throw new Error(`Could not read the loop's lock ${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 }
+
+/** Whether a lock's holder is a process of this machine, still live, other than this one. */
+const heldByAnother = (held: ProcessRecord, here: Machine): boolean =>
+  held.pid !== process.pid && held.host === here.host && !pidReassigned(held, here) && alive(held.pid);
 
 /**
  * One loop per target repository, held for the life of the loop process.
@@ -119,7 +123,7 @@ export function acquireLoopLock(slug: string): () => void {
   const here = processRecord();
   withLock(`loop-${slugDir(slug)}`, () => {
     const held = readLock(path);
-    if (held && held.pid !== process.pid && held.host === here.host && !pidReassigned(held, here) && alive(held.pid)) {
+    if (held && heldByAnother(held, here)) {
       throw new LoopBusyError(`A loop for ${slug} is already running as process ${held.pid} (since ${held.startedAt}). Stop it before starting another.`);
     }
     // What a crashed loop noted is believed again once this process, which may have its id, holds the lock.
@@ -130,6 +134,16 @@ export function acquireLoopLock(slug: string): () => void {
     const current = readLock(path);
     if (current?.pid === process.pid) rmSync(path, { force: true });
   };
+}
+
+/**
+ * The live process holding a repository's loop on this machine, for a reader: nothing is taken.
+ * A reader's own hold, as the console's while it merges, is not a loop that is up.
+ */
+export function loopHolder(slug: string): number | undefined {
+  const held = readLock(lockPath(slug));
+  const here = thisMachine();
+  return held && heldByAnother(held, here) ? held.pid : undefined;
 }
 
 /**
@@ -667,9 +681,11 @@ export async function runPass(deps: PassDeps, options: PassOptions): Promise<Pas
  * reason. It holds the loop lock, so it never runs beside a pass.
  */
 export async function actOnStageItem(deps: PassDeps, stage: StageName, ref: string): Promise<ActResult> {
-  const slug = await deps.repo.slug();
-  const release = acquireLoopLock(slug);
+  let release: (() => void) | undefined;
+  let acting = false;
   try {
+    const slug = await deps.repo.slug();
+    release = acquireLoopLock(slug);
     const lines: string[] = [];
     const ctx = await buildContext(deps, { dryRun: false, stages: [stage] }, {
       slug, passId: newId('act'), startedAt: (deps.now ?? (() => new Date()))(), state: readState(slug), log: (l) => { lines.push(l); deps.log?.(l); },
@@ -681,14 +697,19 @@ export async function actOnStageItem(deps: PassDeps, stage: StageName, ref: stri
     if (item.decision.kind !== 'dispatch' || !item.act) {
       throw new StageRefusal(`The ${stage} stage passes over ${ref}: ${item.decision.kind === 'dispatch' ? 'nothing to act on' : item.decision.reason}`);
     }
+    acting = true;
     const result = await item.act().catch((err: unknown) => {
       if (err instanceof CapacityWait) throw new StageRefusal(`The ${stage} stage could not start ${ref} now: ${err.reason} Try again when one of them ends.`);
       throw err;
     });
     if (!result.produced) throw new StageRefusal(`The ${stage} stage acted on ${ref} and produced nothing: ${result.blocked ?? result.summary}`);
     return result;
+  } catch (err) {
+    // Nothing is written before the item's own act, so whatever fails until then is a refusal.
+    if (acting || err instanceof StageRefusal) throw err;
+    throw new StageRefusal(err instanceof Error ? err.message : String(err), { cause: err });
   } finally {
-    release();
+    release?.();
   }
 }
 

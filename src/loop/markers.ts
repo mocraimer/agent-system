@@ -198,6 +198,11 @@ export function carries(text: LoopText, marker: string): boolean {
   return openingOf(text).split('\n').some((line) => line.trim() === marker);
 }
 
+/** True for the loop's own record keeping on a ticket, which says nothing a person was asked. */
+export function isBookkeeping(text: LoopText): boolean {
+  return /<!--\s*[\w.-]+-loop-(?:status|pr-status|declined)\b/.test(openingOf(text));
+}
+
 /** True when the loop's own text is a claim under the queue rules' test. */
 export function isClaimText(text: LoopText, rules: { isClaim(words: LoopWords): boolean }): boolean {
   return rules.isClaim(loopWords(text));
@@ -615,6 +620,20 @@ export function ticketsNamedBy(pr: { headRefName: string; sameRepo?: boolean; bo
   if (own !== undefined) out.add(own);
   for (const m of pr.body.matchAll(/^[ \t]*(?:[-*+][ \t]+)?(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+#(\d+)\b/gim)) out.add(Number(m[1]));
   return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * A marker by its shape, whoever's prefix it has: one token, a value after a colon,
+ * `key=value` pairs. A hidden comment of prose is not one and stays.
+ */
+const ANY_MARKER = String.raw`<!--\s*[a-z][\w.-]*(?::\s*[^\s>]+)?(?:\s+[\w-]+=[^\s>]*)*\s*-->`;
+
+/** A body as a person reads it, its markers taken out. Parsing, pins and tokens keep the exact text. */
+export function withoutMarkers(body: string): string {
+  return body
+    .replace(new RegExp(`^[ \\t]*${ANY_MARKER}[ \\t]*(?:\r?\n|$)`, 'gim'), '')
+    .replace(new RegExp(ANY_MARKER, 'gi'), '')
+    .trim();
 }
 
 /* ----------------------------------------------------------------- the prefix */

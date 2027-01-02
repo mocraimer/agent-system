@@ -31,7 +31,7 @@ import {
   loopAccountNamed,
 } from './markers.js';
 import { causeOf, syncStatusComments } from './status-comment.js';
-import { acquireLoopLock, LoopBusyError, readState, runPass } from './pass.js';
+import { acquireLoopLock, loopHolder, LoopBusyError, readState, runPass } from './pass.js';
 import type { PassDeps } from './pass.js';
 import { parseStoreConfig, PolicyError, resolveStopLine, stageOptions } from './policy.js';
 import { authorFamily, modelTrailer, readOutput } from './context.js';
@@ -1711,6 +1711,13 @@ describe('the loop lock', () => {
       assert.equal((JSON.parse(readFileSync(lock(), 'utf8')) as { pid: number }).pid, process.pid);
       release();
     }
+  });
+
+  it('names no holder to a reader once another process has the lock\'s number', { skip: noStartTicks }, () => {
+    left(processRecord(process.ppid));
+    assert.equal(loopHolder('example-org/larkspur'), process.ppid);
+    left({ ...processRecord(process.ppid), startTicks: startTicks(process.ppid)! - 1 });
+    assert.equal(loopHolder('example-org/larkspur'), undefined);
   });
 
   it('refuses beside a running loop, and takes over once that loop is killed', { timeout: 60_000 }, async () => {

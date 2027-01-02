@@ -61,7 +61,7 @@ async function consoleOver() {
     target: await consoleTarget(repo, store), store, git: repo, coordinator: createCoordinatorCommands(),
     mergeStage: () => Promise.reject(new Error('not in this test')),
   });
-  return { commands, store, storePath, worktreePaths };
+  return { commands, store, storePath, worktreePaths, repo };
 }
 
 const branches = (): string[] => git(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n').filter(Boolean).sort();
@@ -145,6 +145,66 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
     assert.equal(await proposed(), undefined);
     rename(true);
     assert.equal(await proposed(), 'improve/x');
+  });
+
+  it('leaves it not known, never refused, where a write broke off after the push', async () => {
+    const { commands, store } = await consoleOver();
+    await commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 5 });
+    store.updatePullBody = async () => { throw new Error('gh did not answer'); };
+    await assert.rejects(commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 6 }),
+      { name: 'OutcomeUnknown', message: /^The change was pushed to console\/stop-line-type-chore, on PR #\d+, but updating its description was not confirmed: gh did not answer$/ });
+    assert.equal(git(origin, 'show', 'console/stop-line-type-chore:tickets/store-config.md').includes('| `type:chore` | 6 |'), true);
+    // The same again changes no file, and renewing the description is still a write.
+    await assert.rejects(commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 6 }), { name: 'OutcomeUnknown' });
+  });
+
+  it('calls a pull request that did not open a failure only where its branch is gone again', async () => {
+    const { commands, store, repo } = await consoleOver();
+    store.createPull = async () => { throw new Error('gh did not answer'); };
+    const propose = () => commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 5 });
+    await assert.rejects(propose(), { name: 'Error', message: 'gh did not answer' });
+    assert.deepEqual(branches(), ['dev', 'main']);
+    repo.deleteRemoteBranch = async () => { throw new Error('the push was cut off'); };
+    await assert.rejects(propose(), { name: 'OutcomeUnknown', message: /could not be deleted again.*: gh did not answer$/ });
+    assert.deepEqual(branches(), ['console/stop-line-type-chore', 'dev', 'main']);
+  });
+
+  /** A branch left behind by a closed pull request, which the next proposal has to delete first. */
+  const leftBehind = async () => {
+    const over = await consoleOver();
+    await over.commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 5 });
+    const file = JSON.parse(readFileSync(over.storePath, 'utf8')) as { pulls: unknown[] };
+    file.pulls = [];
+    writeFileSync(over.storePath, JSON.stringify(file));
+    return { ...over, stale: git(origin, 'rev-parse', 'console/stop-line-type-chore'), propose: () => over.commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 6 }) };
+  };
+
+  it('leaves the old branch of a closed pull request alone where the change cannot be prepared', async () => {
+    const { commands, repo, stale, propose } = await leftBehind();
+    await assert.rejects(commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 4 }), ProposalRefused);
+    const addWorktree = repo.addWorktree.bind(repo);
+    repo.addWorktree = async () => { throw new Error('no space left'); };
+    await assert.rejects(propose(), { name: 'Error', message: 'no space left' });
+    assert.equal(git(origin, 'rev-parse', 'console/stop-line-type-chore'), stale, 'a refusal deleted nothing');
+    repo.addWorktree = addWorktree;
+    assert.equal((await propose()).opened, true);
+    assert.equal(git(origin, 'rev-list', '--count', 'dev..console/stop-line-type-chore'), '1', 'started again from the base');
+  });
+
+  it('never calls it a refusal once the old branch may be gone', async () => {
+    const { store, repo, propose } = await leftBehind();
+    const deleteRemoteBranch = repo.deleteRemoteBranch.bind(repo);
+    repo.deleteRemoteBranch = async () => { throw new Error('the push was cut off'); };
+    await assert.rejects(propose(), { name: 'OutcomeUnknown', message: 'Deleting the old console/stop-line-type-chore was not confirmed: the push was cut off' });
+    repo.deleteRemoteBranch = deleteRemoteBranch;
+
+    store.createPull = async () => { throw new Error('gh did not answer'); };
+    await assert.rejects(propose(), { name: 'OutcomeUnknown', message: 'The old console/stop-line-type-chore was deleted. Opening its new pull request was not confirmed: gh did not answer' });
+    assert.deepEqual(branches(), ['dev', 'main']);
+
+    git(target, 'push', '--quiet', 'origin', 'origin/dev:refs/heads/console/stop-line-type-chore');
+    repo.push = async () => { throw new Error('the push was cut off'); };
+    await assert.rejects(propose(), { name: 'OutcomeUnknown', message: 'The old console/stop-line-type-chore was deleted. Pushing console/stop-line-type-chore was not confirmed: the push was cut off' });
   });
 
   it('refuses a change to what the file already says, leaving no branch', async () => {

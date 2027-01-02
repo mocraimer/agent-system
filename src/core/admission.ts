@@ -142,9 +142,9 @@ export interface Reservation {
   note?: string;
 }
 
-const policiesDir = (): string => join(stateRoot(), 'policies');
-const reservationsDir = (): string => join(stateRoot(), 'reservations');
-const readingsDir = (): string => join(stateRoot(), 'usage-readings');
+export const policiesDir = (): string => join(stateRoot(), 'policies');
+export const reservationsDir = (): string => join(stateRoot(), 'reservations');
+export const readingsDir = (): string => join(stateRoot(), 'usage-readings');
 
 export function getPolicy(subscriptionId: string): SubscriptionPolicy {
   const stored = readJson<SubscriptionPolicy>(join(policiesDir(), `${subscriptionId}.json`));

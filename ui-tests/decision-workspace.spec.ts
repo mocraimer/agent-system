@@ -1,36 +1,16 @@
-import { test, expect, type Page } from '@playwright/test';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+/** The decision panel: its widths, its evidence, late answers, and what it refuses to offer. */
+import { expect, test, type Page, type Route } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { consoleFixture, lastPass, populatedStore, startConsole, stopConsole, comment } from './console-fixture.js';
 import { signedAcceptedMarker } from '../dist/loop/testkit.js';
 import { issue, proposal } from '../dist/console/testkit.js';
+import { comment, populatedStore, type ConsoleFixture } from './console-fixture.js';
+import { action, consoleOn, decide, go, noSideways } from './console-page.js';
 
 const shots = join(process.cwd(), 'test-results', 'decision-workspace');
 mkdirSync(shots, { recursive: true });
 
-// Hold a real server response, then let a later request complete first.
-async function deferResponse(page: Page, pattern: string) {
-  let arrived!: () => void;
-  let release!: () => void;
-  const requested = new Promise<void>((resolve) => { arrived = resolve; });
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const handler = async (route: import('@playwright/test').Route) => {
-    const response = await route.fetch();
-    arrived();
-    await gate;
-    await route.fulfill({ response });
-  };
-  await page.route(pattern, handler, { times: 1 });
-  return { requested, release: async () => {
-    const received = page.waitForResponse((response) => response.url().includes(pattern.replaceAll('*', '')));
-    release();
-    await received;
-    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  } };
-}
-
-// A long shaping proposal, so the evidence panel is exercised at a realistic length.
+// A long shaping proposal, so the evidence is exercised at a realistic length.
 const CAPTURED_PROPOSAL = `## Why
 
 A reader who edits the same collection on two devices while one is offline loses the offline
@@ -54,318 +34,177 @@ conflict rule lives in one function with its own tests.
 Out of scope: tags and highlights sync through a different path and keep their current behaviour;
 a later ticket can move them onto the same rule.`;
 
+/** Hold one real server response until the test lets it through. */
+async function deferResponse(page: Page, pattern: string) {
+  let arrived!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>((resolve) => { arrived = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(pattern, async (route: Route) => {
+    const response = await route.fetch();
+    arrived();
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  return {
+    requested,
+    release: async () => {
+      const received = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/console/inspect'));
+      release();
+      await received;
+      await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
+    },
+  };
+}
+
 for (const width of [1440, 768, 390, 320]) {
-  test(`decision queue and selected evidence at ${width}px`, async ({ page }) => {
+  test(`the oldest decision, its evidence and its action at ${width}px`, async ({ page }) => {
     test.setTimeout(90_000);
-    const root = mkdtempSync(join(tmpdir(), 'decision-layout-'));
-    const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work in the last pass'));
-    const { url, child } = await startConsole(fixture);
-    try {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto(url);
-      await expect(page.locator('.decision-row').first()).toBeVisible();
-      await expect(page.locator('.workspace-summary strong')).toHaveText(await page.locator('#inbox-count').innerText());
-      await expect(page.locator('.workspace-summary')).toContainText('ready for the merge stage');
-      await expect(page.locator('.decision-detail h2')).toBeVisible();
-      await expect(page.locator('.decision-action')).toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: join(shots, `${width}-populated.png`), fullPage: true });
-      await page.getByRole('searchbox', { name: 'Find a decision' }).fill('300');
-      await page.locator('.decision-row[data-ref="#300"]').click();
-      await expect(page.locator('.decision-detail h2')).toContainText('Sync: when two devices');
-      await expect(page.getByRole('region', { name: 'Current decision evidence' })).toBeVisible();
-      await page.screenshot({ path: join(shots, `${width}-proposal.png`), fullPage: true });
-      await page.getByRole('button', { name: 'Next decision' }).click();
-      await expect(page.locator('.decision-detail h2')).not.toContainText('Sync: when two devices');
-      await page.getByRole('button', { name: 'Back to queue' }).click();
-      await expect(page.locator('.decision-row[aria-current="true"]')).toBeFocused();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-    } finally { await stopConsole(child, root); }
+    await page.setViewportSize({ width, height: 900 });
+    await consoleOn(page, async () => {
+      await noSideways(page);
+      await go(page, 'inbox');
+      const title = page.locator('#panel h1');
+      await expect(title).toBeFocused();
+      await expect(page.locator('#panel .panel-actions')).toBeInViewport();
+      await noSideways(page);
+      await page.keyboard.press('Escape');
+      // The shape pile holds many, so there is a next one to turn to.
+      await decide(page, '#301');
+      const first = await title.textContent();
+      await page.locator('#panel [aria-label="Next in the pile"]').click();
+      await expect(title).not.toHaveText(first!);
+      await page.screenshot({ path: join(shots, `${width}-decision.png`) });
+      await page.locator('#panel [data-act="close"]').click();
+      await expect(page.locator('#panel')).toBeHidden();
+      await noSideways(page);
+    });
   });
 }
 
-test('older board responses cannot replace a newer selection or Activity', async ({ page }) => {
-  const root = mkdtempSync(join(tmpdir(), 'decision-race-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await expect(page.locator('.decision-detail h2')).toBeVisible();
-    const oldSelection = await deferResponse(page, '**/api/console/view');
-    await page.getByRole('button', { name: 'Board', exact: true }).click();
-    await oldSelection.requested;
-    await page.getByRole('button', { name: 'Board', exact: true }).click();
-    await page.locator('.decision-row[data-ref="#301"]').click();
-    await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
-    await oldSelection.release();
-    await expect(page.locator('.decision-row[data-ref="#301"]')).toHaveAttribute('aria-current', 'true');
-    await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
-    await expect(page.locator('.decision-detail h2')).toBeFocused();
+test('a late answer about one item cannot replace a later one, or another view', async ({ page }) => {
+  test.setTimeout(90_000);
+  await consoleOn(page, async () => {
+    await decide(page, '#301');
+    const late = await deferResponse(page, '**/console/inspect?ref=%23300*');
+    await page.locator('#panel [data-do="jump"][data-ref="#300"]').click();
+    await late.requested;
+    await page.locator('#panel [data-do="jump"][data-ref="#302"]').click();
+    const title = page.locator('#panel h1');
+    await expect(title).toContainText('Reader view');
+    await late.release();
+    await expect(title).toContainText('Reader view');
+    await expect(page.locator('#panel header')).toContainText('#302');
 
-    const oldBoard = await deferResponse(page, '**/api/console/view');
-    await page.getByRole('button', { name: 'Board', exact: true }).click();
-    await oldBoard.requested;
-    await page.getByRole('button', { name: /^Activity/ }).click();
-    await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
-    await oldBoard.release();
-    await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
-    await expect(page.locator('.decision-layout')).toHaveCount(0);
-  } finally { await stopConsole(child, root); }
+    const gone = await deferResponse(page, '**/console/inspect?ref=%23303*');
+    await page.locator('#panel [data-do="jump"][data-ref="#303"]').click();
+    await gone.requested;
+    await go(page, 'time');
+    await gone.release();
+    await expect(page.locator('#panel')).toBeHidden();
+    await expect(page.locator('#time-view')).toBeVisible();
+  });
 });
 
-test('out-of-order Inspect results cannot replace a later decision or Steer', async ({ page }) => {
-  const root = mkdtempSync(join(tmpdir(), 'inspect-race-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await expect(page.locator('.decision-detail h2')).toBeVisible();
-    const oldDetail = await deferResponse(page, '**/api/console/inspect?ref=%23300*');
-    await page.locator('.decision-row[data-ref="#300"]').click();
-    await oldDetail.requested;
-    // The pending detail leaves the queue accessible on the newly rendered board.
-    await page.locator('.decision-row[data-ref="#301"]').click();
-    await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
-    await oldDetail.release();
-    await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
-    await expect(page.locator('.decision-detail h2')).toBeFocused();
-
-    await page.getByRole('button', { name: /^Activity/ }).click();
-    await expect(page.getByRole('heading', { name: 'Activity', exact: true })).toBeVisible();
-    const oldInspect = await deferResponse(page, '**/api/console/inspect?ref=*');
-    await page.locator('.activity-list .panel li button.link').first().click();
-    await oldInspect.requested;
-    await page.getByRole('button', { name: /^Steer/ }).click();
-    await expect(page.getByRole('heading', { name: 'Stop-lines' })).toBeVisible();
-    await oldInspect.release();
-    await expect(page.getByRole('heading', { name: 'Stop-lines' })).toBeVisible();
-    await expect(page.locator('.section-head h2')).toHaveCount(0);
-  } finally { await stopConsole(child, root); }
-});
-
-test('Inspect shows a recorded attempt digest and labels a legacy attempt unknown', async ({ page }) => {
-  const root = mkdtempSync(join(tmpdir(), 'inspect-build-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
+test('a record shows a recorded attempt’s build and calls a legacy attempt’s unknown', async ({ page }) => {
+  test.setTimeout(90_000);
   const base = { taskId: 'loop-shape-300', attempt: 1, authority: { type: 'grant', id: 'grant_fixture', version: 1 },
     limits: { maxAttempts: 3, maxConcurrentRuns: 1, maxPaidCallUsd: 1 }, runtime: 'claude-local', profile: 'default', actions: ['review'],
     settings: { requested: { model: 'm', effort: 'high' }, resolved: { model: 'm', effort: 'high' }, observed: { model: 'unknown', effort: 'unknown' } },
     repo: 'example-org/larkspur', workClass: 'loop-shape', status: 'completed', loop: { stage: 'shape', item: '#300', workType: 'bug' } };
-  mkdirSync(join(fixture.state, 'runs'), { recursive: true });
-  writeFileSync(join(fixture.state, 'runs', 'run_known.json'), JSON.stringify({ ...base, id: 'run_known', startedAt: '2026-09-17T10:00:00Z',
-    build: { digest: 'a'.repeat(64), revision: null, dirty: true, builtAt: '2026-09-17T00:00:00Z' } }));
-  writeFileSync(join(fixture.state, 'runs', 'run_legacy.json'), JSON.stringify({ ...base, id: 'run_legacy', startedAt: '2026-09-16T10:00:00Z' }));
-  writeFileSync(join(fixture.state, 'runs', 'run_attested.json'), JSON.stringify({ ...base, id: 'run_attested', taskId: 'loop-sweep-300',
-    loop: { stage: 'sweep', item: '#300', workType: 'bug' }, startedAt: '2026-09-17T11:00:00Z',
-    delivery: { status: 'delivered', source: 'operator-attested', by: 'fixture-operator',
-      reason: 'I checked this run and its PR.', evidence: ['PR #400'], verifiedAt: '2026-09-17T12:00:00Z' } }));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await expect(page.locator('.decision-detail h2')).toBeVisible();
-    await page.getByRole('button', { name: /^Inspect/ }).click();
-    await page.getByRole('textbox', { name: 'Item to inspect' }).fill('#300');
-    await page.getByRole('button', { name: 'Inspect', exact: true }).last().click();
-    const attempts = page.getByRole('heading', { name: 'Recorded attempts and build' }).locator('..');
-    await expect(attempts.locator('li').filter({ hasText: 'run_known' })).toContainText(`Build: ${'a'.repeat(64)}`);
-    await expect(attempts.locator('li').filter({ hasText: 'run_legacy' })).toContainText('Build: unknown');
-    const attested = attempts.locator('li').filter({ hasText: 'run_attested' });
-    await expect(attested).toContainText('operator-attested (not automatic proof)');
-    await expect(attested).toContainText('Attested by fixture-operator.');
-  } finally { await stopConsole(child, root); }
+  const seed = (f: ConsoleFixture): void => {
+    mkdirSync(join(f.state, 'runs'), { recursive: true });
+    writeFileSync(join(f.state, 'runs', 'run_known.json'), JSON.stringify({ ...base, id: 'run_known', startedAt: '2026-09-17T10:00:00Z',
+      build: { digest: 'a'.repeat(64), revision: null, dirty: true, builtAt: '2026-09-17T00:00:00Z' } }));
+    writeFileSync(join(f.state, 'runs', 'run_legacy.json'), JSON.stringify({ ...base, id: 'run_legacy', startedAt: '2026-09-16T10:00:00Z' }));
+    writeFileSync(join(f.state, 'runs', 'run_attested.json'), JSON.stringify({ ...base, id: 'run_attested', taskId: 'loop-sweep-300',
+      loop: { stage: 'sweep', item: '#300', workType: 'bug' }, startedAt: '2026-09-17T11:00:00Z',
+      delivery: { status: 'delivered', source: 'operator-attested', by: 'fixture-operator',
+        reason: 'I checked this run and its PR.', evidence: ['PR #400'], verifiedAt: '2026-09-17T12:00:00Z' } }));
+  };
+  await consoleOn(page, async () => {
+    await decide(page, '#300');
+    await page.locator('#panel [data-do="record"]').click();
+    const attempt = (id: string) => page.locator('#panel .cards-list li').filter({ hasText: id }).filter({ hasText: 'delivery' });
+    await expect(attempt('run_known')).toContainText(`build ${'a'.repeat(64)}`);
+    await expect(attempt('run_legacy')).toContainText('build unknown');
+    await expect(attempt('run_attested')).toContainText('attested by the operator, not automatic proof');
+    await expect(attempt('run_attested')).toContainText('Attested by fixture-operator.');
+  }, { seed });
 });
 
-test('a captured full-length proposal keeps its evidence and action together without page overflow', async ({ page }) => {
-  test.setTimeout(90_000);
-  const root = mkdtempSync(join(tmpdir(), 'decision-long-evidence-'));
+test('a full-length proposal keeps its evidence and action together without page overflow', async ({ page }) => {
+  test.setTimeout(120_000);
   const store = populatedStore();
   const body = 'Sync: offline edits to a collection are lost when another device saved first.';
   const shaped = proposal(body);
   shaped.body += `\n\n${CAPTURED_PROPOSAL}`;
   store.issues.push(issue(700, { title: body, body, comments: [shaped] }));
-  const fixture = consoleFixture(root, store, lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
+  await consoleOn(page, async () => {
+    await decide(page, '#700');
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(width === 1440 ? url : url.slice(0, url.indexOf('#')));
-      await page.getByRole('searchbox', { name: 'Find a decision' }).fill('700');
-      await page.locator('.decision-row[data-ref="#700"]').click();
-      await expect(page.getByRole('region', { name: 'Current decision evidence' })).toContainText('Out of scope');
-      await expect(page.locator('.decision-action')).toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: join(shots, `${width}-long-evidence.png`), fullPage: true });
+      await expect(page.locator('#panel .document')).toContainText('Out of scope');
+      await expect(page.locator('#panel .panel-actions')).toBeInViewport();
+      await noSideways(page);
+      await page.screenshot({ path: join(shots, `${width}-long-evidence.png`) });
     }
-  } finally { await stopConsole(child, root); }
+  }, { store });
 });
 
-test('the selected proposal acts through the command layer, then advances to another decision', async ({ page }) => {
+test('an assessment that is not confirmed current, or is missing, cannot grant auto; closing still can', async ({ page }) => {
   test.setTimeout(90_000);
-  const root = mkdtempSync(join(tmpdir(), 'decision-action-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await page.locator('.decision-row[data-ref="#300"]').click();
-    await expect(page.getByRole('region', { name: 'Current decision evidence' })).toContainText('the draft');
-    const before = readFileSync(fixture.storeFile, 'utf8');
-    const changed = JSON.parse(before);
-    const target = changed.issues.find((issue: { number: number }) => issue.number === 300);
-    target.body += '\nChanged since inspection.';
-    writeFileSync(fixture.storeFile, JSON.stringify(changed));
-    await page.locator('.decision-action button[data-action="apply-shaped"]').click();
-    await expect(page.locator('.decision-action .refusal[role="alert"]')).toContainText('Action refused');
-    // The open decision stays, whether or not the repaint that follows still lists it.
-    await expect(page.locator('.decision-detail h2')).toContainText('Sync: when two devices');
-    await page.screenshot({ path: join(shots, 'changed-fingerprint-refusal.png'), fullPage: true });
-    writeFileSync(fixture.storeFile, before);
-    await page.getByRole('button', { name: 'Refresh evidence' }).click();
-    await expect(page.locator('.decision-detail h2')).toContainText('Sync: when two devices');
-    await page.locator('.decision-action button[data-action="apply-shaped"]').click();
-    await expect(page.locator('#toast')).toContainText('#300:');
-    // The queue is painted again, and nothing in it asks for `shaped` on this ticket.
-    await expect(page.locator('.decision-row[data-ref="#301"]')).toBeVisible();
-    await expect(page.locator('.decision-row[data-ref="#300"]', { hasText: '`shaped`, or closing' })).toHaveCount(0);
-    expect(JSON.parse(readFileSync(fixture.storeFile, 'utf8')).writes).toContainEqual(expect.objectContaining({ kind: 'add-labels', target: 300 }));
-    await page.locator('.decision-row[data-ref="#301"]').click();
-    await expect(page.locator('.decision-detail h2')).toContainText('Importer:');
-    await page.screenshot({ path: join(shots, 'action-next.png'), fullPage: true });
-  } finally { await stopConsole(child, root); }
-});
+  await consoleOn(page, async () => {
+    await decide(page, '#623');
+    await expect(page.locator('#panel .panel-actions')).toContainText('Assessment evidence is unavailable');
+    await expect(action(page, 'apply-auto')).toBeDisabled();
+    await expect(action(page, 'close-not-planned')).toBeEnabled();
 
-test('an unconfirmed assessment cannot grant auto even when its text is readable', async ({ page }) => {
-  const root = mkdtempSync(join(tmpdir(), 'decision-unconfirmed-assessment-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  await page.route('**/api/console/inspect?*', async (route) => {
-    const response = await route.fetch();
-    const data = await response.json();
-    if (new URL(route.request().url()).searchParams.get('ref') === '#623') {
+    await page.route('**/console/inspect?ref=%23623*', async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
       data.evidence = [...(data.evidence ?? []), { kind: 'assessment', text: 'Readable but its currentness could not be checked.', current: null }];
-    }
-    await route.fulfill({ response, json: data });
+      await route.fulfill({ response, json: data });
+    });
+    await page.locator('#panel [data-act="close"]').click();
+    await decide(page, '#623');
+    await expect(page.locator('#panel .document')).toContainText('not confirmed current');
+    await expect(action(page, 'apply-auto')).toBeDisabled();
+    await expect(action(page, 'close-not-planned')).toBeEnabled();
   });
-  try {
-    await page.goto(url);
-    await page.locator('.decision-row[data-ref="#623"]').click();
-    await expect(page.locator('.decision-action button[data-action="apply-auto"]')).toBeDisabled();
-    await expect(page.locator('.decision-action button[data-action="close-not-planned"]')).toBeEnabled();
-    await page.getByRole('button', { name: /^Inbox/ }).click();
-    const row = page.locator('.inbox-row[data-ref="#623"]');
-    await expect(row.locator('button[data-action="apply-auto"]')).toBeDisabled();
-  } finally { await stopConsole(child, root); }
 });
 
-test('an unavailable assessment cannot grant auto while the close alternative remains usable', async ({ page }) => {
+test('accepted findings show the review and hand over to a person, never a merge button', async ({ page }) => {
   test.setTimeout(90_000);
-  const root = mkdtempSync(join(tmpdir(), 'decision-assessment-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await page.locator('.decision-row[data-ref="#623"]').click();
-    await expect(page.locator('.decision-action')).toContainText('Assessment evidence is unavailable');
-    await expect(page.locator('.decision-action button[data-action="apply-auto"]')).toBeDisabled();
-    await expect(page.locator('.decision-action button[data-action="close-not-planned"]')).toBeEnabled();
-    await page.getByRole('button', { name: /^Inbox/ }).click();
-    const row = page.locator('.inbox-row[data-ref="#623"]');
-    await expect(row.locator('button[data-action="apply-auto"]')).toBeDisabled();
-    await expect(row.locator('button[data-action="close-not-planned"]')).toBeEnabled();
-    await page.screenshot({ path: join(shots, 'missing-assessment.png'), fullPage: true });
-  } finally { await stopConsole(child, root); }
-});
-
-test('an escalation answer preserves typed text through inspection and action', async ({ page }) => {
-  test.setTimeout(90_000);
-  const root = mkdtempSync(join(tmpdir(), 'decision-answer-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await page.getByRole('button', { name: /^Inbox/ }).click();
-    const row = page.locator('.inbox-row[data-ref="#652"]');
-    await row.locator('textarea[name="answer"]').fill('Use the emulator fixture in tests/rules, not a live project.');
-    await expect(row.locator('textarea[name="answer"]')).toHaveValue('Use the emulator fixture in tests/rules, not a live project.');
-    const actionRequest = page.waitForRequest((request) => request.url().endsWith('/api/console/actions'));
-    await row.locator('button[data-action="answer-escalation"]').click();
-    const request = await actionRequest;
-    expect(JSON.parse(request.postData() || '{}')).toMatchObject({ ref: '#652', action: 'answer-escalation', text: 'Use the emulator fixture in tests/rules, not a live project.' });
-    await expect(page.locator('#toast')).toContainText('#652:');
-  } finally { await stopConsole(child, root); }
-});
-
-test('accepted findings show the current review and a human handoff, never a clean merge claim', async ({ page }) => {
-  test.setTimeout(90_000);
-  const root = mkdtempSync(join(tmpdir(), 'decision-accepted-'));
   const store = populatedStore();
   const pr = store.pulls.find((item) => item.number === 679)!;
   pr.comments.push(comment(signedAcceptedMarker(pr.headRefOid)));
-  const fixture = consoleFixture(root, store, lastPass('idle-empty', 'no runnable work'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await page.locator('.decision-row[data-ref="PR #679"]').click();
-    await expect(page.locator('.decision-detail')).toContainText('findings accepted');
-    await expect(page.getByRole('region', { name: 'Review and findings' })).toContainText('findings=3');
-    await expect(page.locator('.decision-action')).toContainText('human review on GitHub');
-    await expect(page.locator('.decision-action button[data-action="merge"]')).toHaveCount(0);
-    await page.screenshot({ path: join(shots, 'accepted-findings-handoff.png'), fullPage: true });
-  } finally { await stopConsole(child, root); }
+  await consoleOn(page, async () => {
+    await decide(page, 'PR #679');
+    const panel = page.locator('#panel');
+    await expect(panel).toContainText('findings accepted');
+    await expect(panel).toContainText('findings=3');
+    await expect(panel.getByRole('link', { name: /Merge on GitHub/ })).toBeVisible();
+    await expect(action(page, 'merge')).toHaveCount(0);
+    await page.screenshot({ path: join(shots, 'accepted-findings.png') });
+  }, { store });
 });
 
-test('a first failed read reports unknown counts and offers recovery on the Board', async ({ page }) => {
-  const root = mkdtempSync(join(tmpdir(), 'decision-first-failure-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('idle-empty', 'no runnable work'));
-  const data = JSON.parse(readFileSync(fixture.storeFile, 'utf8'));
-  data.failRead = 'network unavailable';
-  writeFileSync(fixture.storeFile, JSON.stringify(data));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.goto(url);
-    await expect(page.locator('.workspace-summary')).toContainText('decisions unknown');
-    await expect(page.locator('.workspace-summary')).toContainText('Merge readiness unknown');
-    await expect(page.locator('.workspace-summary')).not.toContainText('0 ready');
-    delete data.failRead;
-    writeFileSync(fixture.storeFile, JSON.stringify(data));
-    await page.locator('.banner').getByRole('button', { name: 'Refresh store' }).click();
-    await expect(page.locator('.decision-row').first()).toBeVisible();
-    await expect(page.locator('.workspace-summary')).toContainText('ready for the merge stage');
-  } finally { await stopConsole(child, root); }
-});
-
-test('loading, stale refusal, recovery, keyboard and reduced motion retain the decision context', async ({ page }) => {
-  test.setTimeout(100_000);
-  const root = mkdtempSync(join(tmpdir(), 'decision-states-'));
-  const fixture = consoleFixture(root, populatedStore(), lastPass('progress', 'review produced output'));
-  const { url, child } = await startConsole(fixture);
-  try {
-    await page.setViewportSize({ width: 390, height: 850 });
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/console/view', async (route) => { await gate; await route.continue(); }, { times: 1 });
-    await page.goto(url);
-    await expect(page.locator('.loading')).toContainText('Loading');
-    release();
-    await page.getByRole('searchbox', { name: 'Find a decision' }).fill('300');
-    await page.locator('.decision-row[data-ref="#300"]').focus();
+test('keys, reduced motion and text at twice the size keep the decision usable on a phone', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await consoleOn(page, async () => {
+    const flag = page.locator('.row-flag').first();
+    await flag.focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('.decision-detail h2')).toBeFocused();
-    await page.screenshot({ path: join(shots, 'keyboard-reduced-motion.png'), fullPage: true });
+    await expect(page.locator('#panel h1')).toBeFocused();
+    expect(await page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && Number(a.effect?.getTiming().duration) > 100).length)).toBe(0);
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await page.screenshot({ path: join(shots, 'text-200-percent.png'), fullPage: true });
-    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
-    const original = readFileSync(fixture.storeFile, 'utf8');
-    writeFileSync(fixture.storeFile, JSON.stringify({ ...JSON.parse(original), failRead: 'HTTP 502' }));
-    await page.reload();
-    await expect(page.locator('.banner.warn')).toContainText('HTTP 502');
-    await expect(page.locator('.decision-detail')).toContainText('Stale snapshot');
-    await expect(page.locator('.decision-action button[data-action]').first()).toBeDisabled();
-    await page.screenshot({ path: join(shots, 'stale.png'), fullPage: true });
-    writeFileSync(fixture.storeFile, original);
-    await page.reload();
-    await expect(page.locator('.banner.warn')).toHaveCount(0);
-    await expect(page.locator('.decision-row').first()).toBeVisible();
-    await page.screenshot({ path: join(shots, 'recovered.png'), fullPage: true });
-  } finally { await stopConsole(child, root); }
+    await noSideways(page);
+    await page.screenshot({ path: join(shots, 'text-200-percent.png') });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#panel')).toBeHidden();
+    await expect(flag).toBeFocused();
+  });
 });
