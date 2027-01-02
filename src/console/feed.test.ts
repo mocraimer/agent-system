@@ -207,9 +207,11 @@ describe('the live picture is kept in memory', () => {
     const feed = open({ projects: [noting([])], armed: async () => [] });
     const before = await until(() => feed.live() as LivePicture, (p) => p.projects[0]!.records === 'ready');
     saveRun(running('run_new'));
-    const after = await until(() => feed.live() as LivePicture, (p) => p.revision !== before.revision, 5000);
-    const runs = after.projects[0]!.stations.flatMap((s) => s.runs);
-    assert.deepEqual(runs.map((r) => r.id), ['run_new']);
+    // Other reads of the start move the revision too, so wait for the run itself.
+    const ids = (p: LivePicture): string[] => p.projects[0]!.stations.flatMap((s) => s.runs.map((r) => r.id));
+    const after = await until(() => feed.live() as LivePicture, (p) => ids(p).length > 0, 5000);
+    assert.deepEqual(ids(after), ['run_new']);
+    assert.notEqual(after.revision, before.revision);
   });
 
   it('reads a project again when one of its scorecards is written over in place', async () => {
