@@ -207,7 +207,7 @@ const HELP = `agentsys — run approved coding-agent tasks and keep the evidence
   console   --repo <path> --print  (the board: every open item's column, the system state, verdicts)
   ui        [--port <n>] [--repo <path> [--store-file <file.json>]]...  (local loopback operator UI
             over every armed repository and each --repo; --store-file reads a fixture store instead of
-            GitHub, one for each --repo, in the same order)
+            GitHub, one for each --repo, in the same order, and no other repository is then read)
   usage     [--runtime <rt>]
   readiness [--runtime <rt>]
   reconcile <session-id> --runtime <rt>

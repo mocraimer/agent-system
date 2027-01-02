@@ -50,13 +50,17 @@ const offline = () => failures >= 3;
 /** A run from records that can no longer be read: that it was there is known, nothing about it now, not even its age. */
 const asLastRead = (run) => ({ ...run, old: true, state: ENDED_AWAY.has(run.state) ? run.state : 'old', usual: undefined, doing: undefined, lastHeardAt: undefined, canStop: false });
 
-/** One project, claiming no more than is known of it. */
-function asKnown(project) {
-  const old = project.records === 'failed';
+/**
+ * One project, claiming no more than is known of it. Its runs are old news when their records can't be
+ * read, or when the console itself stopped answering at `readUntil`; a loop that is unknown says nothing of them.
+ */
+function asKnown(project, readUntil) {
+  const old = project.records === 'failed' || readUntil !== undefined;
   const unsure = project.loop.state === 'unknown';
   if (!old && !unsure) return project;
   return {
     ...project,
+    readUntil,
     loop: unsure ? { state: 'unknown', error: project.loop.error, stagesNow: [], lastPass: project.loop.lastPass, stall: project.loop.stall } : { ...project.loop, stagesNow: [] },
     stations: project.stations.map((st) => ({ ...st, paused: unsure ? undefined : st.paused, runs: old ? st.runs.map(asLastRead) : st.runs })),
     otherRuns: old ? project.otherRuns.map(asLastRead) : project.otherRuns,
@@ -72,10 +76,14 @@ function current() {
   if (!picture) return picture;
   const off = offline();
   if (shownPicture?.of !== picture || shownPicture.off !== off) {
-    const projects = picture.projects.map((p) => (!off || p.store.state === 'none' ? p : {
-      ...p, store: { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' }, loop: { state: 'unknown', error: 'The console is not answering', stagesNow: [], stall: p.loop.stall },
+    const projects = picture.projects.map((p) => (!off ? p : {
+      ...p,
+      // A store never read stays so: there is nothing of it to call old.
+      store: p.store.state === 'none' ? p.store : { ...p.store, state: 'failed', refreshing: false, error: 'The console is not answering' },
+      loop: { state: 'unknown', error: 'The console is not answering', stagesNow: [], stall: p.loop.stall },
     }));
-    shownPicture = { of: picture, off, picture: { ...picture, projects: projects.map(asKnown) } };
+    const readUntil = off ? Date.parse(picture.at) : undefined;
+    shownPicture = { of: picture, off, picture: { ...picture, projects: projects.map((p) => asKnown(p, readUntil)) } };
   }
   return shownPicture.picture;
 }

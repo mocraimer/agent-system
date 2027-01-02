@@ -61,7 +61,7 @@ async function consoleOver() {
     target: await consoleTarget(repo, store), store, git: repo, coordinator: createCoordinatorCommands(),
     mergeStage: () => Promise.reject(new Error('not in this test')),
   });
-  return { commands, store, storePath, worktreePaths };
+  return { commands, store, storePath, worktreePaths, repo };
 }
 
 const branches = (): string[] => git(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n').filter(Boolean).sort();
@@ -145,6 +145,28 @@ describe('a stop-line change becomes a pull request to dev, shown as proposed un
     assert.equal(await proposed(), undefined);
     rename(true);
     assert.equal(await proposed(), 'improve/x');
+  });
+
+  it('leaves it not known, never refused, where a write broke off after the push', async () => {
+    const { commands, store } = await consoleOver();
+    await commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 5 });
+    store.updatePullBody = async () => { throw new Error('gh did not answer'); };
+    await assert.rejects(commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 6 }),
+      { name: 'OutcomeUnknown', message: /^The change was pushed to console\/stop-line-type-chore, on PR #\d+, but updating its description was not confirmed: gh did not answer$/ });
+    assert.equal(git(origin, 'show', 'console/stop-line-type-chore:tickets/store-config.md').includes('| `type:chore` | 6 |'), true);
+    // The same again changes no file, and renewing the description is still a write.
+    await assert.rejects(commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 6 }), { name: 'OutcomeUnknown' });
+  });
+
+  it('calls a pull request that did not open a failure only where its branch is gone again', async () => {
+    const { commands, store, repo } = await consoleOver();
+    store.createPull = async () => { throw new Error('gh did not answer'); };
+    const propose = () => commands.propose(OPERATOR, { kind: 'stop-line', label: 'type:chore', value: 5 });
+    await assert.rejects(propose(), { name: 'Error', message: 'gh did not answer' });
+    assert.deepEqual(branches(), ['dev', 'main']);
+    repo.deleteRemoteBranch = async () => { throw new Error('the push was cut off'); };
+    await assert.rejects(propose(), { name: 'OutcomeUnknown', message: /could not be deleted again.*: gh did not answer$/ });
+    assert.deepEqual(branches(), ['console/stop-line-type-chore', 'dev', 'main']);
   });
 
   it('refuses a change to what the file already says, leaving no branch', async () => {

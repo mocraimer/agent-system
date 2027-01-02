@@ -1,5 +1,8 @@
 /** What the page says of something it asked for: it claims no more than it was told. */
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
 import { createCoordinatorCommands } from '../dist/commands.js';
 import { createGrant, revokeGrant } from '../dist/core/authority.js';
 import { listRuns } from '../dist/core/run.js';
@@ -172,4 +175,73 @@ test('a console that no longer knows of a dispatch leaves it not known what beca
     await page.locator('#panel [data-do="redispatch"]').click();
     await expect(page.locator('#panel .refusal')).toContainText(`Dispatching ${run} again ended in an error: whether it happened is not known`);
   });
+});
+
+/** A run on #300 that kept one file saying `words`. */
+function kept(f: ConsoleFixture, id: string, ago: number, words: string): void {
+  const ended = new Date(Date.now() - ago + 1000).toISOString();
+  runRecord(f, id, { stage: 'sweep', item: '#300' }, Date.now() - ago, 'model-sweep', { status: 'completed', endedAt: ended });
+  mkdirSync(join(f.state, 'evidence', id), { recursive: true });
+  writeFileSync(join(f.state, 'evidence', id, 'stdout.txt'), words);
+}
+
+test('a record shows the newest run’s own files, and a list that was not read is not called empty', async ({ page }) => {
+  test.setTimeout(120_000);
+  await consoleOn(page, async (f) => {
+    await page.route('**/api/evidence/runs/run_older', (route) => route.fulfill({ status: 503, json: { ok: false, error: { message: 'INVENTED disk is away' } } }));
+    await decide(page, '#300');
+    await page.locator('#panel [data-do="record"]').click();
+    const files = page.locator('#panel section[data-key="files"]');
+    await expect(files.getByRole('alert')).toContainText('could not be read: INVENTED disk is away');
+    await expect(files).not.toContainText('left no file');
+    await page.unroute('**/api/evidence/runs/run_older');
+    await files.getByRole('button', { name: 'Try again' }).click();
+    await files.getByRole('button', { name: /stdout\.txt/ }).click();
+    await expect(files.locator('pre')).toHaveText('OLDER output');
+
+    kept(f, 'run_newer', 30_000, 'NEWER output');
+    await expect(page.locator('#panel section[data-key="attempts"]')).toContainText('run_newer', { timeout: 60_000 });
+    await expect(files.locator('pre')).toHaveCount(0);
+    await files.getByRole('button', { name: /stdout\.txt/ }).click();
+    await expect(files.locator('pre')).toHaveText('NEWER output');
+  }, { seed: (f) => kept(f, 'run_older', 600_000, 'OLDER output') });
+});
+
+test('a run that ended at no recorded time has no duration, and is not over the usual one', async ({ page }) => {
+  const seed = (f: ConsoleFixture): void => {
+    const started = Date.now() - 3_600_000;
+    for (let i = 0; i < 3; i++) {
+      runRecord(f, `run_past${i}`, { stage: 'sweep', item: '#636' }, started - 60_000, 'model-sweep', { status: 'completed', endedAt: new Date(started - 59_000).toISOString() });
+    }
+    runRecord(f, 'run_untimed', { stage: 'sweep', item: '#200' }, started, 'model-sweep', { status: 'completed' });
+  };
+  await consoleOn(page, async () => {
+    await go(page, 'time');
+    await page.locator('#time-view .t-run[data-run="run_untimed"]').focus({ timeout: 30_000 });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#panel .elapsed strong')).toHaveText('duration unknown');
+    await expect(page.locator('#panel')).not.toContainText('over usual');
+    await expect(page.locator('#panel .timeline')).toHaveCount(0);
+  }, { seed });
+});
+
+test('with the console not answering, no bar or capsule still says a run is going on', async ({ page }) => {
+  test.setTimeout(90_000);
+  const seed = (f: ConsoleFixture): void => runRecord(f, 'run_going', { stage: 'sweep', item: '#200' }, Date.now() - 600_000, 'model-sweep',
+    { status: 'running', dispatchOwner: { host: hostname(), pid: process.pid } });
+  await consoleOn(page, async () => {
+    const band = page.locator('#band .past[data-run="run_going"]');
+    const bar = page.locator('#time-view .t-run[data-run="run_going"]');
+    await expect(band).toHaveAttribute('data-tip', /· running$/, { timeout: 30_000 });
+    await go(page, 'time');
+    await expect(bar).toHaveAttribute('data-tip', /· running ·/, { timeout: 30_000 });
+    await page.route('**/api/**', (route) => route.abort());
+    await expect(page.locator('#offline')).toBeVisible({ timeout: 40_000 });
+    await expect(bar).toHaveClass(/\bold\b/);
+    await expect(bar).toHaveAttribute('data-tip', /running as last read/);
+    await go(page, 'map');
+    await expect(band).toHaveClass(/\bold\b/);
+    await expect(band).toHaveAttribute('data-tip', /running as last read/);
+    await expect(page.locator('#map .cap[data-run="run_going"]')).toHaveClass(/\bold\b/);
+  }, { seed });
 });

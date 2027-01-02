@@ -40,10 +40,18 @@ async function read() {
       api(projectPath(at.project, `console/inspect?ref=${encodeURIComponent(at.ref)}`)),
       api(projectPath(at.project, 'console/view')).catch(() => undefined),
     ]);
+    // Files are one run's: a newer run starts with none listed and none open, and a read still out fills the old map.
+    if (data.run?.id !== at.data?.run?.id) Object.assign(at, { evidence: undefined, evidenceError: undefined, texts: new Map() });
     Object.assign(at, { data, error: undefined, readAt: ctx.now(), verdicts: (view?.board.verdicts || []).filter((v) => data.item.cards.includes(v.cardId)) });
     if (open === at) ctx.render();
     if (data.run) {
-      at.evidence = await api(`/api/evidence/runs/${encodeURIComponent(data.run.id)}`).then((r) => r.files || [], () => []);
+      // A list that could not be read is not an empty one.
+      try {
+        at.evidence = (await api(`/api/evidence/runs/${encodeURIComponent(data.run.id)}`)).files || [];
+        at.evidenceError = undefined;
+      } catch (error) {
+        at.evidenceError = error.message;
+      }
     }
   } catch (error) {
     at.error = error.message;
@@ -119,9 +127,13 @@ function trust(data) {
 
 function files(data) {
   if (!data.run) return nothing('No run recorded for this item.');
+  const list = open.evidence?.length ? fileList(open.evidence, open.texts) : null;
+  if (open.evidenceError) {
+    return [h('p', { class: 'refusal', role: 'alert', 'data-key': 'unlisted' }, `The files of run ${data.run.id} could not be read: ${open.evidenceError}`),
+      h('button', { type: 'button', class: 'secondary', 'data-key': 'retry', 'data-do': 'refresh' }, 'Try again'), list];
+  }
   if (!open.evidence) return spinner('Reading the run’s files');
-  if (!open.evidence.length) return nothing(`Run ${data.run.id} left no file.`);
-  return fileList(open.evidence, open.texts);
+  return list || nothing(`Run ${data.run.id} left no file.`);
 }
 
 export function draw() {

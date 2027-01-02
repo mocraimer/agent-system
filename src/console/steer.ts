@@ -52,6 +52,16 @@ export class ProposalRefused extends Error {
   override readonly name = 'ProposalRefused';
 }
 
+/** A write broke off under way: nobody may say that nothing changed. Told apart by name, which crosses the worker thread. */
+export class OutcomeUnknown extends Error {
+  override readonly name = 'OutcomeUnknown';
+}
+
+/** For a write that fails once others may have landed: says what is known to be done, so it is not done twice. */
+export const notConfirmed = (done: string) => (err: unknown): never => {
+  throw new OutcomeUnknown(`${done}: ${err instanceof Error ? err.message : String(err)}`);
+};
+
 /**
  * Commit one file change on `branch` and open — or update — its pull request.
  *
@@ -59,7 +69,8 @@ export class ProposalRefused extends Error {
  * request is the one that changes. A branch left behind by a closed or merged
  * one is deleted first and started again from the base: extending it would need
  * a forced push. If opening the pull request fails, a branch this call created is
- * deleted again, so a failure leaves nothing half-made behind.
+ * deleted again, so a failure leaves nothing half-made behind. A failure that may
+ * have left something on GitHub is an `OutcomeUnknown`, never a refusal.
  */
 export async function proposeFileChange(
   deps: { git: ProposalGit; store: Pick<Store, 'openPulls' | 'createPull' | 'updatePullBody'>; worktree: string },
@@ -80,7 +91,7 @@ export async function proposeFileChange(
     if (after === before) {
       // The open pull request already proposes exactly this; only its account of why is renewed.
       if (open) {
-        await store.updatePullBody(open.number, p.body);
+        await store.updatePullBody(open.number, p.body).catch(notConfirmed(`PR #${open.number} already proposes this, but renewing its description was not confirmed`));
         return { branch: p.branch, pr: open.number, commit: '', opened: false };
       }
       throw new ProposalRefused(`${p.file} on ${p.base} already says that; there is nothing to propose.`);
@@ -88,16 +99,20 @@ export async function proposeFileChange(
     p.validate?.(after);
     writeFileSync(path, after, 'utf8');
     const commit = await git.commitFile(deps.worktree, p.file, p.commitMessage);
-    await git.push(deps.worktree, p.branch);
+    await git.push(deps.worktree, p.branch).catch(notConfirmed(`Pushing ${p.branch} was not confirmed`));
     pushedNew = !open;
     if (open) {
-      await store.updatePullBody(open.number, p.body);
+      await store.updatePullBody(open.number, p.body)
+        .catch(notConfirmed(`The change was pushed to ${p.branch}, on PR #${open.number}, but updating its description was not confirmed`));
       return { branch: p.branch, pr: open.number, commit, opened: false };
     }
     const pr = await store.createPull({ base: p.base, head: p.branch, title: p.title, body: p.body });
     return { branch: p.branch, pr, commit, opened: true };
   } catch (err) {
-    if (pushedNew) await git.deleteRemoteBranch(p.branch).catch(() => undefined);
+    if (pushedNew) {
+      await git.deleteRemoteBranch(p.branch).catch(() =>
+        notConfirmed(`${p.branch} was pushed and could not be deleted again, and opening its pull request was not confirmed`)(err));
+    }
     throw err;
   } finally {
     // A cleanup failure must not replace the error that ended the proposal.

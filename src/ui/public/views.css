@@ -324,12 +324,15 @@ p.chips span.runtime { background: var(--sunk); font-weight: 700; }
 .t-run text { font: 600 12px var(--cond); fill: var(--ink); pointer-events: none; }
 .t-run .glyph { color: var(--ink); overflow: visible; }
 .t-run.running text, .t-run.running .glyph { fill: #fff; color: #fff; }
+.t-run.old .t-bar { fill: var(--raise); stroke: var(--edge); stroke-width: 2; stroke-dasharray: 1 3; }
+.t-run.running.old text, .t-run.running.old .glyph { fill: var(--mute); color: var(--mute); }
 .t-run.unconfirmed text, .t-run.uncertain text, .t-run.stopped text { paint-order: stroke; stroke: var(--raise); stroke-width: 3; }
 .t-run.lost text, .t-run.lost .glyph { fill: var(--you-ink); color: var(--you-ink); }
 .t-run .glyph path, .t-run .glyph circle { fill: none; stroke: currentcolor; stroke-width: 1.6; }
 .t-column .done { fill: var(--ok-fill); stroke: var(--ok); stroke-width: 1; }
 .t-column .trouble { fill: var(--you); }
 .t-column .going { fill: var(--run-fill); }
+.t-column .asread { fill: var(--raise); stroke: var(--edge); stroke-width: 1; stroke-dasharray: 1 2; }
 .t-column .stopped { stroke: var(--edge); }
 .t-column .unconfirmed { fill: var(--raise); stroke: var(--edge); stroke-width: 1; }
 .t-column:hover .done { fill: var(--ok); }

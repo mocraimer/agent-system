@@ -40,7 +40,7 @@ import type { SnapshotRead } from './snapshot.js';
 import type { BoardInputs, BoardRead, ConsoleTarget } from './service.js';
 import { boardOf, loadInputs, savedInputs } from './service.js';
 import type { PolicyChange, ProposalGit, ProposalResult } from './steer.js';
-import { branchFor, currentValue, proposePolicy } from './steer.js';
+import { branchFor, currentValue, notConfirmed, OutcomeUnknown, proposePolicy } from './steer.js';
 import type { VerdictCounts } from './verdicts.js';
 import { countVerdicts } from './verdicts.js';
 
@@ -56,15 +56,8 @@ export class ConsoleRefusal extends Error {
   override readonly name = 'ConsoleRefusal';
 }
 
-/** A write broke off under way: nobody may say that nothing changed. Told apart by name, which crosses the worker thread. */
-export class OutcomeUnknown extends Error {
-  override readonly name = 'OutcomeUnknown';
-}
-
 const said = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const unknown = (err: unknown): OutcomeUnknown => new OutcomeUnknown(said(err));
-/** For a second write that fails: says what the first one did, so it is not done twice. */
-const after = (done: string) => (err: unknown): never => { throw new OutcomeUnknown(`${done}: ${said(err)}`); };
 
 export interface ConsoleDeps {
   target: ConsoleTarget;
@@ -582,7 +575,7 @@ export function createConsoleCommands(deps: ConsoleDeps): ConsoleCommands {
       try {
         verdict = input.verdict ? deps.coordinator.feedbackRecord(actor, input.verdict.cardId, { verdict: input.verdict.verdict, reason: input.verdict.reason }) : undefined;
       } catch (err) {
-        after(`The action was done (${did}), but your verdict was not recorded`)(err);
+        notConfirmed(`The action was done (${did}), but your verdict was not recorded`)(err);
       }
       return { ref: item.ref, action: input.action, did, buildIdentity: deps.coordinator.version().identity,
         ...(verdict && input.verdict ? { verdict: { cardId: verdict.id, verdict: input.verdict.verdict } } : {}) };
@@ -916,13 +909,13 @@ async function perform(deps: ConsoleDeps, actor: Actor, item: BoardItem, input: 
     }
     case 'dismiss-fault':
       await store.createComment(n, loopComment({ text: `Read and dismissed by ${actor.id} from the agentsys console.` }));
-      await store.closeIssue(n, 'completed').catch(after(`The dismissal note was posted on #${n}, but closing it was not confirmed`));
+      await store.closeIssue(n, 'completed').catch(notConfirmed(`The dismissal note was posted on #${n}, but closing it was not confirmed`));
       return `closed fault issue #${n}`;
     case 'answer-escalation': {
       const text = input.text?.trim();
       if (!text) throw new ConsoleRefusal('An answer to an escalation needs its text.');
       await store.createComment(n, loopComment({ text: `${text}\n\n— ${actor.id}, answering the escalation from the agentsys console.` }));
-      await store.removeOperatorLabel(n, 'escalated').catch(after(`The answer was posted on #${n}, but removing \`escalated\` was not confirmed`));
+      await store.removeOperatorLabel(n, 'escalated').catch(notConfirmed(`The answer was posted on #${n}, but removing \`escalated\` was not confirmed`));
       return `answered #${n} and removed \`escalated\``;
     }
     case 'open':

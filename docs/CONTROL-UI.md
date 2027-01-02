@@ -17,9 +17,11 @@ the GitHub repository, and may be repeated. Repositories are trusted startup
 configuration: a request selects a project by its id and never names a repository
 or a path. With no project at all the map says how to start one; More still has
 the coordinator's own controls.
-`--store-file <file.json>` reads a fixture store from a file instead of GitHub,
-for tests and design reviews; nothing it does reaches GitHub. Give one for each
-`--repo`, in the same order.
+`--store-file <file.json>` reads a fixture store from a file in place of GitHub's
+issues and pull requests, for tests and design reviews. Give one for each
+`--repo`, in the same order. An armed repository that is not named is then listed
+and not read. Git is not replaced: it still fetches from a named checkout's
+`origin`, and a policy proposal pushes there.
 
 | Route | Answer |
 |---|---|
@@ -129,7 +131,8 @@ A re-dispatch the server accepts is only asked for. The page says so, follows it
 until its end is known, with the run panel open or closed, and then says what
 became of it: dispatched, or why not (refused, waiting for approval or allowance,
 and so on), which stays until dismissed. Until then **Re-dispatch** is not offered
-for that run again. A dispatch lasts as long as its run. A
+for that run again; pressed after a reload or in another tab, it joins the request
+already open and starts nothing more. A dispatch lasts as long as its run. A
 poll that fails is asked again; after a restart of the console what became of it
 is not known.
 

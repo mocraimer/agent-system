@@ -65,7 +65,10 @@ export type FromWorker =
 
 const slugSafe = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
 
-/** The named repositories, then the armed ones, one per repository; a named path wins over the armed one. */
+/**
+ * The named repositories, then the armed ones, one per repository; a named path wins over the armed one.
+ * With a fixture store given, an armed repository has none: it is listed and not read, so GitHub is not asked.
+ */
 export async function findProjects(named: ProjectSource[], armed: (options?: ListArmed) => Promise<ArmedLoop[]> = listArmed): Promise<FoundProject[]> {
   const found = new Map<string, Omit<FoundProject, 'id'>>();
   for (const source of named) {
@@ -78,13 +81,15 @@ export async function findProjects(named: ProjectSource[], armed: (options?: Lis
       found.set(repoPath, { ...project, repo: '', name: basename(repoPath), error: err instanceof Error ? err.message : String(err) });
     }
   }
+  const fixtures = named.some((p) => p.storeFile);
   const damaged: DamagedArmed[] = [];
   for (const loop of await armed({ damaged: (record) => damaged.push(record), gitLimitMs: GIT_READ_LIMIT_MS })) {
     if (found.has(loop.slug.toLowerCase())) continue;
     const known = loop.slug.includes('/') && loop.slug !== loop.repoPath;
     found.set(loop.slug.toLowerCase(), {
       repoPath: loop.repoPath, repo: known ? loop.slug : '', name: basename(loop.slug),
-      ...(known ? {} : { error: `The armed checkout ${loop.repoPath} could not be read as a GitHub repository.` }),
+      ...(fixtures ? { error: 'Not read: a fixture store was given (--store-file) and this armed repository has none. Start without it to see the project.' }
+        : known ? {} : { error: `The armed checkout ${loop.repoPath} could not be read as a GitHub repository.` }),
     });
   }
   for (const record of damaged) {

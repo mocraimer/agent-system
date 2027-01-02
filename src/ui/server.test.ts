@@ -414,6 +414,26 @@ describe('console routes act only through the console command layer', () => {
     assert.deepEqual(acted, ['larkspur', 'larkspur']);
   });
 
+  it('joins a re-dispatch asked for again while it is open, and sends nothing twice', async () => {
+    let sent = 0;
+    let end: () => void = () => undefined;
+    const redispatchRun: ConsoleCommands['redispatchRun'] = () => {
+      sent++;
+      return new Promise((done) => { end = () => done({ outcome: outcome(), recovered: [], runtimeDispatched: true }); });
+    };
+    handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: feedOf({ ...fakeConsole(), redispatchRun }) });
+    const current = await session();
+    const ask = async () => ((await (await request('/api/projects/larkspur/console/runs/run_abc/redispatch', mutationInit(current, {}))).json()) as { id: string }).id;
+    const first = await ask();
+    assert.equal(await ask(), first);
+    assert.equal(sent, 1);
+    end();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.notEqual(await ask(), first, 'one that has ended can be asked for again');
+    assert.equal(sent, 2);
+    end();
+  });
+
   it('answers 502 outcome-unknown, not a refusal, where a write was under way', async () => {
     const unknown = async (): Promise<never> => { throw Object.assign(new Error('gh did not answer'), { name: 'OutcomeUnknown' }); };
     handle = await startUiServer({ repoRoots: [state], commands: fakeCommands(), staticFiles: STATIC, feed: feedOf({ ...fakeConsole(), act: unknown, stopRun: unknown }) });

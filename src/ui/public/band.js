@@ -28,8 +28,10 @@ export function drawBand({ history, projects, now, width, left }) {
       .map((read) => {
         const run = project.records === 'failed' && read.end === 'running' ? { ...read, end: 'uncertain' } : read;
         const start = Date.parse(run.startedAt);
-        const end = run.endedAt ? Date.parse(run.endedAt) : run.end === 'running' ? now : start;
-        return { ...run, from: start, to: end };
+        // While the console does not answer, a run that was going is drawn only as far as it was read.
+        const old = run.end === 'running' && project.readUntil !== undefined;
+        const end = run.endedAt ? Date.parse(run.endedAt) : old ? Math.max(start, project.readUntil) : run.end === 'running' ? now : start;
+        return { ...run, old, from: start, to: end };
       })
       .filter((run) => run.to >= from)
       .sort((a, b) => a.from - b.from);
@@ -50,10 +52,10 @@ export function drawBand({ history, projects, now, width, left }) {
         h('span', { class: `bullet small ${lineClass(group.index)}`, style: { left: left - 26 }, 'data-tip': group.project.name }, initial(group.project.name)),
         (group.rows.length ? group.rows : [{ runs: [] }]).map((row, n) => h('div', { class: 'band-row', 'data-key': `row-${n}` },
           row.runs.map((run) => {
-            const words = [run.stage || 'other run', run.ref, run.endedAt ? span(run.to - run.from) : undefined, END_WORDS[run.end]].filter(Boolean).join(' · ');
+            const words = [run.stage || 'other run', run.ref, run.endedAt ? span(run.to - run.from) : undefined, run.old ? 'running as last read' : END_WORDS[run.end]].filter(Boolean).join(' · ');
             const wide = Math.max(7, x(run.to) - x(run.from));
             return h('button', {
-              class: `past ${run.end}`, type: 'button', 'data-key': run.id, 'data-act': 'run', 'data-project': group.project.id, 'data-run': run.id,
+              class: `past ${run.end}${run.old ? ' old' : ''}`, type: 'button', 'data-key': run.id, 'data-act': 'run', 'data-project': group.project.id, 'data-run': run.id,
               style: { left: x(run.from), width: wide }, 'aria-label': `${words}, started ${clock(run.from)}`, 'data-tip': words,
             }, run.end === 'running' && wide > 44 && run.ref ? itemNumber(run.ref) : '');
           }))),

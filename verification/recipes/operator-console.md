@@ -12,7 +12,7 @@ time, what each stage's variants did, and the coordinator's own controls under M
 
 - `agentsys ui [--repo <checkout>]...`: prints a one-time URL on `127.0.0.1` over every armed
   repository and each named one. `--store-file <json>`, one per `--repo`, reads a fixture store
-  instead of GitHub.
+  instead of GitHub; an armed repository that is not named is then listed and not read.
 - `agentsys console --repo <checkout> --print`: the same board, read-only, in a terminal.
 - Views: Map, Time, Improve, More; a project's view from its name; Decide, Run and record panels.
 
@@ -69,6 +69,8 @@ was clicked and a changed row is refused and read again, the open decision stays
 when it leaves the queue and its refusal stays its own, the other grants are read again after an
 action, and the freshness line says when the server cannot be reached. "Nothing changed" is said only of
 an action the server refused; a lost answer is "not known", and a re-dispatch is followed to its end.
+A record's files are its newest run's, and no duration or progress is counted for a run that ended at no
+recorded time or while the console does not answer.
 
 ### mistakes
 Run: `npm run --silent build && npx playwright test ui-tests/review.spec.ts`

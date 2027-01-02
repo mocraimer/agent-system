@@ -193,7 +193,7 @@ function shape(end, x, y, w, height) {
 
 function bar(project, run, y, scale, now, current) {
   const { x, w } = run;
-  const words = [run.stage || 'other run', run.ref, shortModel(run.model), run.endedAt || run.end === 'running' ? span(run.to - run.from) : 'end time not recorded', END_WORDS[run.end], `started ${stamp(run.from, now)}`].filter(Boolean).join(' · ');
+  const words = [run.stage || 'other run', run.ref, shortModel(run.model), run.endedAt || run.end === 'running' ? span(run.to - run.from) : 'end time not recorded', run.old ? 'running as last read' : END_WORDS[run.end], `started ${stamp(run.from, now)}`].filter(Boolean).join(' · ');
   const inside = [];
   if (w >= 18) {
     const mark = glyph(run.provider, 11);
@@ -203,7 +203,7 @@ function bar(project, run, y, scale, now, current) {
   }
   if (w >= 92) inside.push(s('text', { x: x + 18, y: y + BAR / 2 + 4 }, `${run.ref ? `${itemNumber(run.ref)} ` : ''}${shortModel(run.model)}`.slice(0, Math.floor((w - 22) / 6.4))));
   return s('g', {
-    class: `t-run ${run.end}`, 'data-key': run.id, 'data-mark': run.id, 'data-from': run.from, 'data-act': 'run', 'data-project': project.id, 'data-run': run.id,
+    class: `t-run ${run.end}${run.old ? ' old' : ''}`, 'data-key': run.id, 'data-mark': run.id, 'data-from': run.from, 'data-act': 'run', 'data-project': project.id, 'data-run': run.id,
     tabindex: run.id === current ? 0 : -1, role: 'button', 'aria-label': words, 'data-tip': words,
   },
   s('rect', { class: 't-hit', x: x - 1, y: y - 1, width: Math.max(8, w + 2), height: BAR + 2, rx: 3 }),
@@ -216,10 +216,10 @@ function density(project, runs, height, scale, now, current) {
   const columns = new Map();
   for (const run of runs) {
     const at = Math.floor(run.from / slice) * slice;
-    const column = columns.get(at) || { at, all: 0, trouble: 0, running: 0, stopped: 0, unconfirmed: 0 };
+    const column = columns.get(at) || { at, all: 0, trouble: 0, running: 0, asread: 0, stopped: 0, unconfirmed: 0 };
     column.all++;
     if (TROUBLE.has(run.end)) column.trouble++;
-    else if (run.end !== 'confirmed') column[run.end]++;
+    else if (run.end !== 'confirmed') column[run.old ? 'asread' : run.end]++;
     columns.set(at, column);
   }
   const most = Math.max(1, ...[...columns.values()].map((c) => c.all));
@@ -243,9 +243,10 @@ function density(project, runs, height, scale, now, current) {
     s('rect', { class: 't-hit', x, y: 0, width, height }),
     part('trouble', c.trouble),
     part('going', c.running),
+    part('asread', c.asread),
     part('stopped', c.stopped, { fill: 'url(#t-stopped)' }),
     part('unconfirmed', c.unconfirmed),
-    part('done', c.all - c.trouble - c.running - c.stopped - c.unconfirmed));
+    part('done', c.all - c.trouble - c.running - c.asread - c.stopped - c.unconfirmed));
   });
 }
 
@@ -391,8 +392,10 @@ function prepare(project, index, history, scale, now) {
     // From records that can no longer be read, nothing is still running.
     const run = project.records === 'failed' && read.end === 'running' ? { ...read, end: 'uncertain' } : read;
     const from = Date.parse(run.startedAt);
-    const to = run.endedAt ? Date.parse(run.endedAt) : run.end === 'running' ? now : from;
-    return { ...run, from, to };
+    // While the console does not answer, a run that was going is drawn only as far as it was read.
+    const old = run.end === 'running' && project.readUntil !== undefined;
+    const to = run.endedAt ? Date.parse(run.endedAt) : old ? Math.max(from, project.readUntil) : run.end === 'running' ? now : from;
+    return { ...run, old, from, to };
   }).filter((run) => run.to >= scale.from && run.from <= scale.to).sort((a, b) => a.from - b.from);
   const runs = all.filter((run) => kept(project, run)).map((run) => {
     const x = Math.max(0, scale.x(run.from));

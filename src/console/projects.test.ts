@@ -70,6 +70,19 @@ describe('the projects of one console', () => {
     await assert.rejects(bad!.console.view(), { name: 'ProjectUnavailable' });
   });
 
+  it('reads no armed repository once a fixture store is given, and lists it all the same', async () => {
+    const armed = async () => [{ repoPath: '/armed/heron', intervalSeconds: 900, slug: 'example-org/heron', unit: 'u', legacy: false }];
+    const [, heron] = await findProjects([world('example-org/larkspur', 'lark')], armed);
+    assert.equal(heron!.repo, 'example-org/heron');
+    assert.match(heron!.error!, /fixture store/);
+    const [project] = start([heron!]);
+    assert.equal(project!.thread(), undefined, 'no thread, so nothing of it is read');
+    await assert.rejects(project!.console.view(), { name: 'ProjectUnavailable' });
+    // Without one, every armed repository is read.
+    const [, live] = await findProjects([{ repoPath: world('example-org/larkspur-2', 'lark').repoPath }], armed);
+    assert.equal(live!.error, undefined);
+  });
+
   it('reads and acts on two stores with different marker prefixes at once, and reaches only the chosen one', async () => {
     const a = world('example-org/larkspur', 'lark');
     const b = world('example-org/heron', 'heron');
